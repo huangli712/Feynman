@@ -1,0 +1,16 @@
+# Rust build artifacts
+/target/
+
+# example run artifacts (the programs write `<prefix>_*.dat` into their output dir)
+/*.dat
+/configs/**/*.dat
+/out/
+
+# local agent tooling
+/.omo/
+/.cortexkit/
+/.octeam/
+
+*~
+*.swp
+.DS_Store
