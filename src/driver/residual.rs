@@ -75,6 +75,46 @@ pub enum Rows {
     All,
 }
 
+/// Residuals of the Dyson equation, each the largest absolute element of
+/// one equation over the rows of [`Rows`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DysonResidual {
+    /// Matsubara component, `max |F * G + G - G0|` with `F = -G0 * Sigma`;
+    /// it depends on the Matsubara solver (report only).
+    pub mat: f64,
+    /// Retarded component: the left equation of the start-up rows and the
+    /// right equation of the propagation rows, `j < n`.
+    pub ret: f64,
+    /// Left-mixing rows `n >= 1`.
+    pub lmix: f64,
+    /// Lesser component of the propagation columns, rows `1..=n`.
+    pub less: f64,
+    /// Lesser component of the start-up block against the left equation,
+    /// which the library bootstrap does not enforce for orders >= 3
+    /// (report only).
+    pub less_start: f64,
+    /// Equal-time and contour-start relations: `G^R(n,n) = -i`,
+    /// `G^{<}(0,n) = -G^{\rceil}(n,0)^{\dagger}` and
+    /// `G^{\rceil}(0,\tau) = i \xi G^M(\beta - \tau)`.
+    pub boundary: f64,
+}
+
+/// Residuals of the VIE2, each the largest absolute element of one
+/// equation over the rows of [`Rows`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Vie2Residual {
+    /// Matsubara component, `max |X + F * X - Q|`.
+    pub mat: f64,
+    /// Retarded component: the left form on the start-up rows, the right
+    /// form `X + X * F^{cc} = Q` on the propagation rows, `j < n`.
+    pub ret: f64,
+    /// Left-mixing rows.
+    pub lmix: f64,
+    /// Lesser component of the propagation columns, rows `0..<n`; the
+    /// start-up block is not covered.
+    pub less: f64,
+}
+
 /// The lesser convolution `[a * b]^<` on the column `n`, formed as the
 /// Dyson and VIE2 solvers of the library form it: the retarded-lesser
 /// and lesser-advanced partials with the diagonal blocks taken directly
@@ -118,46 +158,6 @@ fn less_convolution(
         hstep,
         Complex::ONE,
     );
-}
-
-/// Residuals of the Dyson equation, each the largest absolute element of
-/// one equation over the rows of [`Rows`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DysonResidual {
-    /// Matsubara component, `max |F * G + G - G0|` with `F = -G0 * Sigma`;
-    /// it depends on the Matsubara solver (report only).
-    pub mat: f64,
-    /// Retarded component: the left equation of the start-up rows and the
-    /// right equation of the propagation rows, `j < n`.
-    pub ret: f64,
-    /// Left-mixing rows `n >= 1`.
-    pub lmix: f64,
-    /// Lesser component of the propagation columns, rows `1..=n`.
-    pub less: f64,
-    /// Lesser component of the start-up block against the left equation,
-    /// which the library bootstrap does not enforce for orders >= 3
-    /// (report only).
-    pub less_start: f64,
-    /// Equal-time and contour-start relations: `G^R(n,n) = -i`,
-    /// `G^{<}(0,n) = -G^{\rceil}(n,0)^{\dagger}` and
-    /// `G^{\rceil}(0,\tau) = i \xi G^M(\beta - \tau)`.
-    pub boundary: f64,
-}
-
-/// Residuals of the VIE2, each the largest absolute element of one
-/// equation over the rows of [`Rows`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Vie2Residual {
-    /// Matsubara component, `max |X + F * X - Q|`.
-    pub mat: f64,
-    /// Retarded component: the left form on the start-up rows, the right
-    /// form `X + X * F^{cc} = Q` on the propagation rows, `j < n`.
-    pub ret: f64,
-    /// Left-mixing rows.
-    pub lmix: f64,
-    /// Lesser component of the propagation columns, rows `0..<n`; the
-    /// start-up block is not covered.
-    pub less: f64,
 }
 
 /// Largest absolute element of `a - b - c`.

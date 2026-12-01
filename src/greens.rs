@@ -32,10 +32,6 @@ pub const SPIN: usize = 2;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct KPointIdx(pub usize);
 
-/// Index of a q point on the momentum grid.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct QPointIdx(pub usize);
-
 impl KPointIdx {
     /// The position in the flat list of k points.
     pub fn raw(self) -> usize {
@@ -47,6 +43,10 @@ impl KPointIdx {
         QPointIdx(self.0)
     }
 }
+
+/// Index of a q point on the momentum grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct QPointIdx(pub usize);
 
 impl QPointIdx {
     /// The position in the flat list of q points.
@@ -126,12 +126,6 @@ impl MomentumGrid {
     }
 }
 
-/// Spin-orbital index of a real-space cluster,
-/// `(site * n_orb + orb) * 2 + spin`.
-pub const fn cluster_index(site: usize, orb: usize, n_orb: usize, spin: usize) -> usize {
-    (site * n_orb + orb) * SPIN + spin
-}
-
 /// Storage of the spin-orbital index at every k point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpinLayout {
@@ -196,28 +190,6 @@ pub struct SpinStructure {
     pub self_energy_diagonal: bool,
 }
 
-/// The layout of every k point: `Diagonal` iff all facts of `structure`
-/// hold, `Dense` otherwise (PLAN.md section 2.1).
-pub fn spin_layout(structure: &SpinStructure, n_orb: usize) -> SpinLayout {
-    let SpinStructure {
-        hamiltonian_diagonal,
-        drive_diagonal,
-        vertex_diagonal,
-        initial_diagonal,
-        self_energy_diagonal,
-    } = *structure;
-    if hamiltonian_diagonal
-        && drive_diagonal
-        && vertex_diagonal
-        && initial_diagonal
-        && self_energy_diagonal
-    {
-        SpinLayout::Diagonal { n_orb }
-    } else {
-        SpinLayout::Dense { n_orb }
-    }
-}
-
 /// One item `T` per block of every k point, k-major: the items of k point
 /// `k` are `k * blocks_per_point() .. (k + 1) * blocks_per_point()`.
 #[derive(Clone, Debug, PartialEq)]
@@ -229,12 +201,6 @@ pub struct BlockSet<T> {
     /// The items.
     items: Vec<T>,
 }
-
-/// Contour Green's functions of every k point.
-pub type GreenSet = BlockSet<ContourGreen>;
-
-/// Hamiltonians `h_k(t)` (or effective Hamiltonians) of every k point.
-pub type HamiltonianSet = BlockSet<TimeFunction>;
 
 impl<T> BlockSet<T> {
     /// Builds the set of `nk` k points; `contour` carries the grid, and
@@ -310,6 +276,9 @@ impl<T> BlockSet<T> {
     }
 }
 
+/// Contour Green's functions of every k point.
+pub type GreenSet = BlockSet<ContourGreen>;
+
 impl GreenSet {
     /// Every function initialized to `v`; `sign` is the statistics.
     pub fn new(
@@ -328,12 +297,43 @@ impl GreenSet {
     }
 }
 
+/// Hamiltonians `h_k(t)` (or effective Hamiltonians) of every k point.
+pub type HamiltonianSet = BlockSet<TimeFunction>;
+
 impl HamiltonianSet {
     /// Every Hamiltonian initialized to `v`; the Matsubara slot included.
     pub fn new(contour: &Contour, layout: SpinLayout, nk: usize, v: Complex) -> HamiltonianSet {
         HamiltonianSet::from_fn(contour, layout, nk, |c, _, _| {
             TimeFunction::new(c.nt as usize, c.size1 as usize, c.size2 as usize, v)
         })
+    }
+}
+
+/// Spin-orbital index of a real-space cluster,
+/// `(site * n_orb + orb) * 2 + spin`.
+pub const fn cluster_index(site: usize, orb: usize, n_orb: usize, spin: usize) -> usize {
+    (site * n_orb + orb) * SPIN + spin
+}
+
+/// The layout of every k point: `Diagonal` iff all facts of `structure`
+/// hold, `Dense` otherwise (PLAN.md section 2.1).
+pub fn spin_layout(structure: &SpinStructure, n_orb: usize) -> SpinLayout {
+    let SpinStructure {
+        hamiltonian_diagonal,
+        drive_diagonal,
+        vertex_diagonal,
+        initial_diagonal,
+        self_energy_diagonal,
+    } = *structure;
+    if hamiltonian_diagonal
+        && drive_diagonal
+        && vertex_diagonal
+        && initial_diagonal
+        && self_energy_diagonal
+    {
+        SpinLayout::Diagonal { n_orb }
+    } else {
+        SpinLayout::Dense { n_orb }
     }
 }
 

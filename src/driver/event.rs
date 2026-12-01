@@ -10,6 +10,17 @@
 
 use std::fmt::{Display, Formatter, Result as FmtResult};
 
+/// What a log event reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// One iteration of a loop; `err` is the change of the iterate.
+    Iteration,
+    /// The predictor of a propagation step; `err` is NaN.
+    Predictor,
+    /// The nonlinear residual of an accepted stage; `err` is the residual.
+    Residual,
+}
+
 /// The stage of the driver an event or an error belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
@@ -37,17 +48,6 @@ impl Display for Stage {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         f.write_str(self.name())
     }
-}
-
-/// What a log event reports.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Phase {
-    /// One iteration of a loop; `err` is the change of the iterate.
-    Iteration,
-    /// The predictor of a propagation step; `err` is NaN.
-    Predictor,
-    /// The nonlinear residual of an accepted stage; `err` is the residual.
-    Residual,
 }
 
 /// One event of the driver: the stage, the step (both numberings), the
