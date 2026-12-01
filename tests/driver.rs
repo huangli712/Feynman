@@ -32,10 +32,12 @@ use feynman::config::typed::{MatsubaraSolver, Solver};
 use feynman::driver::{DriverError, LogEvent, Phase, SolverContext, Stage};
 use feynman::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
 use feynman::sigma::{SelfEnergy, SolveError};
+
+use feynman::driver::{library_step, solve};
+
 use util::TestGrid;
 use util::{AuxiliarySelfEnergy, GivenSelfEnergy, NonConvergingSelfEnergy, ZeroSelfEnergy};
 
-use feynman::driver::{library_step, solve};
 use util::{
     HSTEP, MU, ham_a, max_abs_difference, test_grid, test_sigma, time_dependent_hamiltonian,
 };
