@@ -27,15 +27,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use kadanoffbaym::complex::Complex;
-use kadanoffbaym::observables::density_matrix;
+
 use kadanoffbaym::types::MATSUBARA;
+
+use kadanoffbaym::observables::density_matrix;
+use kadanoffbaym::io::fmt_g17;
 
 use feynman::ed::{HubbardModel, RealTimeEvolution, ThermalState};
 use feynman::greens::GreenSet;
 use feynman::model::{Cluster, Coupling, Drive};
 use feynman::sigma::{HartreeFock, SecondBorn};
-
-use kadanoffbaym::io::fmt_g17;
 
 use feynman::observables::{double_occupancy_total, energy};
 use feynman::output::write_table;
