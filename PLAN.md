@@ -104,7 +104,7 @@ feynman/
     observables/     density、energy、current、spectrum、phonon
     output/          纯文本表格
     ed/              小型精确对角化
-  src/bin/feynman.rs 单一入口
+  src/app/feynman.rs 单一入口
   configs/           示例 TOML
   tests/             集成测试与数值金标准
   scripts/           与 KadanoffBaym 对照用的开发脚本
@@ -146,7 +146,7 @@ feynman/
   - `src/lib.rs` 模块树，`#![forbid(unsafe_code)]`。
   - `config/`：TOML 子集解析器。支持表头、点分键、注释、字符串、整数、浮点、布尔、单行数组、行内表、表数组。类型化配置结构与 profile 合并按附录 C 的 P0 最小契约实现，分三层验收（语法解析、通用树合并、类型化配置，见附录 C.7）。缺键、类型错误、重复键、未知键都要报出完整键路径。
   - `output/`：`write_table`，数值用 `kadanoffbaym::io::fmt_g17`，拒绝非有限值，临时文件加 rename 的原子写。
-  - `src/bin/feynman.rs`：用法 `feynman <子命令> <配置文件> [--profile quick|release] [--threads N] [--output-dir DIR]`，子命令 `cluster | lattice | holstein | hubbard-holstein | kanamori`。本阶段子命令只解析配置并打印摘要（内容见附录 C.6）。
+  - `src/app/feynman.rs`：用法 `feynman <子命令> <配置文件> [--profile quick|release] [--threads N] [--output-dir DIR]`，子命令 `cluster | lattice | holstein | hubbard-holstein | kanamori`。本阶段子命令只解析配置并打印摘要（内容见附录 C.6）。
 - **验收**：按附录 C.7 的三层验收。语法解析覆盖附录 C.1 的全部语法和错误情况；合并器有单元测试（数组整体替换用合成的树做测试，测试键不进入 P0 的字段）；类型化配置只接受附录 C.2 声明的键、当前子命令的模型表和预设表，按附录 C.5、C.6 运行五个子命令并逐项核对摘要（含 C.7 的四条预设规则）；附录 C.4 的每种错误各有诊断测试（退出码与诊断字段）；构建通过；输出模块验证有限值格式、非有限值拒绝，以及失败时目标文件保持原样；记下本阶段实际使用的 `../KadanoffBaym` 提交号。
 - **依赖**：无。开工条件：附录 C 经用户审阅通过。
 

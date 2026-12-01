@@ -8,6 +8,10 @@ license = "GPL-3.0-or-later"
 [dependencies]
 kadanoffbaym = { path = "../KadanoffBaym" }
 
+[[bin]]
+name = "feynman"
+path = "src/app/feynman.rs"
+
 [profile.release]
 opt-level = 3
 lto = "thin"

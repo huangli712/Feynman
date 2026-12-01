@@ -1,6 +1,6 @@
 //
 // Project : QuYuan (曲院)
-// File    : src/bin/feynman.rs
+// File    : src/app/feynman.rs
 // Author  : Li Huang (email: huangli at caep.cn)
 // Purpose : the single command-line entry point of the crate
 //
