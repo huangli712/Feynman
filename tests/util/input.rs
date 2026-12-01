@@ -27,8 +27,10 @@ pub const HSTEP: f64 = 0.05;
 pub struct TestGrid {
     /// Number of real-time steps.
     pub nt: i64,
+
     /// Number of Matsubara intervals.
     pub ntau: i64,
+
     /// Inverse temperature.
     pub beta: f64,
 }

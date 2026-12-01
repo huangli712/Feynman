@@ -20,13 +20,11 @@ use kadanoffbaym::dyson::{dyson_mat, dyson_start, dyson_timestep_ws};
 use kadanoffbaym::equilibrium::from_mat_k;
 use kadanoffbaym::math::extrapolate_timestep;
 
-use super::context::SolverContext;
-use super::error::DriverError;
-use super::event::{LogEvent, Phase, Stage};
+use crate::driver::{DriverError, LogEvent, Phase, SolverContext, Stage};
 use crate::greens::{GreenSet, HamiltonianSet};
 use crate::sigma::{SelfEnergy, SolveError};
 
-use super::steps::{KB_MATSUBARA, library_step};
+use crate::driver::{KB_MATSUBARA, library_step};
 
 /// Tolerance of the conjugate-gradient Matsubara solver of the library
 /// (the fixpoint and Fourier methods take no tolerance).

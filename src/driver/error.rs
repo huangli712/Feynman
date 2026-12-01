@@ -11,16 +11,17 @@
 use std::error::Error;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 
-use super::event::Stage;
+use crate::driver::Stage;
 use crate::sigma::SolveError;
 
-use super::steps::library_step;
+use crate::driver::library_step;
 
 /// A failure of the driver.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DriverError {
     /// An inner solve of the approximation failed.
     Inner(Stage, i64, SolveError),
+
     /// A loop did not converge within its maximal number of iterations.
     NotConverged {
         /// The stage of the loop.
@@ -33,6 +34,7 @@ pub enum DriverError {
         /// The last change of the iterate.
         err: f64,
     },
+
     /// The nonlinear residual of the accepted iterate is above the
     /// threshold.
     Residual {

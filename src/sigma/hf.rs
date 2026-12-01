@@ -9,7 +9,10 @@
 //! (`docs/theory/hf.md`): the self-energy
 //!
 //! ```math
-//! Sigma_HF_{(i sigma)(j sigma')} = delta_{sigma sigma'} [ delta_{i j} sum_l W_{i l} n_l - W_{i j} rho_{(i sigma)(j sigma)} ],
+//! \Sigma^{HF}_{(i \sigma)(j \sigma')} = \delta_{\sigma \sigma'}
+//!     \left[
+//!         \delta_{i j} \sum_l W_{i l} n_l - W_{i j} \rho_{(i \sigma)(j \sigma)}
+//!     \right],
 //! ```
 //!
 //! is instantaneous and is written into `h_eff`; the two-time self-energy
@@ -32,16 +35,14 @@ use kadanoffbaym::types::MATSUBARA;
 use crate::driver::SolverContext;
 use crate::greens::{GreenSet, HamiltonianSet, SPIN};
 use crate::model::Cluster;
-
-use super::error::SolveError;
-
-use super::SelfEnergy;
+use crate::sigma::{SelfEnergy, SolveError};
 
 /// The Hartree-Fock approximation of `cluster`.
 #[derive(Clone, Debug)]
 pub struct HartreeFock {
     /// The cluster, for its `W(t)`.
     cluster: Cluster,
+
     /// `Sigma_HF` of the library steps `0..=nt`, then the Matsubara slot.
     sigma: Vec<DenseMat>,
 }

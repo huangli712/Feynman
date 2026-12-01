@@ -48,10 +48,13 @@ const K: KPointIdx = KPointIdx(0);
 struct Fixture {
     /// The grid of the run.
     contour: Contour,
+
     /// `H(t)` on the grid.
     h: HamiltonianSet,
+
     /// The integrator of the solver order.
     integ: Integrator,
+
     /// The solver settings.
     solver: Solver,
 }
@@ -200,6 +203,7 @@ fn run(
 struct Recorder<A: SelfEnergy> {
     /// The delegated approximation.
     inner: A,
+
     /// The calls so far.
     calls: Vec<&'static str>,
 }

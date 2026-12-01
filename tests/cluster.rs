@@ -43,8 +43,10 @@ const K: KPointIdx = KPointIdx(0);
 struct Grid {
     /// Real-time steps.
     nt: i64,
+
     /// Matsubara intervals.
     ntau: i64,
+
     /// Inverse temperature; the reference values of the case table use 5.
     beta: f64,
 }
@@ -55,14 +57,19 @@ struct Grid {
 struct Run {
     /// The contour.
     contour: Contour,
+
     /// `h(t)` for the solvers, with the `-(mu(t) - mu0)` shift.
     h: HamiltonianSet,
+
     /// The physical `h(t)`, for the kinetic energy.
     h_phys: TimeFunction,
+
     /// The integrator of the solver order.
     integ: Integrator,
+
     /// The solver settings.
     solver: Solver,
+
     /// The fixed chemical potential `mu0`.
     mu: f64,
 }
@@ -208,12 +215,16 @@ impl Run {
 struct Series {
     /// `N(t)`.
     n: Vec<f64>,
+
     /// `E_kin(t)`.
     ekin: Vec<f64>,
+
     /// `E_pot(t)`.
     epot: Vec<f64>,
+
     /// `E_tot(t)`.
     etot: Vec<f64>,
+
     /// `N^M`.
     n_m: f64,
 }

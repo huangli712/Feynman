@@ -7,7 +7,7 @@
 
 //! Generic profile merging on the value tree.
 
-use super::value::{Table, Value};
+use crate::config::value::{Table, Value};
 
 /// Recursively merges `overlay` into `base`: two tables are merged key by
 /// key, every other value (arrays and arrays of tables included) replaces

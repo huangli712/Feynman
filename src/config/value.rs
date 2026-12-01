@@ -19,8 +19,10 @@ use std::fmt::{Display, Formatter, Result as FmtResult};
 pub struct Entry {
     /// Key.
     pub key: String,
+
     /// 1-based source line, 0 if synthetic.
     pub line: usize,
+
     /// Value.
     pub value: Value,
 }
@@ -30,6 +32,7 @@ pub struct Entry {
 pub struct Table {
     /// Entries in source order; keys are unique.
     pub entries: Vec<Entry>,
+
     /// How the table was created.
     pub origin: Origin,
 }
@@ -105,8 +108,10 @@ impl Table {
 pub struct Diag {
     /// Full dotted key path (`solver.nt`), a table path, or an option name.
     pub path: String,
+
     /// 1-based source line, when the error is tied to one.
     pub line: Option<usize>,
+
     /// Human-readable description.
     pub message: String,
 }
@@ -151,10 +156,13 @@ impl Error for Diag {}
 pub enum Origin {
     /// Declared by a `[a]` or `[[a]]` header.
     Header,
+
     /// Created as an intermediate of a dotted key (`a.b = 1` makes `a`).
     DottedKey,
+
     /// Created implicitly as the parent of a header (`[a.b]` makes `a`).
     Implicit,
+
     /// An inline table `{ ... }`, closed to later extension.
     Inline,
 }
@@ -164,16 +172,22 @@ pub enum Origin {
 pub enum Value {
     /// Basic string.
     String(String),
+
     /// Decimal integer.
     Integer(i64),
+
     /// Finite float.
     Float(f64),
+
     /// `true` or `false`.
     Boolean(bool),
+
     /// Static array; wholesale replaced when merging.
     Array(Vec<Value>),
+
     /// Array of tables written with `[[a]]`.
     TableArray(Vec<Table>),
+
     /// Table.
     Table(Table),
 }

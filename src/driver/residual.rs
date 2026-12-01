@@ -67,10 +67,13 @@ use kadanoffbaym::math::{deriv1_element, deriv1_lmix};
 pub enum Rows {
     /// The Matsubara component only.
     Matsubara,
+
     /// The start-up block, library steps `0..=k`.
     Start,
+
     /// One propagation step `n`, a library step `> k`.
     Step(i64),
+
     /// Every real-time step: a diagnostic over the whole contour.
     All,
 }
@@ -82,17 +85,22 @@ pub struct DysonResidual {
     /// Matsubara component, `max |F * G + G - G0|` with `F = -G0 * Sigma`;
     /// it depends on the Matsubara solver (report only).
     pub mat: f64,
+
     /// Retarded component: the left equation of the start-up rows and the
     /// right equation of the propagation rows, `j < n`.
     pub ret: f64,
+
     /// Left-mixing rows `n >= 1`.
     pub lmix: f64,
+
     /// Lesser component of the propagation columns, rows `1..=n`.
     pub less: f64,
+
     /// Lesser component of the start-up block against the left equation,
     /// which the library bootstrap does not enforce for orders >= 3
     /// (report only).
     pub less_start: f64,
+
     /// Equal-time and contour-start relations: `G^R(n,n) = -i`,
     /// `G^{<}(0,n) = -G^{\rceil}(n,0)^{\dagger}` and
     /// `G^{\rceil}(0,\tau) = i \xi G^M(\beta - \tau)`.
@@ -105,11 +113,14 @@ pub struct DysonResidual {
 pub struct Vie2Residual {
     /// Matsubara component, `max |X + F * X - Q|`.
     pub mat: f64,
+
     /// Retarded component: the left form on the start-up rows, the right
     /// form `X + X * F^{cc} = Q` on the propagation rows, `j < n`.
     pub ret: f64,
+
     /// Left-mixing rows.
     pub lmix: f64,
+
     /// Lesser component of the propagation columns, rows `0..<n`; the
     /// start-up block is not covered.
     pub less: f64,

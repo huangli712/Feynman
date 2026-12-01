@@ -34,8 +34,11 @@ const EXIT_USAGE: u8 = 2;
 /// Parsed command line.
 struct CommandLine {
     model: Model,
+
     path: PathBuf,
+
     preset: Preset,
+
     overrides: Overrides,
 }
 

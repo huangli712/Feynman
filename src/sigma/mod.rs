@@ -5,6 +5,7 @@
 // Purpose : the pluggable self-energy trait shared by all approximations
 //
 
+//!
 //! The interface of every approximation, `SelfEnergy`.
 //!
 //! *Remarks* : *Contract*
@@ -19,11 +20,14 @@
 //! then `Sigma`; `G` is updated after all of `Sigma` is written. An
 //! auxiliary solve that does not meet its residual tolerance is an
 //! error, and nothing is written in that case.
+//!
 
+mod born2;
 mod energy;
 mod error;
 mod hf;
 
+pub use born2::SecondBorn;
 pub use energy::SelfEnergy;
 pub use error::SolveError;
 pub use hf::HartreeFock;

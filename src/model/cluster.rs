@@ -37,9 +37,9 @@ use kadanoffbaym::types::{Contour, TimeFunction};
 
 use kadanoffbaym::types::MATSUBARA;
 
-use crate::greens::{SPIN, cluster_index};
+use crate::model::Coupling;
 
-use super::drive::Coupling;
+use crate::greens::{SPIN, cluster_index};
 
 /// Maximum number of spin-orbitals of a cluster (PLAN.md section 2.1).
 pub const MAX_SPIN_ORBITALS: usize = 24;
@@ -52,6 +52,7 @@ pub enum ClusterError {
         /// The offending count.
         n: usize,
     },
+
     /// The number of spin-orbitals exceeds `MAX_SPIN_ORBITALS`.
     TooManySpinOrbitals {
         /// The offending count.
@@ -59,16 +60,19 @@ pub enum ClusterError {
         /// The maximum.
         max: usize,
     },
+
     /// A hopping or a `V_ij` bond has equal site-orbitals.
     DegenerateBond {
         /// The site-orbital index of both ends.
         i: usize,
     },
+
     /// A hopping or a `V_ij` bond has a site-orbital out of range.
     BondOutOfRange {
         /// The offending site-orbital index.
         i: usize,
     },
+
     /// The length of a per-site-orbital list does not match the cluster.
     LengthMismatch {
         /// The name of the list.
@@ -113,17 +117,23 @@ impl Error for ClusterError {}
 pub struct Cluster {
     /// Number of sites.
     n_sites: usize,
+
     /// Orbitals per site.
     n_orb: usize,
+
     /// On-site energies `eps_i(t)`, per site-orbital.
     eps: Vec<Coupling>,
+
     /// Hoppings `(i, j, t_ij(t))` between distinct site-orbitals, each
     /// pair listed once; the matrix is symmetric (`t_ji = t_ij`) and real.
     hopping: Vec<(usize, usize, Coupling)>,
+
     /// On-site interactions `U_i(t)`, per site-orbital.
     u: Vec<Coupling>,
+
     /// Non-local density-density bonds `(i, j, V_ij(t))`, `i < j`.
     v: Vec<(usize, usize, Coupling)>,
+
     /// The chemical potential `mu(t)`; `v0` is the `mu0` of the solvers.
     mu: Coupling,
 }
@@ -202,6 +212,21 @@ impl Cluster {
     /// The chemical potential `mu(t)`.
     pub fn mu(&self, t: f64) -> f64 {
         self.mu.value(t)
+    }
+
+    /// Whether the cluster has a non-local `V_ij` bond.
+    pub fn has_v(&self) -> bool {
+        !self.v.is_empty()
+    }
+
+    /// The on-site interaction `U_i(t)` of the site-orbital `i`.
+    pub fn u_at(&self, i: usize, t: f64) -> f64 {
+        self.u[i].value(t)
+    }
+
+    /// The on-site interaction `U_i` of the initial state (`t <= 0`).
+    pub fn u_initial(&self, i: usize) -> f64 {
+        self.u[i].initial()
     }
 
     /// The interaction matrix `W_ij(t)` on the site-orbitals: `U_i(t)` on

@@ -16,10 +16,10 @@ use std::thread::available_parallelism;
 
 use kadanoffbaym::io::fmt_g17;
 
-use super::value::{Diag, Entry, Table, Value};
+use crate::config::value::{Diag, Entry, Table, Value};
 
-use super::merge::merge;
-use super::value::join_path;
+use crate::config::merge::merge;
+use crate::config::value::join_path;
 
 /// Which preset to apply.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +27,7 @@ pub enum Preset {
     /// No `--profile`: `quick` when the file defines it, otherwise the
     /// base configuration alone.
     Default,
+
     /// `--profile NAME`; the preset must exist in the file.
     Named(String),
 }
@@ -36,12 +37,16 @@ pub enum Preset {
 pub enum Model {
     /// Finite real-space cluster.
     Cluster,
+
     /// k-space lattice.
     Lattice,
+
     /// Lattice Holstein (Migdal).
     Holstein,
+
     /// Lattice Hubbard-Holstein.
     HubbardHolstein,
+
     /// Multi-orbital Kanamori cluster.
     Kanamori,
 }
@@ -78,8 +83,10 @@ impl Model {
 pub enum MatsubaraSolver {
     /// Preconditioned residual corrections, the library default.
     Fixpoint,
+
     /// Conjugate gradient.
     Cg,
+
     /// Frequency-domain solution.
     Fourier,
 }
@@ -114,34 +121,49 @@ impl MatsubaraSolver {
 pub struct Solver {
     /// Number of real-time steps, at least the solver order.
     pub nt: i64,
+
     /// Number of Matsubara intervals: even and at least `min_ntau()`.
     pub ntau: i64,
+
     /// Real-time extent, positive.
     pub tmax: f64,
+
     /// Inverse temperature, positive.
     pub beta: f64,
+
     /// Integrator order, 1 to 5.
     pub order: i64,
+
     /// Number of threads, at least 1; defaults to the available cores.
     pub threads: usize,
+
     /// Matsubara solver, `fixpoint` by default.
     pub method: MatsubaraSolver,
+
     /// Convergence threshold of the Matsubara loop.
     pub mats_tol: f64,
+
     /// Maximal number of Matsubara iterations.
     pub mats_max_iter: i64,
+
     /// Linear mixing parameter of the Matsubara loop, in `(0, 1]`.
     pub mix: f64,
+
     /// Convergence threshold of the start-up block.
     pub start_tol: f64,
+
     /// Maximal number of start-up iterations.
     pub start_max_iter: i64,
+
     /// Convergence threshold of one propagation step.
     pub step_tol: f64,
+
     /// Maximal number of corrector iterations per step.
     pub step_max_iter: i64,
+
     /// Linear mixing parameter of the corrector loop, in `(0, 1]`; `1` is no mixing.
     pub step_mix: f64,
+
     /// Threshold of the nonlinear residual checked after every stage.
     pub residual_tol: f64,
 }
@@ -183,10 +205,13 @@ pub struct Output {
 pub struct Config {
     /// Subcommand the configuration belongs to.
     pub model: Model,
+
     /// Preset in effect: `quick`, `release` or `base`.
     pub preset: String,
+
     /// Effective solver settings.
     pub solver: Solver,
+
     /// Effective output settings.
     pub output: Output,
 }
@@ -212,6 +237,7 @@ impl Display for Config {
 pub struct Overrides {
     /// `--threads N`, unparsed.
     pub threads: Option<String>,
+
     /// `--output-dir DIR`.
     pub output_dir: Option<String>,
 }
@@ -359,6 +385,7 @@ fn check_threads(overrides: &Overrides, diags: &mut Vec<Diag>) -> Option<usize> 
 /// Typed values read from one instance.
 struct Instance {
     solver: Option<Solver>,
+
     output: Option<Output>,
 }
 
@@ -457,20 +484,35 @@ fn check_model_table(model: &Value, path: &str, diags: &mut Vec<Diag>) {
 #[derive(Default)]
 struct PartialSolver {
     nt: Option<i64>,
+
     ntau: Option<i64>,
+
     tmax: Option<f64>,
+
     beta: Option<f64>,
+
     order: Option<i64>,
+
     threads: Option<usize>,
+
     method: Option<MatsubaraSolver>,
+
     mats_tol: Option<f64>,
+
     mats_max_iter: Option<i64>,
+
     mix: Option<f64>,
+
     start_tol: Option<f64>,
+
     start_max_iter: Option<i64>,
+
     step_tol: Option<f64>,
+
     step_max_iter: Option<i64>,
+
     step_mix: Option<f64>,
+
     residual_tol: Option<f64>,
 }
 

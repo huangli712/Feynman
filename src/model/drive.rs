@@ -17,8 +17,10 @@ use std::f64::consts::PI;
 pub enum DriveShape {
     /// A step at `t0`: `s = 0` for `t < t0` and `s = 1` for `t >= t0`.
     Step,
+
     /// A linear ramp: `s = (t - t0) / (t1 - t0)` on `[t0, t1]`.
     Linear,
+
     /// A smooth ramp: `s = sin^2( pi (t - t0) / (2 (t1 - t0)) )` on
     /// `[t0, t1]`, with zero slope at both ends.
     Sin2,
@@ -29,8 +31,10 @@ pub enum DriveShape {
 pub struct Drive {
     /// The shape.
     pub shape: DriveShape,
+
     /// Start of the drive (the jump for `Step`).
     pub t0: f64,
+
     /// End of the drive; ignored by `Step`.
     pub t1: f64,
 }
@@ -86,8 +90,10 @@ impl Drive {
 pub struct Coupling {
     /// The value before the drive (the initial state).
     pub v0: f64,
+
     /// The value after the drive.
     pub v1: f64,
+
     /// The drive; `None` keeps the coupling at `v0`.
     pub drive: Option<Drive>,
 }

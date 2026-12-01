@@ -5,12 +5,14 @@
 // Purpose : the second Born approximation of a cluster
 //
 
+//!
 //! The second Born approximation of a real-space cluster
 //! (`docs/theory/born2.md`): the Hartree term of the on-site `U`, written
 //! into `h_eff`, and the second-order self-energy
 //!
 //! ```math
-//! Sigma^{(2)}_{a b}(t, t') = U_i(t) U_j(t') G_{a b}(t, t') G_{a b}(t, t') G_{b' a'}(t', t),
+//! \Sigma^{(2)}_{a b}(t, t') = U_i(t) U_j(t')
+//!     G_{a b}(t, t') G_{a b}(t, t') G_{b' a'}(t', t),
 //! ```
 //!
 //! with `a = (i, sigma)`, `b = (j, sigma)`, `a' = (i, -sigma)` and
@@ -21,6 +23,7 @@
 //!
 //! The cluster is one dense block with the spin-orbital `(i, sigma)` at
 //! `2 i + sigma`, `i` the site-orbital.
+//!
 
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::linalg::DenseMat;
@@ -256,7 +259,7 @@ impl SelfEnergy for SecondBorn {
 mod tests {
     use super::*;
 
-    use kadanoffbaym::types::{Contour, Sign};
+    use kadanoffbaym::types::{Contour, Sign, TimeFunction};
     use kadanoffbaym::weights::Integrator;
 
     use kadanoffbaym::convolution::{bubble1, bubble2};
@@ -351,7 +354,7 @@ mod tests {
                     .chain(b.less.raw()),
             )
         {
-            worst = worst.max((x - y).abs());
+            worst = worst.max((*x - *y).abs());
         }
         worst
     }
@@ -394,20 +397,37 @@ mod tests {
         randomize(&mut g, &mut 7);
         let u = [0.7, -1.3];
         let steps: Vec<Vec<f64>> = (0..5).map(|_| u.to_vec()).collect();
-        let mut reference = ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO);
+        // the polarization and the screened interaction are bosonic, one
+        // object for all pairs: `bubble2` reads the transposed elements of
+        // the screened interaction, so every pair is written before any
+        // self-energy is formed (the order of `chain_2b`)
+        let (mut p, mut w) = (
+            ContourGreen::new(&contour, Sign::Bose, Complex::ZERO),
+            ContourGreen::new(&contour, Sign::Bose, Complex::ZERO),
+        );
+        let steps_list = [MATSUBARA, 0, 1, 2, 3];
+        let mut pairs = Vec::new();
         for i in 0..2 {
             for j in 0..2 {
                 for s in 0..SPIN {
-                    let (a, b) = (SPIN * i + s, SPIN * j + s);
-                    let (ap, bp) = (SPIN * i + (1 - s), SPIN * j + (1 - s));
-                    for &tstp in &[MATSUBARA, 0, 1, 2, 3] {
-                        let mut p = ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO);
-                        bubble1(tstp, &mut p, a, b, &g, &g, a, b, &g, &g, bp, ap);
-                        let mut w = ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO);
-                        scale_step(&p, &mut w, tstp, a, b, -u[i] * u[j]);
-                        bubble2(tstp, &mut reference, a, b, &g, &g, a, b, &w, &w, a, b);
-                    }
+                    pairs.push((SPIN * i + s, SPIN * j + s, SPIN * i + (1 - s), SPIN * j + (1 - s)));
                 }
+            }
+        }
+        for &(a, b, ap, bp) in &pairs {
+            for &tstp in &steps_list {
+                bubble1(tstp, &mut p, a, b, &g, &g, a, b, &g, &g, bp, ap);
+            }
+        }
+        for &(a, b, _, _) in &pairs {
+            for &tstp in &steps_list {
+                scale_step(&p, &mut w, tstp, a, b, -u[a / SPIN] * u[b / SPIN]);
+            }
+        }
+        let mut reference = ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO);
+        for &(a, b, _, _) in &pairs {
+            for &tstp in &steps_list {
+                bubble2(tstp, &mut reference, a, b, &g, &g, a, b, &w, &w, a, b);
             }
         }
         let mut mine = ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO);
@@ -427,13 +447,16 @@ mod tests {
     #[test]
     fn weak_coupling_scaling() {
         let (contour, integ, solver) = context(3);
+        let mut hopping = TimeFunction::zeros(3, 4, 4);
+        for tstp in -1..=3 {
+            let blk = hopping.block_mut(tstp);
+            blk[0 * 4 + 2] = Complex::new(1.0, 0.0);
+            blk[2 * 4 + 0] = Complex::new(1.0, 0.0);
+            blk[1 * 4 + 3] = Complex::new(1.0, 0.0);
+            blk[3 * 4 + 1] = Complex::new(1.0, 0.0);
+        }
         let h = HamiltonianSet::from_fn(&contour, SpinLayout::Dense { n_orb: 2 }, 1, |_, _, _| {
-            let mut m = DenseMat::zeros(4);
-            m.set(0, 2, Complex::new(1.0, 0.0));
-            m.set(2, 0, Complex::new(1.0, 0.0));
-            m.set(1, 3, Complex::new(1.0, 0.0));
-            m.set(3, 1, Complex::new(1.0, 0.0));
-            m
+            hopping.clone()
         });
         let ctx = SolverContext {
             contour: &contour,
@@ -459,7 +482,6 @@ mod tests {
         for &tstp in &[MATSUBARA, 1, 3] {
             let (s1, h1, sh1) = scale(2.0, tstp);
             let (s2, h2, sh2) = scale(1.0, tstp);
-            let gb = g.get(KPointIdx(0), 0);
             let (a, b) = (s1.get(KPointIdx(0), 0), s2.get(KPointIdx(0), 0));
             // the second-order term scales by 4 ...
             for (x, y) in a.ret.raw().iter().chain(a.less.raw()).chain(a.lmix.raw()).chain(a.mat.raw()).zip(
@@ -472,8 +494,6 @@ mod tests {
                 for q in 0..4 {
                     let (x, y) = (sh1.get(p, q), sh2.get(p, q));
                     assert!((x - y.scale(2.0)).abs() <= 1e-14);
-                    let hb = h.get(KPointIdx(0), 0).block(0);
-                    let _ = hb;
                 }
             }
             let (x, y) = (h1.get(KPointIdx(0), 0), h2.get(KPointIdx(0), 0));
@@ -512,7 +532,6 @@ mod tests {
         }
         assert_eq!(sh0.raw(), DenseMat::zeros(4).raw());
         assert_eq!(h0.get(KPointIdx(0), 0).block(2), h.get(KPointIdx(0), 0).block(2));
-        let _ = gb;
     }
 
     /// A cluster with a `V_ij` bond is rejected.

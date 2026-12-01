@@ -15,8 +15,10 @@ use std::fmt::{Display, Formatter, Result as FmtResult};
 pub enum Phase {
     /// One iteration of a loop; `err` is the change of the iterate.
     Iteration,
+
     /// The predictor of a propagation step; `err` is NaN.
     Predictor,
+
     /// The nonlinear residual of an accepted stage; `err` is the residual.
     Residual,
 }
@@ -26,8 +28,10 @@ pub enum Phase {
 pub enum Stage {
     /// The Matsubara self-consistency.
     Matsubara,
+
     /// The start-up block.
     Start,
+
     /// The propagation.
     Propagate,
 }
@@ -56,16 +60,22 @@ impl Display for Stage {
 pub struct LogEvent {
     /// Stage of the driver.
     pub stage: Stage,
+
     /// What the event reports.
     pub phase: Phase,
+
     /// KB step: `0` on the Matsubara axis, `k+1` for the start-up block.
     pub kb_step: i64,
+
     /// Library step, `-1` on the Matsubara axis.
     pub step: i64,
+
     /// Real time of the step.
     pub t: f64,
+
     /// Iteration within the loop, `-1` for the predictor and the residual.
     pub iter: i64,
+
     /// Change of the iterate or residual, NaN when there is none.
     pub err: f64,
 }

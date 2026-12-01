@@ -29,6 +29,7 @@ pub enum WriteError {
         /// The offending value.
         value: f64,
     },
+
     /// I/O failure on `path`.
     Io {
         /// File the failure happened on.

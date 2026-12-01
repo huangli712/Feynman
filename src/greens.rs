@@ -134,6 +134,7 @@ pub enum SpinLayout {
         /// Orbitals per spin channel.
         n_orb: usize,
     },
+
     /// One `2 n_orb x 2 n_orb` block, spin-orbital index `2 * orb + spin`.
     Dense {
         /// Orbitals.
@@ -179,12 +180,16 @@ pub struct SpinStructure {
     /// `h_k(t)` has no spin-flip term at any time step, the Matsubara
     /// slot included.
     pub hamiltonian_diagonal: bool,
+
     /// The drive (`A(t)`, `mu(t)`, ramps) has no spin-flip term.
     pub drive_diagonal: bool,
+
     /// The interaction vertices have no spin-flip or pair term.
     pub vertex_diagonal: bool,
+
     /// The initial state is block diagonal in spin.
     pub initial_diagonal: bool,
+
     /// The self-energy mapping of the approximation maps block-diagonal
     /// functions to block-diagonal functions.
     pub self_energy_diagonal: bool,
@@ -196,8 +201,10 @@ pub struct SpinStructure {
 pub struct BlockSet<T> {
     /// Layout shared by every k point.
     layout: SpinLayout,
+
     /// Number of k points.
     nk: usize,
+
     /// The items.
     items: Vec<T>,
 }

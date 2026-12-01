@@ -7,9 +7,9 @@
 
 //! The self-energy trait shared by every approximation.
 
-use super::error::SolveError;
 use crate::driver::SolverContext;
 use crate::greens::{GreenSet, HamiltonianSet};
+use crate::sigma::SolveError;
 
 /// An approximation: the self-energy mapping `G -> Sigma` together with
 /// the instantaneous term it adds to the Hamiltonian.

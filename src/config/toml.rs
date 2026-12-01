@@ -14,14 +14,16 @@
 
 use std::mem::discriminant;
 
-use super::value::{Diag, Origin, Table, Value};
+use crate::config::value::{Diag, Origin, Table, Value};
 
-use super::value::join_path;
+use crate::config::value::join_path;
 
 /// Character-level parser; `line` is the 1-based line of `chars[pos]`.
 struct Parser {
     chars: Vec<char>,
+
     pos: usize,
+
     line: usize,
 }
 

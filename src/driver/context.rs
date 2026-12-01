@@ -19,12 +19,16 @@ use crate::greens::HamiltonianSet;
 pub struct SolverContext<'a> {
     /// The grid: `nt`, `ntau`, `tmax`, `beta`.
     pub contour: &'a Contour,
+
     /// Chemical potential `mu`.
     pub mu: f64,
+
     /// The model Hamiltonians `h_k(t)`.
     pub h: &'a HamiltonianSet,
+
     /// The integrator; its order is the solver order.
     pub integ: &'a Integrator,
+
     /// The effective solver settings.
     pub solver: &'a Solver,
 }

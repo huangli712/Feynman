@@ -151,10 +151,13 @@ impl SelfEnergy for GivenSelfEnergy {
 pub struct NonConvergingSelfEnergy {
     /// The stage whose loop must fail.
     pub stage: Stage,
+
     /// Growth of the self-energy per call.
     pub amplitude: f64,
+
     /// The fixed self-energy of the other stages.
     pub base: GreenSet,
+
     /// Calls so far in the failing stage.
     calls: i64,
 }
@@ -234,12 +237,16 @@ impl SelfEnergy for NonConvergingSelfEnergy {
 pub struct AuxiliarySelfEnergy {
     /// Kernel prefactor of `G`.
     pub coupling: f64,
+
     /// The source `Q` of the VIE2.
     pub source: GreenSet,
+
     /// Preconditioned corrections of the Matsubara VIE2.
     pub nfixpoint: i64,
+
     /// The solution `X`.
     x: GreenSet,
+
     /// Workspaces of the VIE2 time stepping, one per block.
     workspaces: Vec<Vie2Workspace>,
 }

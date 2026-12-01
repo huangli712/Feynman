@@ -15,6 +15,7 @@ use std::fmt::{Display, Formatter, Result as FmtResult};
 pub struct SolveError {
     /// The auxiliary quantity (`W`, `T`, `D`) or the stage that failed.
     pub quantity: String,
+
     /// Description of the failure.
     pub message: String,
 }
