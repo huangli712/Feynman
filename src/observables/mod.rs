@@ -14,5 +14,5 @@
 mod density;
 mod energy;
 
-pub use density::{double_occupancy, particle_number, spin_density};
+pub use density::{double_occupancy, double_occupancy_total, particle_number, spin_density};
 pub use energy::{drift, energy, hf_potential_energy, kinetic_energy};

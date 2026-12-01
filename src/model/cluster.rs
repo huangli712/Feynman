@@ -229,6 +229,17 @@ impl Cluster {
         self.u[i].initial()
     }
 
+    /// The instantaneous interaction when it is a uniform, nonzero
+    /// Hubbard `U` without any `V_ij` bond: `Some(U(t))`, otherwise
+    /// `None`. The total double occupancy of a correlated trajectory is
+    /// available from the interaction energy in the first case only
+    /// (`docs/theory/born2.md`, section 4).
+    pub fn uniform_hubbard_u(&self, t: f64) -> Option<f64> {
+        let u0 = self.u.first()?.value(t);
+        let uniform = self.u.iter().all(|c| c.value(t) == u0);
+        (uniform && u0 != 0.0 && !self.has_v()).then_some(u0)
+    }
+
     /// The interaction matrix `W_ij(t)` on the site-orbitals: `U_i(t)` on
     /// the diagonal and `V_ij(t)` off it (`docs/theory/hf.md`, section 1).
     pub fn interaction(&self, t: f64) -> DenseMat {
@@ -366,6 +377,60 @@ mod tests {
             vec![],
             Coupling::constant(0.0),
         )
+    }
+
+    /// The uniform Hubbard `U(t)` is reported for a uniform, nonzero
+    /// on-site interaction without `V_ij` bonds only: a step drive to
+    /// zero, a non-uniform `U` and a `V_ij` bond make it unavailable.
+    #[test]
+    fn uniform_hubbard_u_rule() {
+        let chain = build_chain(2).unwrap();
+        assert_eq!(chain.uniform_hubbard_u(0.3), Some(1.0));
+        let quenched = Cluster::new(
+            2,
+            1,
+            vec![Coupling::constant(0.0); 2],
+            vec![],
+            vec![Coupling::driven(2.0, 0.0, Drive::step(0.0)); 2],
+            vec![],
+            Coupling::constant(0.0),
+        )
+        .unwrap();
+        assert_eq!(quenched.uniform_hubbard_u(-1.0), Some(2.0));
+        assert_eq!(quenched.uniform_hubbard_u(0.5), None);
+        let uneven = Cluster::new(
+            2,
+            1,
+            vec![Coupling::constant(0.0); 2],
+            vec![],
+            vec![Coupling::constant(1.0), Coupling::constant(2.0)],
+            vec![],
+            Coupling::constant(0.0),
+        )
+        .unwrap();
+        assert_eq!(uneven.uniform_hubbard_u(0.0), None);
+        let with_v = Cluster::new(
+            2,
+            1,
+            vec![Coupling::constant(0.0); 2],
+            vec![],
+            vec![Coupling::constant(1.0); 2],
+            vec![(0, 1, Coupling::constant(0.5))],
+            Coupling::constant(0.0),
+        )
+        .unwrap();
+        assert_eq!(with_v.uniform_hubbard_u(0.0), None);
+        let free = Cluster::new(
+            2,
+            1,
+            vec![Coupling::constant(0.0); 2],
+            vec![],
+            vec![Coupling::constant(0.0); 2],
+            vec![],
+            Coupling::constant(0.0),
+        )
+        .unwrap();
+        assert_eq!(free.uniform_hubbard_u(0.0), None);
     }
 
     /// Case I: the index is `(site * n_orb + orb) * 2 + spin`, a

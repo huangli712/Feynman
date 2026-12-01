@@ -27,13 +27,29 @@ pub fn particle_number(rho: &DenseMat) -> f64 {
     rho.trace().re
 }
 
-/// The double occupancy of the site-orbital `i`: the determinant of the
-/// `2 x 2` spin block of `rho`, `rho_uu rho_dd - rho_ud rho_du`, which is
-/// `n_up n_down` for a density matrix block diagonal in spin (the
-/// Hartree-Fock value).
+/// The double occupancy of the site-orbital `i` for a determinant state:
+/// the determinant of the `2 x 2` spin block of `rho`,
+/// `rho_uu rho_dd - rho_ud rho_du`, which is `n_up n_down` for a density
+/// matrix block diagonal in spin. This is Wick's theorem for a Gaussian
+/// state: the double occupancy of the Hartree-Fock approximation and of
+/// a free trajectory only, not of a correlated trajectory
+/// (`docs/theory/born2.md`, section 4).
 pub fn double_occupancy(rho: &DenseMat, i: usize) -> f64 {
     let (u, d) = (SPIN * i, SPIN * i + 1);
     (rho.get(u, u) * rho.get(d, d) - rho.get(u, d) * rho.get(d, u)).re
+}
+
+/// The total double occupancy of a correlated trajectory,
+/// `sum_i < n_{i up} n_{i down} > = E_U / U`, from the interaction energy
+/// `e_u` of the Hubbard channel and the uniform instantaneous `U`
+/// (`Cluster::uniform_hubbard_u`); `None` when `U = 0`, when the double
+/// occupancy is not available from the energy.
+pub fn double_occupancy_total(e_u: f64, u: f64) -> Option<f64> {
+    if u == 0.0 {
+        None
+    } else {
+        Some(e_u / u)
+    }
 }
 
 #[cfg(test)]
@@ -106,5 +122,17 @@ mod tests {
         assert!((particle_number(&rho) - (f1 + f2)).abs() < 1e-12);
         let rho_t = density_matrix(&g, 3);
         assert!((particle_number(&rho_t) - (f1 + f2)).abs() < 1e-12);
+    }
+
+    /// The total double occupancy of a correlated trajectory is `E_U / U`
+    /// and is unavailable at `U = 0`.
+    #[test]
+    fn total_double_occupancy_from_the_interaction_energy() {
+        let x = double_occupancy_total(0.3, 1.5).unwrap();
+        assert!((x - 0.2).abs() < 1e-15);
+        let x = double_occupancy_total(-0.3, -1.5).unwrap();
+        assert!((x - 0.2).abs() < 1e-15);
+        assert_eq!(double_occupancy_total(0.0, 0.0), None);
+        assert_eq!(double_occupancy_total(0.3, 0.0), None);
     }
 }

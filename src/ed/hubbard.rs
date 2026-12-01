@@ -474,9 +474,10 @@ mod tests {
     use kadanoffbaym::linalg::DenseMat;
     use kadanoffbaym::types::{Contour, ContourGreen, Sign};
 
+    use kadanoffbaym::types::MATSUBARA;
+
     use kadanoffbaym::equilibrium::from_ham;
     use kadanoffbaym::observables::density_matrix;
-    use kadanoffbaym::types::MATSUBARA;
 
     use crate::greens::SPIN;
 
