@@ -376,16 +376,17 @@ mod tests {
         worst
     }
 
-    /// The raw positions of the elements of the step: the Matsubara
-    /// component at `MATSUBARA`, otherwise the retarded row, the lesser
-    /// column and the lmix row.
-    fn step_positions(tstp: i64, g: &ContourGreen) -> BTreeSet<usize> {
+    /// The raw positions of the elements of the step in each component:
+    /// `(mat, ret, less, lmix)`; the Matsubara component at `MATSUBARA`
+    /// only, otherwise the retarded row, the lesser column and the lmix
+    /// row.
+    fn step_positions(tstp: i64, g: &ContourGreen) -> [BTreeSet<usize>; 4] {
         let n = g.size1 * g.size2;
-        let mut out = BTreeSet::new();
+        let mut out: [BTreeSet<usize>; 4] = Default::default();
         if tstp == MATSUBARA {
             for k in 0..g.mat.nblocks() {
                 for e in 0..n {
-                    out.insert(k * n + e);
+                    out[0].insert(k * n + e);
                 }
             }
             return out;
@@ -393,16 +394,21 @@ mod tests {
         let ntau = g.ntau as i64;
         for m in 0..=tstp {
             for e in 0..n {
-                out.insert(g.ret.idx(tstp, m) * n + e);
-                out.insert(g.less.idx(m, tstp) * n + e);
+                out[1].insert(g.ret.idx(tstp, m) * n + e);
+                out[2].insert(g.less.idx(m, tstp) * n + e);
             }
         }
         for m in 0..=ntau {
             for e in 0..n {
-                out.insert(g.lmix.idx(tstp, m) * n + e);
+                out[3].insert(g.lmix.idx(tstp, m) * n + e);
             }
         }
         out
+    }
+
+    /// The stored components of a function.
+    fn components(g: &ContourGreen) -> [&[Complex]; 4] {
+        [g.mat.raw(), g.ret.raw(), g.less.raw(), g.lmix.raw()]
     }
 
     /// Case B1/B2: the pairwise kernels agree with the element-wise calls
@@ -456,21 +462,21 @@ mod tests {
                 let before = got.clone();
                 clear_step(tstp, &mut got);
                 let positions = step_positions(tstp, &got);
-                for (p, (x, y)) in got.mat.raw().iter().chain(got.ret.raw()).chain(got.lmix.raw()).chain(got.less.raw()).zip(
-                    before.mat.raw().iter().chain(before.ret.raw()).chain(before.lmix.raw()).chain(before.less.raw()),
-                ).enumerate() {
-                    if positions.contains(&p) {
-                        assert_eq!(*x, Complex::ZERO, "clear d {d} tstp {tstp} pos {p}");
-                    } else {
-                        assert_eq!(x, y, "clear keeps d {d} tstp {tstp} pos {p}");
+                for (comp, (x, y)) in components(&got).iter().zip(components(&before)).enumerate() {
+                    for (p, (x, y)) in x.iter().zip(y.iter()).enumerate() {
+                        if positions[comp].contains(&p) {
+                            assert_eq!(*x, Complex::ZERO, "clear {comp} d {d} tstp {tstp} pos {p}");
+                        } else {
+                            assert_eq!(x, y, "clear keeps {comp} d {d} tstp {tstp} pos {p}");
+                        }
                     }
                 }
                 bubble1_step(tstp, &mut got, &a, &a, &b, &b, &pairs, Complex::new(1.0, 0.0));
-                for (p, (x, y)) in got.mat.raw().iter().chain(got.ret.raw()).chain(got.lmix.raw()).chain(got.less.raw()).zip(
-                    want.mat.raw().iter().chain(want.ret.raw()).chain(want.lmix.raw()).chain(want.less.raw()),
-                ).enumerate() {
-                    if positions.contains(&p) {
-                        assert!((*x - *y).abs() <= 1e-14, "cleared destination d {d} tstp {tstp} pos {p}");
+                for (comp, (x, y)) in components(&got).iter().zip(components(&want)).enumerate() {
+                    for (p, (x, y)) in x.iter().zip(y.iter()).enumerate() {
+                        if positions[comp].contains(&p) {
+                            assert!((*x - *y).abs() <= 1e-14, "cleared destination {comp} d {d} tstp {tstp} pos {p}");
+                        }
                     }
                 }
             }
