@@ -33,7 +33,7 @@ use kadanoffbaym::types::MATSUBARA;
 use feynman::ed::{HubbardModel, RealTimeEvolution, ThermalState};
 use feynman::greens::GreenSet;
 use feynman::model::{Cluster, Coupling, Drive};
-use feynman::sigma::SecondBorn;
+use feynman::sigma::{HartreeFock, SecondBorn};
 use util::{Run, Solved, ZeroSelfEnergy};
 
 use kadanoffbaym::io::fmt_g17;
@@ -140,7 +140,8 @@ fn total_double_occupancy(
 /// Case Z: at `U = 0` the second Born run is the free solution (it
 /// returns to it exactly) and agrees with the exact diagonalization: the
 /// Matsubara component and the density matrix on the Matsubara axis, and
-/// the real-time densities equal to the equilibrium ones.
+/// the real-time densities equal to the equilibrium ones up to the
+/// truncation error of the propagation.
 #[test]
 fn zero_interaction_matches_ed_and_the_free_solution() {
     let cluster = hubbard_dimer(Coupling::constant(0.0), Coupling::constant(0.7));
@@ -174,20 +175,27 @@ fn zero_interaction_matches_ed_and_the_free_solution() {
             }
         }
         // the static problem: the real-time densities stay at equilibrium
+        // up to the truncation error of the propagation
+        let mut drift_n = 0.0f64;
         for tstp in 0..=run.contour.nt {
             for i in 0..2 {
                 for sigma in 0..2 {
                     let x = site_density(&g, tstp, i, sigma);
-                    worst_n = worst_n.max((x - rho_ed[4 * (2 * i + sigma) + 2 * i + sigma]).abs());
+                    let y = rho_ed[4 * (2 * i + sigma) + 2 * i + sigma];
+                    drift_n = drift_n.max((x - y).abs());
                 }
             }
         }
+        eprintln!("Z: order {order}, n(t) vs ED {drift_n:.3e}");
+        let tol = if order == 2 { 1e-3 } else { 1e-5 };
+        assert!(drift_n <= tol, "order {order}: n(t) vs ED {drift_n:.3e}");
+        worst_n = worst_n.max(drift_n);
     }
     eprintln!("Z: G^M vs ED {worst_g:.3e}, rho^M vs ED {worst_rho:.3e}, n(t) vs ED {worst_n:.3e}");
     assert!(worst_g <= 1e-9, "G^M vs ED: {worst_g:.3e}");
     assert!(worst_rho <= 1e-9, "rho^M vs ED: {worst_rho:.3e}");
-    assert!(worst_n <= 1e-6, "n(t) vs ED: {worst_n:.3e}");
 }
+
 
 /// Case C: the second Born approximation is conservative: after the
 /// quench of the dimer the particle number and the total energy stay at
@@ -208,22 +216,30 @@ fn particle_number_and_energy_conserved_after_the_quench() {
     assert!(worst.1 <= 5e-3, "|dE|/N: {:.3e}", worst.1);
 }
 
-/// Case W: the self-consistent density correction of the second Born
-/// approximation scales as `U^2` at weak coupling.
+/// Case W: the correlated density correction of the second Born
+/// approximation, the difference to the self-consistent Hartree-Fock
+/// density (which carries the Hartree term), scales as `U^2` at weak
+/// coupling.
 #[test]
 fn weak_coupling_density_correction_scales_as_u_squared() {
     let mu = Coupling::constant(1.3);
-    let mut n = Vec::new();
-    for u in [0.0, 0.05, 0.1] {
+    let mut correction = Vec::new();
+    for u in [0.05, 0.1] {
         let cluster = hubbard_dimer(Coupling::constant(u), mu.clone());
         let run = Run::new(&cluster, 2, 0.5);
         let (g, sigma, born) = solve_born_on(&run, &cluster);
-        n.push(born_series(&run, &g, &sigma, &born).n_m);
+        let n_born = born_series(&run, &g, &sigma, &born).n_m;
+        let mut hf = HartreeFock::new(&cluster, run.contour.nt);
+        let (g_hf, _) = run.solve(&mut hf);
+        let sigma_zero = run.greens();
+        let n_hf = Solved::new(&run, &g_hf, &sigma_zero, &|tstp| hf.sigma_at(tstp).clone()).n_m;
+        correction.push((n_born - n_hf) / (u * u));
     }
-    let (c1, c2) = ((n[2] - n[0]) / 0.01, (n[1] - n[0]) / 0.0025);
-    eprintln!("W: dn/dU^2 at U = 0.1: {c1:.6}, at U = 0.05: {c2:.6}");
+    let (c1, c2) = (correction[1], correction[0]);
+    eprintln!("W: (n_2B - n_HF)/U^2 at U = 0.1: {c1:.6}, at U = 0.05: {c2:.6}");
     assert!(((c1 - c2) / c2).abs() < 0.1, "{c1} vs {c2}");
 }
+
 
 /// The rows of one time step of an approximation-error table: `n_i` per
 /// site and the total double occupancy, the approximation against the
