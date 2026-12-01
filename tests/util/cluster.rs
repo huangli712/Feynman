@@ -14,8 +14,9 @@ use kadanoffbaym::linalg::DenseMat;
 use kadanoffbaym::types::{Contour, TimeFunction};
 use kadanoffbaym::weights::Integrator;
 
-use kadanoffbaym::observables::density_matrix;
 use kadanoffbaym::types::MATSUBARA;
+
+use kadanoffbaym::observables::density_matrix;
 
 use feynman::config::typed::{MatsubaraSolver, Solver};
 use feynman::driver::SolverContext;
@@ -23,13 +24,10 @@ use feynman::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
 use feynman::model::Cluster;
 use feynman::sigma::SelfEnergy;
 
-use super::input::is_release;
+use super::input::{HSTEP, is_release};
 
 use feynman::driver::solve_with_sigma;
 use feynman::observables::{drift, energy, particle_number};
-
-/// Real time step of the runs.
-pub const HSTEP: f64 = 0.05;
 
 /// The index of the only k point.
 pub const K: KPointIdx = KPointIdx(0);

@@ -45,11 +45,7 @@ pub fn double_occupancy(rho: &DenseMat, i: usize) -> f64 {
 /// (`Cluster::uniform_hubbard_u`); `None` when `U = 0`, when the double
 /// occupancy is not available from the energy.
 pub fn double_occupancy_total(e_u: f64, u: f64) -> Option<f64> {
-    if u == 0.0 {
-        None
-    } else {
-        Some(e_u / u)
-    }
+    if u == 0.0 { None } else { Some(e_u / u) }
 }
 
 #[cfg(test)]

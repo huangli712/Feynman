@@ -12,6 +12,9 @@
 //! invariants, the error exits and the inner residual, and the
 //! convergence towards the independent reference `from_ham_cf`.
 
+// the shared helpers of `util` are used in full by the other test binaries
+#![allow(dead_code, unused_imports)]
+
 mod util;
 
 use kadanoffbaym::base::MatsubaraMethod;

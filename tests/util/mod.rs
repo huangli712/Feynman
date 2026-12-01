@@ -15,17 +15,14 @@ mod input;
 mod sigma;
 
 pub use cluster::{Grid, Run, Solved};
-
-#[allow(unused_imports)]
 pub use input::TestGrid;
-
 pub use sigma::{AuxiliarySelfEnergy, GivenSelfEnergy, NonConvergingSelfEnergy, ZeroSelfEnergy};
 
-// `is_release` is used by `tests/cluster.rs` only
+// each test binary uses a subset of the helpers
+#[allow(unused_imports)]
+pub use cluster::{K, grid};
 #[allow(unused_imports)]
 pub use input::{
-    HSTEP, MU, ham_a, is_release, max_abs_difference, test_grid, test_sigma, time_dependent_hamiltonian,
+    HSTEP, MU, ham_a, is_release, max_abs_difference, test_grid, test_sigma,
+    time_dependent_hamiltonian,
 };
-
-#[allow(unused_imports)]
-pub use cluster::{HSTEP as CLUSTER_HSTEP, K, Solved as ClusterSolved, grid};
