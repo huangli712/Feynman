@@ -1,0 +1,8 @@
+[package]
+name = "edcal"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+feynman = { path = "/home/yun/Working/devel/Feynman" }
+nqist = { path = "/home/yun/Working/devel/nQIST" }

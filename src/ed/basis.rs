@@ -21,8 +21,6 @@
 //! the Jordan-Wigner sign of the ordered modes; the same convention in
 //! every sector makes the matrix elements consistent.
 
-use std::usize;
-
 /// A sector of fixed particle number.
 #[derive(Clone, Debug)]
 pub struct Sector {
@@ -37,7 +35,10 @@ impl Sector {
     /// The sector of `particles` particles on `n_orb` spin-orbitals.
     pub fn new(n_orb: usize, particles: usize) -> Sector {
         assert!(n_orb <= 16, "Sector: at most 16 spin-orbitals");
-        assert!(particles <= n_orb, "Sector: more particles than spin-orbitals");
+        assert!(
+            particles <= n_orb,
+            "Sector: more particles than spin-orbitals"
+        );
         let mut states = Vec::new();
         for s in 0..(1u32 << n_orb) {
             if s.count_ones() as usize == particles {
@@ -54,6 +55,11 @@ impl Sector {
     /// The number of states of the sector.
     pub fn len(&self) -> usize {
         self.states.len()
+    }
+
+    /// Whether the sector has no state.
+    pub fn is_empty(&self) -> bool {
+        self.states.is_empty()
     }
 
     /// The position of the pattern `s` in `states`, `usize::MAX` when

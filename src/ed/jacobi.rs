@@ -114,7 +114,9 @@ mod tests {
         }
         for k in 0..n {
             for l in 0..n {
-                let dot: f64 = (0..n).map(|i| vectors[i * n + k] * vectors[i * n + l]).sum();
+                let dot: f64 = (0..n)
+                    .map(|i| vectors[i * n + k] * vectors[i * n + l])
+                    .sum();
                 assert!((dot - if k == l { 1.0 } else { 0.0 }).abs() < 1e-13);
             }
         }

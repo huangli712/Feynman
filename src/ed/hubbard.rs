@@ -59,11 +59,17 @@ impl HubbardModel {
         u: Vec<f64>,
         mu: f64,
     ) -> HubbardModel {
-        assert!(n_sites >= 1 && n_sites <= MAX_SITES, "HubbardModel: 1 to {MAX_SITES} sites");
+        assert!(
+            (1..=MAX_SITES).contains(&n_sites),
+            "HubbardModel: 1 to {MAX_SITES} sites"
+        );
         assert_eq!(eps.len(), n_sites, "HubbardModel: one eps_i per site");
         assert_eq!(u.len(), n_sites, "HubbardModel: one U_i per site");
         for &(i, j, _) in &hopping {
-            assert!(i < n_sites && j < n_sites && i != j, "HubbardModel: hopping between distinct sites");
+            assert!(
+                i < n_sites && j < n_sites && i != j,
+                "HubbardModel: hopping between distinct sites"
+            );
         }
         HubbardModel {
             n_sites,
@@ -76,7 +82,9 @@ impl HubbardModel {
 
     /// The sectors `0..=2 n_sites`.
     pub fn sectors(&self) -> Vec<Sector> {
-        (0..=2 * self.n_sites).map(|p| Sector::new(2 * self.n_sites, p)).collect()
+        (0..=2 * self.n_sites)
+            .map(|p| Sector::new(2 * self.n_sites, p))
+            .collect()
     }
 
     /// `K` in the sector `sector` (row major).
@@ -195,7 +203,11 @@ impl ThermalState {
         let mut raw = Vec::new();
         let mut z = 0.0;
         for d in &diag {
-            let w: Vec<f64> = d.values.iter().map(|e| (-beta * (e - emin)).exp()).collect();
+            let w: Vec<f64> = d
+                .values
+                .iter()
+                .map(|e| (-beta * (e - emin)).exp())
+                .collect();
             z += w.iter().sum::<f64>();
             raw.push(w);
         }
@@ -259,7 +271,10 @@ impl ThermalState {
         for particles in 0..n {
             for a in 0..n {
                 for b in 0..n {
-                    let (ca, cb) = (self.link(model, particles, a), self.link(model, particles, b));
+                    let (ca, cb) = (
+                        self.link(model, particles, a),
+                        self.link(model, particles, b),
+                    );
                     let (nm, nn) = (self.diag[particles].dim, self.diag[particles + 1].dim);
                     let mut x = 0.0;
                     for q in 0..nn {
@@ -281,8 +296,14 @@ impl ThermalState {
         let n = 2 * model.n_sites;
         let mut out = 0.0;
         for particles in 0..n {
-            let (ca, cb) = (self.link(model, particles, a), self.link(model, particles, b));
-            let (e0, e1) = (&self.diag[particles].values, &self.diag[particles + 1].values);
+            let (ca, cb) = (
+                self.link(model, particles, a),
+                self.link(model, particles, b),
+            );
+            let (e0, e1) = (
+                &self.diag[particles].values,
+                &self.diag[particles + 1].values,
+            );
             let nn = e1.len();
             for m in 0..e0.len() {
                 for q in 0..nn {
@@ -316,7 +337,10 @@ impl RealTimeEvolution {
     /// The evolution of the thermal state of `model0` at `beta` under
     /// `model1`; both models must share the sites and the orbitals.
     pub fn new(model0: &HubbardModel, model1: &HubbardModel, beta: f64) -> RealTimeEvolution {
-        assert_eq!(model0.n_sites, model1.n_sites, "RealTimeEvolution: the same sites");
+        assert_eq!(
+            model0.n_sites, model1.n_sites,
+            "RealTimeEvolution: the same sites"
+        );
         let state0 = ThermalState::new(model0, beta);
         let sectors = model1.sectors();
         let mut diag = Vec::new();
@@ -365,7 +389,8 @@ impl RealTimeEvolution {
                 let mut amp = 0.0;
                 for p in 0..d.dim {
                     for q in 0..d.dim {
-                        amp += d.vectors[p * d.dim + k] * a[p * d.dim + q] * d.vectors[q * d.dim + l];
+                        amp +=
+                            d.vectors[p * d.dim + k] * a[p * d.dim + q] * d.vectors[q * d.dim + l];
                     }
                 }
                 out += m[k * d.dim + l] * amp * ((d.values[k] - d.values[l]) * t).cos();
@@ -434,7 +459,7 @@ fn occupied(s: u32, a: usize) -> u32 {
 
 /// The Jordan-Wigner sign `(-1)^{sum_{b < a} n_b}` of the mode `a`.
 fn jordan_wigner(s: u32, a: usize) -> f64 {
-    if (s & ((1 << a) - 1)).count_ones() % 2 == 0 {
+    if (s & ((1 << a) - 1)).count_ones().is_multiple_of(2) {
         1.0
     } else {
         -1.0
@@ -541,10 +566,16 @@ mod tests {
         }
         let model1 = dimer(2.0);
         let quench = RealTimeEvolution::new(&model0, &model1, 4.0);
-        let n0: f64 = (0..2).map(|i| (0..2).map(|s| state.density(&model0, i, s)).sum::<f64>()).sum();
+        let n0: f64 = (0..2)
+            .map(|i| (0..2).map(|s| state.density(&model0, i, s)).sum::<f64>())
+            .sum();
         for t in [0.0, 0.21, 0.8, 1.9, 3.3] {
             let nt: f64 = (0..2)
-                .map(|i| (0..2).map(|s| quench.density(&model1, i, s, t)).sum::<f64>())
+                .map(|i| {
+                    (0..2)
+                        .map(|s| quench.density(&model1, i, s, t))
+                        .sum::<f64>()
+                })
                 .sum();
             assert!((nt - n0).abs() < 1e-13, "N(t) = {nt}, N(0) = {n0}");
         }
