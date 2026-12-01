@@ -21,6 +21,16 @@ use super::value::{Diag, Entry, Table, Value};
 use super::merge::merge;
 use super::value::join_path;
 
+/// Which preset to apply.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Preset {
+    /// No `--profile`: `quick` when the file defines it, otherwise the
+    /// base configuration alone.
+    Default,
+    /// `--profile NAME`; the preset must exist in the file.
+    Named(String),
+}
+
 /// The five subcommands; each one owns exactly one model table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Model {
@@ -195,16 +205,6 @@ impl Display for Config {
         writeln!(f, "solver.threads = {}", s.threads)?;
         writeln!(f, "output.dir = {}", self.output.dir)
     }
-}
-
-/// Which preset to apply.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Preset {
-    /// No `--profile`: `quick` when the file defines it, otherwise the
-    /// base configuration alone.
-    Default,
-    /// `--profile NAME`; the preset must exist in the file.
-    Named(String),
 }
 
 /// Raw command-line overrides.
