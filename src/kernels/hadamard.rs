@@ -73,7 +73,26 @@ pub fn hadamard_step(
 
 /// `C[tstp] = 0`: the elements a bubble writes at the step.
 pub fn clear_step(tstp: i64, c: &mut ContourGreen) {
-    hadamard_step(tstp, c, c, c, Complex::ZERO, Complex::ZERO);
+    if tstp == MATSUBARA {
+        for z in c.mat.raw_mut() {
+            *z = Complex::ZERO;
+        }
+        return;
+    }
+    let ntau = c.ntau as i64;
+    for m in 0..=tstp {
+        for z in c.ret.block_mut(c.ret.idx(tstp, m)) {
+            *z = Complex::ZERO;
+        }
+        for z in c.less.block_mut(c.less.idx(m, tstp)) {
+            *z = Complex::ZERO;
+        }
+    }
+    for m in 0..=ntau {
+        for z in c.lmix.block_mut(c.lmix.idx(tstp, m)) {
+            *z = Complex::ZERO;
+        }
+    }
 }
 
 #[cfg(test)]

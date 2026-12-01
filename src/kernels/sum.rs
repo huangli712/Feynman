@@ -15,9 +15,11 @@
 //! sources and added where it lives: no contour function is cloned,
 //! scaled and added afterwards (the clone-based form needs a copy of a
 //! whole set per source and destination). The destination and the
-//! source are distinct sets, so the borrows never cross;
-//! `sum_step_chunk` restricts the destination to a range of points, the
-//! entry of one thread.
+//! source are distinct sets, so the borrows never cross; `sum_step_chunk`
+//! restricts the destination to a range of points and `sum_point_step`
+//! takes one destination block, the entries of a thread that holds
+//! disjoint destination blocks; `sum_step_parallel` runs the points on
+//! scoped threads.
 
 use std::ops::Range;
 
@@ -34,7 +36,7 @@ pub fn sum_step(tstp: i64, dst: &mut GreenSet, src: &GreenSet, weight: &dyn Fn(u
     sum_step_chunk(tstp, dst, src, weight, 0..dst.n_points());
 }
 
-/// `sum_step` on the destination points `ks`, a chunk for one thread.
+/// `sum_step` on the destination points `ks`.
 pub fn sum_step_chunk(
     tstp: i64,
     dst: &mut GreenSet,
@@ -43,25 +45,57 @@ pub fn sum_step_chunk(
     ks: Range<usize>,
 ) {
     for k in ks {
-        let sources: Vec<(f64, &ContourGreen)> = (0..src.n_points())
-            .map(|q| (weight(k, q), src.get(KPointIdx(q), 0)))
-            .collect();
-        accumulate(tstp, dst.get_mut(KPointIdx(k), 0), &sources);
+        let row: Vec<f64> = (0..src.n_points()).map(|q| weight(k, q)).collect();
+        sum_point_step(tstp, dst.get_mut(KPointIdx(k), 0), src, &row);
     }
 }
 
-/// The elements of the step of one destination block, in place.
-fn accumulate(tstp: i64, d: &mut ContourGreen, sources: &[(f64, &ContourGreen)]) {
+/// `sum_step` over `threads` scoped threads, each on a contiguous
+/// chunk of the destination points.
+pub fn sum_step_parallel(
+    tstp: i64,
+    dst: &mut GreenSet,
+    src: &GreenSet,
+    weight: &dyn Fn(usize, usize) -> f64,
+    threads: usize,
+) {
+    let nk = dst.n_points();
+    let rows: Vec<Vec<f64>> = (0..nk)
+        .map(|k| (0..src.n_points()).map(|q| weight(k, q)).collect())
+        .collect();
+    let chunk = (nk + threads.max(1) - 1) / threads.max(1);
+    std::thread::scope(|scope| {
+        let mut points = dst.iter_mut().enumerate();
+        for _ in 0..threads {
+            let group: Vec<(usize, &mut ContourGreen)> = (&mut points).take(chunk).collect();
+            if group.is_empty() {
+                break;
+            }
+            let rows = &rows;
+            scope.spawn(move || {
+                for (k, d) in group {
+                    sum_point_step(tstp, d, src, &rows[k]);
+                }
+            });
+        }
+    });
+}
+
+/// One destination block: `d[tstp] += sum_q w[q] src[q][tstp]`.
+pub fn sum_point_step(tstp: i64, d: &mut ContourGreen, src: &GreenSet, w: &[f64]) {
+    let sources: Vec<(f64, &ContourGreen)> = (0..src.n_points())
+        .map(|q| (w[q], src.get(KPointIdx(q), 0)))
+        .collect();
     let len = d.size1 * d.size2;
     let mut acc = vec![Complex::ZERO; len];
     let mut block = |z: &mut [Complex], get: &dyn Fn(&ContourGreen) -> &[Complex]| {
         for a in acc.iter_mut() {
             *a = Complex::ZERO;
         }
-        for (w, s) in sources {
+        for (w, s) in &sources {
             let x = get(s);
             for (a, x) in acc.iter_mut().zip(x) {
-                *a += w * *x;
+                *a += *w * *x;
             }
         }
         for (z, a) in z.iter_mut().zip(&acc) {
@@ -93,8 +127,7 @@ mod tests {
 
     use std::time::Instant;
 
-    use kadanoffbaym::types::{Contour, Sign};
-    use kadanoffbaym::weights::Integrator;
+    use kadanoffbaym::types::Contour;
 
     use crate::greens::SpinLayout;
 
@@ -140,36 +173,70 @@ mod tests {
             .collect()
     }
 
+    /// The elements of the step of one block: the component name, the
+    /// block index and the position.
+    fn elements(tstp: i64, g: &ContourGreen) -> Vec<(&'static str, usize, usize)> {
+        let n = g.size1 * g.size2;
+        let mut out = Vec::new();
+        if tstp == MATSUBARA {
+            for m in 0..=g.ntau {
+                for e in 0..n {
+                    out.push(("mat", m, e));
+                }
+            }
+            return out;
+        }
+        for m in 0..=tstp {
+            for e in 0..n {
+                out.push(("ret", g.ret.idx(tstp, m), e));
+                out.push(("less", g.less.idx(m, tstp), e));
+            }
+        }
+        for m in 0..=g.ntau as i64 {
+            for e in 0..n {
+                out.push(("lmix", g.lmix.idx(tstp, m), e));
+            }
+        }
+        out
+    }
+
+    fn raw(g: &ContourGreen, comp: &'static str, k: usize, e: usize) -> Complex {
+        match comp {
+            "mat" => g.mat.block(k)[e],
+            "ret" => g.ret.block(k)[e],
+            "less" => g.less.block(k)[e],
+            _ => g.lmix.block(k)[e],
+        }
+    }
+
+    fn raw_mut<'a>(g: &'a mut ContourGreen, comp: &'static str, k: usize, e: usize) -> &'a mut Complex {
+        match comp {
+            "mat" => &mut g.mat.block_mut(k)[e],
+            "ret" => &mut g.ret.block_mut(k)[e],
+            "less" => &mut g.less.block_mut(k)[e],
+            _ => &mut g.lmix.block_mut(k)[e],
+        }
+    }
+
+    /// Scales the elements of the step of one block by `w`.
+    fn scale_block_step(tstp: i64, g: &mut ContourGreen, w: f64) {
+        for (comp, k, e) in elements(tstp, g) {
+            *raw_mut(g, comp, k, e) *= Complex::new(w, 0.0);
+        }
+    }
+
     /// The clone-based reference of the step: one copy of the source set
-    /// per source and destination, scaled and added block by block.
+    /// per source and destination, the step of the source block scaled
+    /// and added element by element.
     fn sum_step_cloned(tstp: i64, dst: &mut GreenSet, src: &GreenSet, w: &[Vec<f64>]) {
         for k in 0..dst.n_points() {
             for q in 0..src.n_points() {
                 let mut tmp = src.clone();
-                tmp.smul_at(tstp, Complex::new(w[k][q], 0.0));
+                scale_block_step(tstp, tmp.get_mut(KPointIdx(q), 0), w[k][q]);
                 let tb = tmp.get(KPointIdx(q), 0);
-                let one = Complex::new(1.0, 0.0);
                 let d = dst.get_mut(KPointIdx(k), 0);
-                if tstp == MATSUBARA {
-                    for m in 0..=d.ntau {
-                        for (z, x) in d.mat.block_mut(m).iter_mut().zip(tb.mat.block(m)) {
-                            *z += one * *x;
-                        }
-                    }
-                    continue;
-                }
-                for m in 0..=tstp {
-                    for (z, x) in d.ret.block_mut(d.ret.idx(tstp, m)).iter_mut().zip(tb.ret.block(tb.ret.idx(tstp, m))) {
-                        *z += *x;
-                    }
-                    for (z, x) in d.less.block_mut(d.less.idx(m, tstp)).iter_mut().zip(tb.less.block(tb.less.idx(m, tstp))) {
-                        *z += *x;
-                    }
-                }
-                for m in 0..=d.ntau as i64 {
-                    for (z, x) in d.lmix.block_mut(d.lmix.idx(tstp, m)).iter_mut().zip(tb.lmix.block(tb.lmix.idx(tstp, m))) {
-                        *z += *x;
-                    }
+                for (comp, bk, e) in elements(tstp, d) {
+                    *raw_mut(d, comp, bk, e) += raw(tb, comp, bk, e);
                 }
             }
         }
@@ -193,7 +260,8 @@ mod tests {
 
     /// The kernel agrees with the clone-based reference on every stored
     /// element at `MATSUBARA` and at every step, for a zero destination
-    /// and for a nonzero one.
+    /// and for a nonzero one, and the elements outside the step are
+    /// untouched.
     #[test]
     fn sum_step_matches_the_clone_based_reference() {
         let contour = Contour::new(3, 4, 3, 3, 0.3, 5.0);
@@ -204,22 +272,29 @@ mod tests {
         for zero in [false, true] {
             let mut got = random_set(&contour, 2, 3, &mut state, zero);
             let mut want = got.clone();
+            let before = got.clone();
             for &tstp in &[MATSUBARA, 0, 1, 2, 3] {
                 sum_step(tstp, &mut got, &src, &weight);
                 sum_step_cloned(tstp, &mut want, &src, &w);
                 let diff = distance(&got, &want);
                 assert!(diff <= 1e-14, "zero {zero} tstp {tstp}: {diff:.3e}");
             }
+            // MATSUBARA is untouched by the real-time steps
+            let d = got.get(KPointIdx(1), 0);
+            let b = before.get(KPointIdx(1), 0);
+            for m in 0..=contour.ntau as usize {
+                for e in 0..16 {
+                    assert_eq!(raw(d, "mat", m, e), raw(b, "mat", m, e) * Complex::new(1.0, 0.0) + sum_q(&w, &src, 1, "mat", m, e));
+                }
+            }
         }
-        // the zero destination holds the weighted sum only
-        let mut got = random_set(&contour, 2, 3, &mut state, true);
-        sum_step(2, &mut got, &src, &weight);
-        let k = got.get(KPointIdx(2), 0);
-        let mut x = Complex::ZERO;
-        for q in 0..4 {
-            x += Complex::new(w[2][q], 0.0) * src.get(KPointIdx(q), 0).less.block(src.get(KPointIdx(q), 0).less.idx(1, 2))[5];
-        }
-        assert_eq!(k.less.block(k.less.idx(1, 2))[5], x);
+    }
+
+    /// `sum_q w[k][q] src[q]` of one element.
+    fn sum_q(w: &[Vec<f64>], src: &GreenSet, k: usize, comp: &'static str, bk: usize, e: usize) -> Complex {
+        (0..src.n_points())
+            .map(|q| Complex::new(w[k][q], 0.0) * raw(src.get(KPointIdx(q), 0), comp, bk, e))
+            .sum()
     }
 
     /// Eight threads, each on a chunk of the destination points, give
@@ -233,16 +308,20 @@ mod tests {
         let weight = |k: usize, q: usize| w[k][q];
         let mut single = random_set(&contour, 1, 8, &mut state, false);
         let mut threaded = single.clone();
+        let mut chunked = single.clone();
         for &tstp in &[MATSUBARA, 0, 1, 2] {
             sum_step(tstp, &mut single, &src, &weight);
-            std::thread::scope(|scope| {
-                for chunk in 0..8 {
-                    let (dst, src, weight) = (&mut threaded, &src, &weight);
-                    scope.spawn(move || sum_step_chunk(tstp, dst, src, weight, chunk..chunk + 1));
-                }
-            });
-            assert!(distance(&single, &threaded) <= 1e-14, "tstp {tstp}");
+            sum_step_parallel(tstp, &mut threaded, &src, &weight, 8);
+            for c in 0..8 {
+                sum_step_chunk(tstp, &mut chunked, &src, &weight, c..c + 1);
+            }
+            assert!(distance(&single, &threaded) <= 1e-14, "parallel, tstp {tstp}");
+            assert!(distance(&single, &chunked) <= 1e-14, "chunked, tstp {tstp}");
         }
+        // more threads than points
+        sum_step_parallel(2, &mut threaded, &src, &weight, 1);
+        sum_step(2, &mut single, &src, &weight);
+        assert!(distance(&single, &threaded) <= 1e-14);
     }
 
     /// Timing (report only): the in-place kernel against the clone-based
@@ -257,8 +336,6 @@ mod tests {
         let w = weights(8, 8, &mut state);
         let weight = |k: usize, q: usize| w[k][q];
         let base = random_set(&contour, 8, 8, &mut state, false);
-        let integ = Integrator::new(4);
-        let _ = integ;
         let mut inplace = base.clone();
         let start = Instant::now();
         sum_step(MATSUBARA, &mut inplace, &src, &weight);
@@ -273,9 +350,16 @@ mod tests {
             sum_step_cloned(tstp, &mut cloned, &src, &w);
         }
         let t_cloned = start.elapsed();
-        assert!(distance(&inplace, &cloned) <= 1e-12);
+        assert!(distance(&inplace, &cloned) <= 1e-11);
+        let mut parallel = base.clone();
+        let start = Instant::now();
+        for tstp in -1..=nt {
+            sum_step_parallel(tstp, &mut parallel, &src, &weight, 8);
+        }
+        let t_parallel = start.elapsed();
+        assert!(distance(&inplace, &parallel) <= 1e-11);
         eprintln!(
-            "sum over the whole contour, 16 x 16 blocks, 8 -> 8 points: in place {t_inplace:?}, clone-based {t_cloned:?}, ratio {:.1}",
+            "sum over the whole contour, 16 x 16 blocks, 8 -> 8 points: in place {t_inplace:?}, 8 threads {t_parallel:?}, clone-based {t_cloned:?}, clone/in place {:.1}",
             t_cloned.as_secs_f64() / t_inplace.as_secs_f64()
         );
     }

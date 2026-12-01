@@ -14,6 +14,7 @@ pub mod config;
 pub mod driver;
 pub mod ed;
 pub mod greens;
+pub mod kernels;
 pub mod model;
 pub mod observables;
 pub mod output;
