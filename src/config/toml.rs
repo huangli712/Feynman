@@ -18,11 +18,6 @@ use super::value::{Diag, Origin, Table, Value};
 
 use super::value::join_path;
 
-/// Parses a configuration document into its root table.
-pub fn parse(text: &str) -> Result<Table, Diag> {
-    Parser::new(text).document()
-}
-
 /// Character-level parser; `line` is the 1-based line of `chars[pos]`.
 struct Parser {
     chars: Vec<char>,
@@ -333,6 +328,11 @@ impl Parser {
             }
         }
     }
+}
+
+/// Parses a configuration document into its root table.
+pub fn parse(text: &str) -> Result<Table, Diag> {
+    Parser::new(text).document()
 }
 
 /// Validates the C.1 number syntax and converts a token.

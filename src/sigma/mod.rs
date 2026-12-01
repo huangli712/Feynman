@@ -1,6 +1,6 @@
 //
 // Project : QuYuan (曲院)
-// File    : src/approximation/mod.rs
+// File    : src/sigma/mod.rs
 // Author  : Li Huang (email: huangli at caep.cn)
 // Purpose : the pluggable self-energy trait shared by all approximations
 //

@@ -26,7 +26,7 @@
 ## 测试位置
 
 - 文件内单元测试（`#[cfg(test)] mod tests`，在所测文件底部）：`src/config/*.rs`、`src/greens.rs`、`src/driver/{steps,solve,residual,event}.rs`、`src/output/table.rs`，含用例 I、L、M；用 `cargo test --lib <过滤名>` 运行。
-- 集成测试 `tests/driver.rs`：驱动用例 A–H、K（走公开 API），共享输入与测试近似在 `tests/util/`（`input.rs` 公共输入与测试档，`approximations.rs` 四个测试近似）；用 `cargo test --test driver <过滤名>` 运行。
+- 集成测试 `tests/driver.rs`：驱动用例 A–H、K（走公开 API），共享输入与测试近似在 `tests/util/`（`input.rs` 公共输入与测试档，`sigma.rs` 四个测试近似）；用 `cargo test --test driver <过滤名>` 运行。
 - 集成测试 `tests/cli.rs`：P0 的命令行用例与用例 J。
 
 ## 用例

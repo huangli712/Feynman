@@ -12,7 +12,7 @@ use std::error::Error;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 
 use super::event::Stage;
-use crate::approximation::SolveError;
+use crate::sigma::SolveError;
 
 use super::steps::library_step;
 

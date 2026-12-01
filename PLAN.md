@@ -98,7 +98,7 @@ feynman/
     model/           lattice、cluster、drive、vertex
     greens.rs        GreenSet
     kernels/         成对收缩泡、逐点乘积、动量求和的累加核
-    approximation/   trait SelfEnergy；hf、born2、gw、tpp、tph、migdal
+    sigma/   trait SelfEnergy；hf、born2、gw、tpp、tph、migdal
     driver/          Matsubara、启动步、预估-校正传播、one-shot
     threading.rs     按 k 点的 std::thread 并行
     observables/     density、energy、current、spectrum、phonon
@@ -161,7 +161,7 @@ feynman/
 - **任务**
   - `model/cluster.rs`：格点、轨道、自旋到方阵指标的映射；跃迁表；在位能；`U_i(t)`、`V_ij(t)`、`μ(t)` 以及含时的在位能与跃迁 `h_ij(t)` 作为 `TimeFunction`。`μ(t)` 作为相对求解器固定 `μ` 的对角平移进入哈密顿量，物理能量的约定写明。
   - `model/drive.rs`：阶跃、线性斜坡、光滑 sin² 斜坡。
-  - `approximation/hf.rs`：Hartree 与 Fock 作为瞬时项写入 `h_eff(t)`。`docs/theory/hf.md`。
+  - `sigma/hf.rs`：Hartree 与 Fock 作为瞬时项写入 `h_eff(t)`。`docs/theory/hf.md`。
   - `observables/`：各格点、轨道、自旋的密度（`ρ = −iG^<(t,t)`）；HF 阶段的双占据数取 `ρ` 在该位点、该轨道的 2×2 自旋块的行列式，自旋对称时为 `n_{i↑} n_{i↓}`；动能、势能、总能量（Galitskii–Migdal 公式，HF 阶段关联项为零）；粒子数与能量的守恒诊断。
 - **验收**：`U = V = 0` 时与自由传播一致；粒子数守恒；驱动结束后总能量守恒；单格点 Hubbard 原子的 HF 结果与自洽解析解一致（写明系综与 `μ`；半填充自旋对称分支的双占据为 1/4；不以精确对角化为判据）；`μ(t)` 的平移约定有定向用例；团簇规模边界测试（接受 24 个自旋轨道，拒绝 26；总轨道数含自旋恒为偶数，计数校验层单独测 25）；用例表为自旋分辨密度列出至少一组直接参考值。
 - **依赖**：P1。
@@ -169,7 +169,7 @@ feynman/
 ### P3 团簇 2B 与精确对角化模块
 
 - **任务**
-  - `approximation/born2.rs`：在位 `U` 的二阶自能，显式自旋，用自写的逐点乘积核（最小的在位版本，P4 再推广为通用核）。
+  - `sigma/born2.rs`：在位 `U` 的二阶自能，显式自旋，用自写的逐点乘积核（最小的在位版本，P4 再推广为通用核）。
   - `ed/`：零依赖的小型精确对角化，支持格点数不超过 4 的自旋 Hubbard 团簇；支持热迹（按粒子数扇区对角化后做热平均，不能只用基态），格林函数分量要用到相邻粒子数扇区；给出密度、双占据数和选定格林函数分量。
   - `docs/theory/born2.md`：完整方程、指标与符号约定；自洽 2B 在有限 `U` 下没有命名的精确极限（单格点 Hubbard 原子也不是，bare 原子检验在 P13）；双占据数的估计量：行列式规则只用于 HF/高斯态和真正的自由用例；关联轨迹上，只有均匀 Hubbard 相互作用且瞬时 `U ≠ 0` 时由 `E_U/U` 得到总和（`E_U` 按 Hubbard 通道单独估计）；瞬时 `U = 0`（例如淬火到零）或还有别的相互作用时输出“不可用”。团簇和晶格用同一条规则。
   - quick 档金标准：2 格点链淬火。
@@ -189,13 +189,13 @@ feynman/
 
 ### P5 团簇 GW
 
-- **任务**：`approximation/gw.rs`。泡调用 P4 的成对收缩核。按 `chain` 的做法解 `χ = P + P·V·χ`（即 `(1 − P·V)χ = P`；库的 VIE2 解 `X + F*X = Q`，取 `F = −P·V`、`F^cc = −V·P`、`Q = P`，`V` 乘在各自的时间端点上），动力学屏蔽部分 `δW = V·χ·V`，`Σ = i G δW`（成对收缩）。瞬时部分只在 HF 里出现一次，不需要 `vie2_timestep_singular`。顶角以显式自旋定义；`docs/theory/gw.md` 写出完整方程和固定输入下的弱耦合展开；金标准；与 `chain_gw` 对照的开发脚本只作报告；验收材料包含 P3 调用迁移到通用核后的回归证据。为非局域 `V_ij` 预留接口。
+- **任务**：`sigma/gw.rs`。泡调用 P4 的成对收缩核。按 `chain` 的做法解 `χ = P + P·V·χ`（即 `(1 − P·V)χ = P`；库的 VIE2 解 `X + F*X = Q`，取 `F = −P·V`、`F^cc = −V·P`、`Q = P`，`V` 乘在各自的时间端点上），动力学屏蔽部分 `δW = V·χ·V`，`Σ = i G δW`（成对收缩）。瞬时部分只在 HF 里出现一次，不需要 `vie2_timestep_singular`。顶角以显式自旋定义；`docs/theory/gw.md` 写出完整方程和固定输入下的弱耦合展开；金标准；与 `chain_gw` 对照的开发脚本只作报告；验收材料包含 P3 调用迁移到通用核后的回归证据。为非局域 `V_ij` 预留接口。
 - **验收**：`χ` 方程的残差检验；独立展开的弱耦合系数（自旋对角输入、纯在位 `U`、固定输入 `G`：由主导的对角屏蔽部分闭合出的关联自能在 `U²` 项与 2B 一致；对角屏蔽部分没有 `U³` 项）；守恒律；与 `chain_gw` 的差异报告（两者约定不同，不作逐点验收）；2–3 格点小团簇 GW 的精确对角化近似误差曲线；报告本近似的峰值内存并更新 6.4；金标准回归通过。
 - **依赖**：P3、P4。
 
 ### P6 团簇 TPP 与 TPH
 
-- **任务**：`approximation/tpp.rs`（粒子-粒子对泡与梯子方程；在位 Hubbard、自旋对角时 `Φ_ij = −i G_{ij,↑} G_{ij,↓}`，`chain` 的写法 `−i G_ij G_ij` 是自旋对称时的特例；`(1 + Φ·U) T = Φ`，通道符号为正）与 `approximation/tph.rs`（粒子-空穴泡与梯子方程，通道符号为负）；直接与交换通道、裸项的扣除和闭合方式写进理论文档；梯子方程都调用库的 VIE2。`docs/theory/tpp.md`、`tph.md`；金标准；与 `chain_tpp` 对照的开发脚本。
+- **任务**：`sigma/tpp.rs`（粒子-粒子对泡与梯子方程；在位 Hubbard、自旋对角时 `Φ_ij = −i G_{ij,↑} G_{ij,↓}`，`chain` 的写法 `−i G_ij G_ij` 是自旋对称时的特例；`(1 + Φ·U) T = Φ`，通道符号为正）与 `sigma/tph.rs`（粒子-空穴泡与梯子方程，通道符号为负）；直接与交换通道、裸项的扣除和闭合方式写进理论文档；梯子方程都调用库的 VIE2。`docs/theory/tpp.md`、`tph.md`；金标准；与 `chain_tpp` 对照的开发脚本。
 - **验收**：守恒律；弱耦合展开到 `U³`（固定输入 `G`、去掉 HF 项后比较系数：TPP 的 `U²` 项与 2B 一致、`U³` 项与 pp 梯子展开一致；TPH 与独立的 ph 梯子展开一致）；与 `chain_tpp` 在匹配条件（见 4.3）下逐点一致；不能匹配时记录失配项和差异，以独立展开的梯子系数检验作为替代判据；小团簇报告与精确对角化的近似误差曲线；报告本近似的峰值内存并更新 6.4；金标准回归通过。
 - **依赖**：P5。
 

@@ -20,8 +20,8 @@ use kadanoffbaym::types::MATSUBARA;
 use super::context::SolverContext;
 use super::error::DriverError;
 use super::event::{LogEvent, Phase, Stage};
-use crate::approximation::{SelfEnergy, SolveError};
 use crate::greens::{GreenSet, HamiltonianSet};
+use crate::sigma::{SelfEnergy, SolveError};
 
 use super::steps::{KB_MATSUBARA, library_step};
 

@@ -1,13 +1,13 @@
 //
 // Project : QuYuan (曲院)
-// File    : src/approximation/energy.rs
+// File    : src/sigma/energy.rs
 // Author  : Li Huang (email: huangli at caep.cn)
 // Purpose : the self-energy trait
 //
 
 //! The self-energy trait shared by every approximation.
 
-use crate::approximation::SolveError;
+use super::error::SolveError;
 use crate::driver::SolverContext;
 use crate::greens::{GreenSet, HamiltonianSet};
 

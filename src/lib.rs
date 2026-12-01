@@ -10,8 +10,8 @@
 
 #![forbid(unsafe_code)]
 
-pub mod approximation;
 pub mod config;
 pub mod driver;
 pub mod greens;
 pub mod output;
+pub mod sigma;

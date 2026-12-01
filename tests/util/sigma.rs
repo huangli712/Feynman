@@ -1,6 +1,6 @@
 //
 // Project : QuYuan (曲院)
-// File    : tests/util/approximations.rs
+// File    : tests/util/sigma.rs
 // Author  : Li Huang (email: huangli at caep.cn)
 // Purpose : the approximations that validate the driver
 //
@@ -17,10 +17,10 @@ use kadanoffbaym::vie2::Vie2Workspace;
 
 use kadanoffbaym::vie2::{vie2_mat, vie2_start, vie2_timestep_ws};
 
-use feynman::approximation::{SelfEnergy, SolveError};
 use feynman::driver::residual::Rows;
 use feynman::driver::{SolverContext, Stage};
 use feynman::greens::{GreenSet, HamiltonianSet, SpinLayout};
+use feynman::sigma::{SelfEnergy, SolveError};
 
 use feynman::driver::residual::vie2_residual;
 

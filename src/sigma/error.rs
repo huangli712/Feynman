@@ -1,6 +1,6 @@
 //
 // Project : QuYuan (曲院)
-// File    : src/approximation/error.rs
+// File    : src/sigma/error.rs
 // Author  : Li Huang (email: huangli at caep.cn)
 // Purpose : the error of an inner solve
 //

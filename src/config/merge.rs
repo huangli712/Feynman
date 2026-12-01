@@ -31,6 +31,7 @@ pub fn merge(base: &mut Table, overlay: &Table) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::config::value::Origin;
 
     use crate::config::toml::parse;

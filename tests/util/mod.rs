@@ -6,16 +6,14 @@
 //
 
 //! The shared pieces of the integration tests: the common input of the
-//! acceptance case tables (`input`) and the approximations that validate
-//! the driver (`approximations`).
+//! acceptance case tables (`input`) and the self-energy approximations
+//! that validate the driver (`sigma`).
 
-mod approximations;
 mod input;
+mod sigma;
 
-pub use approximations::{
-    AuxiliarySelfEnergy, GivenSelfEnergy, NonConvergingSelfEnergy, ZeroSelfEnergy,
-};
 pub use input::TestGrid;
+pub use sigma::{AuxiliarySelfEnergy, GivenSelfEnergy, NonConvergingSelfEnergy, ZeroSelfEnergy};
 
 pub use input::{
     HSTEP, MU, ham_a, max_abs_difference, test_grid, test_sigma, time_dependent_hamiltonian,

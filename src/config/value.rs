@@ -13,128 +13,6 @@
 use std::error::Error;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 
-/// A configuration error carrying the full dotted key path and, when the
-/// error is tied to a source line, its 1-based line number.
-///
-/// Missing keys carry the path of the missing key and no line; command-line
-/// errors carry the option name as the path.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Diag {
-    /// Full dotted key path (`solver.nt`), a table path, or an option name.
-    pub path: String,
-    /// 1-based source line, when the error is tied to one.
-    pub line: Option<usize>,
-    /// Human-readable description.
-    pub message: String,
-}
-
-impl Diag {
-    /// Diagnostic at a known source line.
-    pub fn at(path: &str, line: usize, message: impl Into<String>) -> Self {
-        Diag {
-            path: path.to_string(),
-            line: Some(line),
-            message: message.into(),
-        }
-    }
-
-    /// Diagnostic without a source line (missing key, command line).
-    pub fn nowhere(path: &str, message: impl Into<String>) -> Self {
-        Diag {
-            path: path.to_string(),
-            line: None,
-            message: message.into(),
-        }
-    }
-}
-
-impl Display for Diag {
-    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
-        match (self.line, self.path.is_empty()) {
-            (Some(line), true) => write!(f, "line {line}: {}", self.message),
-            (Some(line), false) => {
-                write!(f, "{} (line {line}): {}", self.path, self.message)
-            }
-            (None, true) => write!(f, "{}", self.message),
-            (None, false) => write!(f, "{}: {}", self.path, self.message),
-        }
-    }
-}
-
-impl Error for Diag {}
-
-/// Joins a parent path and a key into one dotted path.
-pub fn join_path(parent: &str, key: &str) -> String {
-    if parent.is_empty() {
-        key.to_string()
-    } else {
-        format!("{parent}.{key}")
-    }
-}
-
-/// How a table came into existence; decides which later definitions clash.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Origin {
-    /// Declared by a `[a]` or `[[a]]` header.
-    Header,
-    /// Created as an intermediate of a dotted key (`a.b = 1` makes `a`).
-    DottedKey,
-    /// Created implicitly as the parent of a header (`[a.b]` makes `a`).
-    Implicit,
-    /// An inline table `{ ... }`, closed to later extension.
-    Inline,
-}
-
-/// A TOML subset value.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Value {
-    /// Basic string.
-    String(String),
-    /// Decimal integer.
-    Integer(i64),
-    /// Finite float.
-    Float(f64),
-    /// `true` or `false`.
-    Boolean(bool),
-    /// Static array; wholesale replaced when merging.
-    Array(Vec<Value>),
-    /// Array of tables written with `[[a]]`.
-    TableArray(Vec<Table>),
-    /// Table.
-    Table(Table),
-}
-
-impl Value {
-    /// Name of the value type used in diagnostics.
-    pub fn type_name(&self) -> &'static str {
-        match self {
-            Value::String(_) => "string",
-            Value::Integer(_) => "integer",
-            Value::Float(_) => "float",
-            Value::Boolean(_) => "boolean",
-            Value::Array(_) => "array",
-            Value::TableArray(_) => "array of tables",
-            Value::Table(_) => "table",
-        }
-    }
-
-    /// Returns the table variant, if this value is a table.
-    pub fn as_table(&self) -> Option<&Table> {
-        match self {
-            Value::Table(table) => Some(table),
-            _ => None,
-        }
-    }
-
-    /// Mutable counterpart of [`Value::as_table`].
-    pub fn as_table_mut(&mut self) -> Option<&mut Table> {
-        match self {
-            Value::Table(table) => Some(table),
-            _ => None,
-        }
-    }
-}
-
 /// One key of a table, with the 1-based source line of its definition
 /// (0 for values that do not come from a file).
 #[derive(Clone, Debug, PartialEq)]
@@ -215,6 +93,128 @@ impl Table {
         let value = self.get(first)?;
         rest.iter()
             .try_fold(value, |current, key| current.as_table()?.get(key))
+    }
+}
+
+/// A configuration error carrying the full dotted key path and, when the
+/// error is tied to a source line, its 1-based line number.
+///
+/// Missing keys carry the path of the missing key and no line; command-line
+/// errors carry the option name as the path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diag {
+    /// Full dotted key path (`solver.nt`), a table path, or an option name.
+    pub path: String,
+    /// 1-based source line, when the error is tied to one.
+    pub line: Option<usize>,
+    /// Human-readable description.
+    pub message: String,
+}
+
+impl Diag {
+    /// Diagnostic at a known source line.
+    pub fn at(path: &str, line: usize, message: impl Into<String>) -> Self {
+        Diag {
+            path: path.to_string(),
+            line: Some(line),
+            message: message.into(),
+        }
+    }
+
+    /// Diagnostic without a source line (missing key, command line).
+    pub fn nowhere(path: &str, message: impl Into<String>) -> Self {
+        Diag {
+            path: path.to_string(),
+            line: None,
+            message: message.into(),
+        }
+    }
+}
+
+impl Display for Diag {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        match (self.line, self.path.is_empty()) {
+            (Some(line), true) => write!(f, "line {line}: {}", self.message),
+            (Some(line), false) => {
+                write!(f, "{} (line {line}): {}", self.path, self.message)
+            }
+            (None, true) => write!(f, "{}", self.message),
+            (None, false) => write!(f, "{}: {}", self.path, self.message),
+        }
+    }
+}
+
+impl Error for Diag {}
+
+/// How a table came into existence; decides which later definitions clash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// Declared by a `[a]` or `[[a]]` header.
+    Header,
+    /// Created as an intermediate of a dotted key (`a.b = 1` makes `a`).
+    DottedKey,
+    /// Created implicitly as the parent of a header (`[a.b]` makes `a`).
+    Implicit,
+    /// An inline table `{ ... }`, closed to later extension.
+    Inline,
+}
+
+/// A TOML subset value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    /// Basic string.
+    String(String),
+    /// Decimal integer.
+    Integer(i64),
+    /// Finite float.
+    Float(f64),
+    /// `true` or `false`.
+    Boolean(bool),
+    /// Static array; wholesale replaced when merging.
+    Array(Vec<Value>),
+    /// Array of tables written with `[[a]]`.
+    TableArray(Vec<Table>),
+    /// Table.
+    Table(Table),
+}
+
+impl Value {
+    /// Name of the value type used in diagnostics.
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Value::String(_) => "string",
+            Value::Integer(_) => "integer",
+            Value::Float(_) => "float",
+            Value::Boolean(_) => "boolean",
+            Value::Array(_) => "array",
+            Value::TableArray(_) => "array of tables",
+            Value::Table(_) => "table",
+        }
+    }
+
+    /// Returns the table variant, if this value is a table.
+    pub fn as_table(&self) -> Option<&Table> {
+        match self {
+            Value::Table(table) => Some(table),
+            _ => None,
+        }
+    }
+
+    /// Mutable counterpart of [`Value::as_table`].
+    pub fn as_table_mut(&mut self) -> Option<&mut Table> {
+        match self {
+            Value::Table(table) => Some(table),
+            _ => None,
+        }
+    }
+}
+
+/// Joins a parent path and a key into one dotted path.
+pub fn join_path(parent: &str, key: &str) -> String {
+    if parent.is_empty() {
+        key.to_string()
+    } else {
+        format!("{parent}.{key}")
     }
 }
 
