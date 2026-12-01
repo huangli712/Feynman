@@ -55,5 +55,9 @@ pub mod residual;
 pub use context::SolverContext;
 pub use error::DriverError;
 pub use event::{LogEvent, Phase, Stage};
-pub use solve::{MATSUBARA_CG_TOL, solve};
-pub use steps::{KB_MATSUBARA, kb_step, library_step};
+
+pub use solve::MATSUBARA_CG_TOL;
+pub use steps::KB_MATSUBARA;
+
+pub use solve::solve;
+pub use steps::{kb_step, library_step};

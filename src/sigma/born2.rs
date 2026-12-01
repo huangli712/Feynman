@@ -460,8 +460,8 @@ mod tests {
         ] {
             let mut worst = (0.0f64, 0usize);
             for (p, (a, b)) in x.iter().zip(y).enumerate() {
-                if (a - b).abs() > worst.0 {
-                    worst = ((a - b).abs(), p);
+                if (*a - *b).abs() > worst.0 {
+                    worst = ((*a - *b).abs(), p);
                 }
             }
             eprintln!("{name}: {} at raw index {}", worst.0, worst.1);

@@ -6,6 +6,7 @@
 //           with the public derivatives and convolutions of the library
 //
 
+//!
 //! The residuals of the discrete equations of the library solvers,
 //! evaluated with the public derivatives and convolutions of
 //! `kadanoffbaym`. Every residual is the largest absolute element of one
@@ -49,6 +50,7 @@
 //! propagation retarded row in the right form; the left-mixing and lesser
 //! components use the left form. The lesser start-up block is not
 //! covered, as above.
+//!
 
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::linalg::DenseMat;
@@ -562,59 +564,6 @@ mod tests {
         sigma
     }
 
-    /// On the solution of the library the covered residuals sit at the
-    /// round-off level for every order, on the whole contour and on every
-    /// propagation step; the Matsubara and start-up lesser residuals are
-    /// reported (case L and case M of the case table).
-    #[test]
-    fn library_dyson_solution_residuals() {
-        let (nt, ntau, beta) = test_grid();
-        for k in 1..=5i64 {
-            let c = contour(nt, ntau, beta);
-            let ham = time_dependent_hamiltonian(nt);
-            let sigma = test_sigma(&c);
-            let mut g = ContourGreen::new(&c, Sign::Fermi, Complex::ZERO);
-            dyson(
-                &mut g,
-                MU,
-                &ham,
-                &sigma,
-                c.beta,
-                HSTEP,
-                k,
-                MatsubaraMethod::Fixpoint,
-                true,
-            );
-            let integ = Integrator::new(k);
-
-            let all = dyson_residual(Rows::All, &g, &sigma, MU, &ham, &integ, c.beta, HSTEP);
-            eprintln!("k={k} dyson all: {all:?}");
-            assert!(all.ret <= 1e-10, "k={k}: {all:?}");
-            assert!(all.lmix <= 1e-10, "k={k}: {all:?}");
-            assert!(all.less <= 1e-10, "k={k}: {all:?}");
-            assert!(all.boundary <= 1e-10, "k={k}: {all:?}");
-
-            let start = dyson_residual(Rows::Start, &g, &sigma, MU, &ham, &integ, c.beta, HSTEP);
-            assert!(
-                start.ret <= 1e-10 && start.lmix <= 1e-10,
-                "k={k}: {start:?}"
-            );
-            assert_eq!(start.less, 0.0);
-
-            for n in (k + 1)..=nt {
-                let step =
-                    dyson_residual(Rows::Step(n), &g, &sigma, MU, &ham, &integ, c.beta, HSTEP);
-                assert!(
-                    step.ret <= 1e-10
-                        && step.lmix <= 1e-10
-                        && step.less <= 1e-10
-                        && step.boundary <= 1e-10,
-                    "k={k} n={n}: {step:?}"
-                );
-            }
-        }
-    }
-
     /// The explicit Matsubara kernel of the residual is the kernel of the
     /// library.
     #[test]
@@ -680,6 +629,59 @@ mod tests {
         g.set_ret(10, 10, 0, 0, Complex::new(0.0, -1.0) + eps);
         let bad = dyson_residual(Rows::Step(10), &g, &sigma, MU, &ham, &integ, c.beta, HSTEP);
         assert!(bad.boundary > 1e-4, "{bad:?}");
+    }
+
+    /// On the solution of the library the covered residuals sit at the
+    /// round-off level for every order, on the whole contour and on every
+    /// propagation step; the Matsubara and start-up lesser residuals are
+    /// reported (case L and case M of the case table).
+    #[test]
+    fn library_dyson_solution_residuals() {
+        let (nt, ntau, beta) = test_grid();
+        for k in 1..=5i64 {
+            let c = contour(nt, ntau, beta);
+            let ham = time_dependent_hamiltonian(nt);
+            let sigma = test_sigma(&c);
+            let mut g = ContourGreen::new(&c, Sign::Fermi, Complex::ZERO);
+            dyson(
+                &mut g,
+                MU,
+                &ham,
+                &sigma,
+                c.beta,
+                HSTEP,
+                k,
+                MatsubaraMethod::Fixpoint,
+                true,
+            );
+            let integ = Integrator::new(k);
+
+            let all = dyson_residual(Rows::All, &g, &sigma, MU, &ham, &integ, c.beta, HSTEP);
+            eprintln!("k={k} dyson all: {all:?}");
+            assert!(all.ret <= 1e-10, "k={k}: {all:?}");
+            assert!(all.lmix <= 1e-10, "k={k}: {all:?}");
+            assert!(all.less <= 1e-10, "k={k}: {all:?}");
+            assert!(all.boundary <= 1e-10, "k={k}: {all:?}");
+
+            let start = dyson_residual(Rows::Start, &g, &sigma, MU, &ham, &integ, c.beta, HSTEP);
+            assert!(
+                start.ret <= 1e-10 && start.lmix <= 1e-10,
+                "k={k}: {start:?}"
+            );
+            assert_eq!(start.less, 0.0);
+
+            for n in (k + 1)..=nt {
+                let step =
+                    dyson_residual(Rows::Step(n), &g, &sigma, MU, &ham, &integ, c.beta, HSTEP);
+                assert!(
+                    step.ret <= 1e-10
+                        && step.lmix <= 1e-10
+                        && step.less <= 1e-10
+                        && step.boundary <= 1e-10,
+                    "k={k} n={n}: {step:?}"
+                );
+            }
+        }
     }
 
     /// On the solution of the VIE2 of the library the covered residuals
