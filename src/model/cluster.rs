@@ -543,9 +543,15 @@ mod tests {
         let c = Cluster::new(
             2,
             1,
-            vec![Coupling::driven(0.0, -0.3, Drive::step(0.0)), Coupling::constant(0.0)],
+            vec![
+                Coupling::driven(0.0, -0.3, Drive::step(0.0)),
+                Coupling::constant(0.0),
+            ],
             vec![(0, 1, Coupling::driven(1.0, 0.5, Drive::step(0.0)))],
-            vec![Coupling::driven(0.0, 2.0, Drive::step(0.0)), Coupling::constant(0.5)],
+            vec![
+                Coupling::driven(0.0, 2.0, Drive::step(0.0)),
+                Coupling::constant(0.5),
+            ],
             vec![(0, 1, Coupling::driven(0.0, 0.5, Drive::step(0.0)))],
             Coupling::constant(0.1),
         )

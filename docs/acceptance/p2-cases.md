@@ -12,9 +12,9 @@
 | `tmax` / `beta` | 1.0 / 5.0 | 2.0 / 5.0 |
 | 步长 `h` | 0.05 | 0.05 |
 | 积分阶数 `order` | 2 | 4 |
-| 迭代设置 | 三段阈值 1e-13、最大次数 200、`mix = 1`、`step_mix = 1`、`residual_tol = 1e-10` | 同左 |
+| 迭代设置 | Matsubara/start 阈值 1e-13、`step_tol = 1e-12`、最大次数 500/200/200、`mix = 1`（解析参考用例 D、G 用 `mix = 0.5`）、`step_mix = 1`、`residual_tol = 1e-10` | 同左 |
 
-守恒用例（B、C、E）在两档上都按 `order = 2` 与 `order = 4` 各跑一遍。
+用例 D、D'、E、B、C、B' 在两档上都按 `order = 2` 与 `order = 4` 各跑一遍。
 
 ## 公共输入
 
@@ -28,7 +28,7 @@
 ## 测试位置
 
 - 文件内单元测试（`#[cfg(test)] mod tests`，在所测文件底部）：`src/model/{cluster,drive}.rs`、`src/observables/{density,energy}.rs`、`src/sigma/hf.rs`，含用例 F、H、I、J、K、L；用 `cargo test --lib <过滤名>` 运行。
-- 集成测试 `tests/cluster.rs`：驱动、HF 与观测量联动的用例 A–E、G，走公开 API；共享输入与测试档在 `tests/util/`（`input.rs` 的 `test_grid()` 等）；用 `cargo test --test cluster <过滤名>` 运行。
+- 集成测试 `tests/cluster.rs`：驱动、HF 与观测量联动的用例 A–E、G、B'，走公开 API；网格与迭代设置是该文件自己的 `Grid`、`Run`（`beta = 5`），`tests/util/` 只提供 `is_release`、`max_abs_difference` 与 `ZeroSelfEnergy`；用 `cargo test --test cluster <过滤名>` 运行。
 - 配置层的边界用例（F 的配置部分）在 `src/config/typed.rs` 的文件内测试与 `tests/cli.rs`，随 P2-9 的配置模式实现。
 
 ## 用例
@@ -36,11 +36,12 @@
 | 编号 | 过滤名 | 输入 | 近似与通道 | 参考 | 比较的分量 | 时间区间 | 阈值 / 仅报告 |
 |---|---|---|---|---|---|---|---|
 | A | `tests/cluster.rs::free_limit_matches_zero_sigma` | 二聚体 `t = 1`，`U = V = 0`，`mu = 0.1`，无驱动 | HF（`Sigma_HF = 0`） | P1 的零自能近似跑同一驱动与网格 | `mat`、`ret`、`lmix`、`less` 的全部存储元素 | 整个轮廓 | ≤ 1e-12，quick 与 release（同一离散方程，差值为舍入） |
-| B | `tests/cluster.rs::particle_number_conserved` | 二聚体 `t = 1`，`U: 0 -> 2` 淬火（`t = 0`），`V: 0 -> 0.5` 线性斜坡 `[0, 0.5]`，`mu = 1`；另加一例 `mu(t)` 的 sin² 斜坡 `1 -> 1.4`，`[0, 0.5]` | HF | 漂移基点：Matsubara 值 `N^M` | `N(t) = Tr rho(t)` | `[0, tmax]` | `max abs(N(t) - N^M) / N^M <= 1e-10`（release 档，`order = 4`）；quick 档与 `order = 2` 待校准 |
-| C | `tests/cluster.rs::energy_conserved_after_drive` | 同 B；驱动在 `t = 0.5` 结束 | HF | 漂移基点：驱动结束后的第一个步 `N(0.5)`、`E(0.5)` | `E_tot(t) = E_kin + E_pot`（GM 公式，HF 关联项为零） | `[0.5, tmax]` | `max abs(E(t) - E(0.5)) / N <= 1e-8`（release 档，`order = 4`）；quick 档与 `order = 2` 待校准 |
-| D | `tests/cluster.rs::hubbard_atom_hf_analytic` | 单格点 `t = 0`，`eps = 0`，`U` 与 `mu` 取下表四组，无驱动（初态即 HF 平衡） | HF，自旋对称分支 | 标量不动点 `n_sigma = f(U n_sigma - mu)`，`f` 为 `beta` 下的费米函数，阻尼迭代到 1e-14（与代码无关的独立求解） | Matsubara 密度 `n_sigma^M`、双占据 `d^M = n_up n_down` | Matsubara | `abs(n_sigma - ref) <= 1e-10`，`abs(d - ref) <= 1e-10`；半填充组 `mu = U/2` 要求 `d = 1/4`。实时部分：`n_sigma(t) = n_sigma^M` 在 `[0, tmax]` 上 ≤ 1e-10（无驱动时密度恒定） |
-| D' | `tests/cluster.rs::hubbard_atom_quench_density_constant` | 单格点，`U: 0 -> 2` 淬火，`mu = 0.3`，`beta = 5` | HF | 初态自由值 `n_sigma(0) = f(-mu) = 0.817574476194`，`d(0) = 0.668428024123`；单格点下 `N_sigma` 各自守恒，HF 密度不随时间变 | `n_sigma(t)`、`d(t) = n_up n_down` | `[0, tmax]` | `max abs(n_sigma(t) - f(-mu)) <= 1e-10`；`d(t) = f(-mu)^2` |
-| E | `tests/cluster.rs::mu_shift_is_diagonal_and_physical` | 二聚体 `t = 1`，`U = V = 0`，`mu = 0.1`，`mu(t) = 0.1 + 0.3 step(t)`；(i) 用 HF 跑 `mu(t)`；(ii) 用零自能跑 `h(t) = h - 0.3 step(t) I`、`mu` 固定；(iii) 用 HF 跑无斜坡的 `mu = 0.1` | (i) 与 (ii) 同一离散方程；(iii) 的密度 | (i) 的四个分量对 (ii)；(i) 的 `rho(t)` 对 (iii) | 整个轮廓；(iii) 比较在 `[0, tmax]` | (i) 对 (ii) ≤ 1e-12；(i) 的 `n_{i sigma}(t)` 对 (iii) 之差 ≤ 1e-10（纯 `mu(t)` 驱动下 `[N, H_phys] = 0`，密度不变） |
+| B | `tests/cluster.rs::particle_number_conserved` | 二聚体 `t = 1`，`U: 0 -> 2` 淬火（`t = 0`），`V: 0 -> 0.5` 线性斜坡 `[0, 0.5]`，`mu = 1`；另加一例 `mu(t)` 的 sin² 斜坡 `1 -> 1.4`，`[0, 0.5]` | HF | 漂移基点：Matsubara 值 `N^M` | `N(t) = Tr rho(t)` | `[0, tmax]` | `max abs(N(t) - N^M) / N^M`：`order = 2` ≤ 5e-3，`order = 4` ≤ 1e-3（两档；截断误差，实测值见校准记录） |
+| C | `tests/cluster.rs::energy_conserved_after_drive` | 同 B；驱动在 `t = 0.5` 结束 | HF | 漂移基点：驱动结束后的第一个步 `N(0.5)`、`E(0.5)` | `E_tot(t) = E_kin + E_pot`（GM 公式，HF 关联项为零） | `[0.5, tmax]` | `max abs(E(t) - E(0.5)) / N`：`order = 2` ≤ 2e-2，`order = 4` ≤ 4e-3（两档；截断误差） |
+| B' | `tests/cluster.rs::conservation_drifts_refine` | B 的淬火二聚体（`mu = 1`），`V` 斜坡分别为线性与 sin²；步长 `h` 依次减半（quick：0.05、0.025；release：0.05、0.025、0.0125），`tmax` 不变 | HF | 上一步长的漂移 | `abs(dN)/N`、`abs(dE)/N`（同 B、C） | `[0, tmax]`、`[0.5, tmax]` | 每减半一次，两个漂移都至少降到上一步长的 1/6 |
+| D | `tests/cluster.rs::hubbard_atom_hf_analytic` | 单格点 `t = 0`，`eps = 0`，`U` 与 `mu` 取下表四组，无驱动（初态即 HF 平衡） | HF，自旋对称分支 | 标量不动点 `n_sigma = f(U n_sigma - mu)`，`f` 为 `beta` 下的费米函数，阻尼迭代到 1e-14（与代码无关的独立求解） | Matsubara 密度 `n_sigma^M`、双占据 `d^M = n_up n_down` | Matsubara | `abs(n_sigma - ref) <= 1e-10`，`abs(d - ref) <= 1e-10`；半填充组 `mu = U/2` 要求 `d = 1/4`。实时部分：`max abs(n_sigma(t) - n_sigma^M)` 在 `[0, tmax]` 上 `order = 2` ≤ 1e-6，`order = 4` ≤ 1e-10（无驱动时密度恒定，差值为静态传播的截断误差） |
+| D' | `tests/cluster.rs::hubbard_atom_quench_density_constant` | 单格点，`U: 0 -> 2` 淬火，`mu = 0.3`，`beta = 5` | HF | 初态自由值 `n_sigma(0) = f(-mu) = 0.817574476194`，`d(0) = 0.668428024123`；单格点下 `N_sigma` 各自守恒，HF 密度不随时间变 | `n_sigma(t)`、`d(t) = n_up n_down` | `[0, tmax]` | `max abs(n_sigma(t) - f(-mu))` 与 `max abs(d(t) - f(-mu)^2)`：`order = 2` ≤ 2e-3，`order = 4` ≤ 5e-6（`t = 0` 的阶跃使实时漂移比格式阶数低一阶：`O(h^2)` 与 `O(h^4)`） |
+| E | `tests/cluster.rs::mu_shift_is_diagonal_and_physical` | 二聚体 `t = 1`，`U = V = 0`，`mu = 0.1`，`mu(t) = 0.1 + 0.3 step(t)`；(i) 用 HF 跑 `mu(t)`；(ii) 用零自能跑 `h(t) = h - 0.3 step(t) I`、`mu` 固定；(iii) 用 HF 跑无斜坡的 `mu = 0.1` | (i) 与 (ii) 同一离散方程；(iii) 的密度矩阵 | (i) 的四个分量对 (ii)；(i) 的 `rho(t)` 对 (iii) | 整个轮廓；(iii) 比较在 `[0, tmax]` | (i) 对 (ii) ≤ 1e-12（`order = 2`、`4`）；(i) 的 `rho(t)` 对 (iii) 逐元素之差：`order = 2` ≤ 2e-3，`order = 4` ≤ 5e-6（纯 `mu(t)` 驱动下 `[N, H_phys] = 0`，密度矩阵不变，差值为截断误差） |
 | F | `src/model/cluster.rs::size_boundary` | 自旋轨道数 24、25、26 | — | PLAN 2.1：接受 24，拒绝 26；总数含自旋恒为偶数 | 构造函数的返回 | — | 24 与 26 之外：`24 -> Ok`，`26 -> Err`；计数校验层 `25 -> Err`（奇数），单独测 |
 | G | `tests/cluster.rs::spin_resolved_density_reference` | 二聚体 `t = 1`，`beta = 5`，`U` 与 `mu` 取下表，无驱动 | HF，自旋对称分支 | 标量不动点 `n_sigma = (f(-1 + U n_sigma - mu) + f(1 + U n_sigma - mu)) / 2`，独立求解 | `n_{i up}^M`、`n_{i down}^M`（两个格点各自），`d_i^M` | Matsubara | ≤ 1e-10；两个格点、两个自旋的值相同 |
 | H | `src/model/drive.rs::*` | 三种形状，`[t0, t1] = [0.2, 0.7]` | — | 解析定义 | 端点值、单调性、中点值 | — | `s(t <= t0) = 0`、`s(t >= t1) = 1`；线性中点 `0.5`；sin² 中点 `0.5`；`0 <= s <= 1`；步进网格上离散单调 |
@@ -69,7 +70,22 @@
 
 参考值给到 12 位小数，阈值按 1e-10 判。参数点都选在自旋对称分支稳定、唯一的区域（不动点迭代的斜率 `abs(U beta f (1 - f)) < 1`，各行为 0.62、0.62、0.90、0.54（原子）与 0.07、0.05、0.15、0.03、0.28（二聚体）），使 `mix = 1` 的 Matsubara 迭代收敛到自旋对称分支；磁化分支不作为 P2 的判据。
 
-## 校准记录
+## 校准记录（2026-12-02，`h = 0.05`，`beta = 5`）
 
-- 用例 B、C 的 quick 档与 `order = 2` 阈值：待校准（首次跑出漂移后记录，并冻结）。
-- 用例 D、D'、E、G 的 1e-10：待校准（若驱动收敛阈值 1e-13 下达不到，记录实际值并说明原因）。
+实测差值如下（测试在 `--nocapture` 下打印同样的数值）：
+
+| 用例 | 量 | quick `order = 2` | quick `order = 4` | release `order = 2` | release `order = 4` |
+|---|---|---|---|---|---|
+| B（`mu` 固定 / sin² 斜坡） | `abs(dN)/N` | 6.2e-4 / 3.4e-4 | 1.2e-4 / 7.8e-5 | 1.3e-3 / 6.6e-4 | 1.2e-4 / 7.8e-5 |
+| C（同上） | `abs(dE)/N` | 2.2e-3 / 1.1e-3 | 3.9e-4 / 3.5e-4 | 4.4e-3 / 2.2e-3 | 3.9e-4 / 3.5e-4 |
+| D（四组中的最大） | `abs(n_sigma(t) - n_sigma^M)` | 3.3e-8 | 2.0e-12 | 7.7e-8 | 6.1e-12 |
+| D' | 密度 / 双占据 | 1.1e-4 / 1.9e-4 | 2.1e-7 / 3.4e-7 | 2.8e-4 / 4.5e-4 | 6.8e-7 / 1.1e-6 |
+| E (iii) | `max abs(rho - rho')` | 5.2e-5 | 1.3e-7 | 1.3e-4 | 4.2e-7 |
+
+结论：
+
+- 这些差值都是格式的截断误差，不是错误：Matsubara 轴上的量（D、G 的解析参考值）在 1e-10 内成立；实时漂移随 `h` 收敛（B'）。
+- 收敛阶（B'，quick 档，`h: 0.05 -> 0.025 -> 0.0125`）：`order = 2` 时 N 与 E 的漂移每减半降 7.4–8.0 倍（三阶，`k + 1`）；`order = 4` 配 sin² 斜坡降 16–23 倍（四阶；`t = 0` 的淬火阶跃使格式降一阶）；`order = 4` 配线性斜坡只降 8 倍——线性斜坡在驱动结束处有折角（系数只 `C^0`），卷积求积跨折角降阶，与阶数无关。因此 B、C 保留线性斜坡作为最坏情形的阈值，B' 用 sin² 斜坡检验格式的固有阶数。
+- 最初预设的 1e-10（B、C、D'、E 的实时部分）是解析恒等式的精度，不是离散格式的精度；已按上表冻结，阈值留 2–10 倍余量。
+- `step_tol` 取 1e-12：`order = 4`、`nt = 80` 时校正迭代停在 1.5e-13 的舍入水平，1e-13 会误报不收敛。
+- D、G 的 Matsubara 迭代用 `mix = 0.5`：原子 `(U, mu) = (1, 0)` 的不动点斜率 0.9，`mix = 1` 时 500 次内到不了 1e-13。

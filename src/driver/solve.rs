@@ -74,11 +74,7 @@ fn copy_at(dst: &mut GreenSet, src: &GreenSet, tstp: i64) {
 /// `h_eff[t] = h[t]` at the steps `tstps` for every block: the
 /// approximation adds its term to the blocks a call is about to write
 /// and keeps the terms it wrote at the other steps.
-fn copy_hamiltonian_at(
-    h_eff: &mut HamiltonianSet,
-    h: &HamiltonianSet,
-    tstps: RangeInclusive<i64>,
-) {
+fn copy_hamiltonian_at(h_eff: &mut HamiltonianSet, h: &HamiltonianSet, tstps: RangeInclusive<i64>) {
     for (dst, src) in h_eff.iter_mut().zip(h.iter()) {
         for t in tstps.clone() {
             dst.block_mut(t).copy_from_slice(src.block(t));

@@ -248,17 +248,30 @@ the cluster (the `W(t)` of the model) and nothing else; it has no cache,
 so `reset` is empty and no inner solve exists.
 
 - `matsubara(ctx, g, sigma, h_eff)`: `rho = density_matrix(g, MATSUBARA)`
-  per block; writes `h_eff[MATSUBARA] = h[MATSUBARA] + Sigma_HF[rho]`,
-  zeroes the Matsubara component of `sigma`.
+  per block; writes `h_eff[MATSUBARA] = h[MATSUBARA] + Sigma_HF[rho]` with
+  `W` of the initial state (the couplings before every drive,
+  `Cluster::interaction_initial`), zeroes the Matsubara component of
+  `sigma`. A step drive at `t = 0` acts from the library step `0` on; the
+  Matsubara slot is the state `t <= 0`.
 - `start(ctx, g, sigma, h_eff)`: the same for the library steps `0..=k`
-  of the start-up block, from `rho(tstp)` of the same block; zeroes the
-  start-up rows of `sigma`.
+  of the start-up block, from `rho(tstp)` of the same block and `W(tstp)`;
+  zeroes the start-up rows of `sigma`.
 - `step(ctx, tstp, g, sigma, h_eff)`: the same for the library step `tstp`;
   zeroes the row and the column `tstp` of `sigma`.
+- Ownership of `h_eff`: the driver resets `h_eff` to `h` only at the blocks
+  a call is about to write (the Matsubara slot for `matsubara`, the steps
+  `0..=k` for `start`, the step `tstp` for `step`) and keeps the
+  instantaneous terms at the other steps. `dyson_timestep_ws` reads `h` at
+  the start-up steps; a full reset before every call would erase
+  `Sigma_HF` of the Matsubara slot and of the start-up block during the
+  propagation (found by case D of the case table: a non-hermitian `h_eff`
+  and a density error of order `U`).
 - The `- ( mu(t) - mu_0 ) * identity` shift is part of the model's
   `h(t)`, not of the approximation: `src/model/cluster.rs` builds `h(t)`
-  with the shift, and the approximation adds `Sigma_HF` to whatever `h`
-  it is given, so that the same approximation serves a `mu(t)` drive.
+  with the shift (`hamiltonian`) and without it (`one_particle`, the
+  Hamiltonian of the kinetic-energy observable); the approximation adds
+  `Sigma_HF` to whatever `h` it is given, so that the same approximation
+  serves a `mu(t)` drive.
 
 Cost: `O(d^2)` per time step for `Sigma_HF`, with `d = 2 n_site n_orb`.
 
@@ -266,9 +279,12 @@ Cost: `O(d^2)` per time step for `Sigma_HF`, with `d = 2 n_site n_orb`.
 
 1. Orientation of the Fock term, `h_eff_(i sigma)(j sigma) = t_ij - V_ij rho_(i sigma)(j sigma)`
    with `rho_ab = < c^dag_b c_a >` (section 3): the same index order as
-   `h_eff`, fixed by the exchange energy and checked by case L of the case
    table; the two orientations differ by the sign of the imaginary part of
-   `rho_ij` for a complex hopping.
+   `rho_ij` for a complex hopping. The unit test
+   `wick_eom_matches_the_commutator_with_sigma` fixes the orientation and
+   the sign independently: the equation of motion of `rho` under `H_int`,
+   evaluated with Wick's theorem for the determinant `rho`, equals
+   `[rho, Sigma_HF]`.
 2. `V_ij` couples distinct site-orbitals, including two orbitals of the
    same site (section 1); the Kanamori `U'` of P8 would be the same term.
 3. `mu(t)` is required to equal the solver's `mu_0` for `t <= 0` (section 1).

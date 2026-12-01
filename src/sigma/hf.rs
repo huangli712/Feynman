@@ -81,13 +81,18 @@ impl HartreeFock {
             rho.nrows(),
             rho.ncols()
         );
-        let site_density = |l: usize| (rho.get(SPIN * l, SPIN * l) + rho.get(SPIN * l + 1, SPIN * l + 1)).re;
+        let site_density =
+            |l: usize| (rho.get(SPIN * l, SPIN * l) + rho.get(SPIN * l + 1, SPIN * l + 1)).re;
         let mut out = DenseMat::zeros(d);
         for i in 0..n {
             let hartree: f64 = (0..n).map(|l| w.get(i, l).re * site_density(l)).sum();
             for s in 0..SPIN {
                 let a = SPIN * i + s;
-                out.set(a, a, Complex::new(hartree, 0.0) - w.get(i, i) * rho.get(a, a));
+                out.set(
+                    a,
+                    a,
+                    Complex::new(hartree, 0.0) - w.get(i, i) * rho.get(a, a),
+                );
             }
         }
         for i in 0..n {
@@ -250,8 +255,13 @@ mod tests {
         for i in 0..2 {
             for sp in 0..2 {
                 let a = 2 * i + sp;
-                let want = Complex::new(u, 0.0) * rho.get(a ^ 1, a ^ 1) + Complex::new(v * n(1 - i), 0.0);
-                assert!((s.get(a, a) - want).abs() < 1e-14, "({a},{a}): {} vs {want}", s.get(a, a));
+                let want =
+                    Complex::new(u, 0.0) * rho.get(a ^ 1, a ^ 1) + Complex::new(v * n(1 - i), 0.0);
+                assert!(
+                    (s.get(a, a) - want).abs() < 1e-14,
+                    "({a},{a}): {} vs {want}",
+                    s.get(a, a)
+                );
             }
         }
         for sp in 0..2 {
@@ -304,7 +314,9 @@ mod tests {
                         .map(|sp| {
                             let a = 2 * p + sp;
                             rho.get(a, a) * rho.get(i, j)
-                                + rho.get(i, a) * (if a == j { Complex::ONE } else { Complex::ZERO } - rho.get(a, j))
+                                + rho.get(i, a)
+                                    * (if a == j { Complex::ONE } else { Complex::ZERO }
+                                        - rho.get(a, j))
                         })
                         .sum::<Complex>()
                 };
@@ -321,7 +333,9 @@ mod tests {
                         .map(|sp| {
                             let a = 2 * q + sp;
                             rho.get(i, j) * rho.get(a, a)
-                                + rho.get(a, j) * (if a == i { Complex::ONE } else { Complex::ZERO } - rho.get(i, a))
+                                + rho.get(a, j)
+                                    * (if a == i { Complex::ONE } else { Complex::ZERO }
+                                        - rho.get(i, a))
                         })
                         .sum::<Complex>()
                 };
@@ -342,7 +356,10 @@ mod tests {
                 let comm = (0..4)
                     .map(|a| rho.get(i, a) * s.get(a, j) - s.get(i, a) * rho.get(a, j))
                     .sum::<Complex>();
-                assert!((t - comm).abs() < 1e-13, "({i},{j}): Wick {t} vs commutator {comm}");
+                assert!(
+                    (t - comm).abs() < 1e-13,
+                    "({i},{j}): Wick {t} vs commutator {comm}"
+                );
             }
         }
     }
@@ -402,6 +419,10 @@ mod tests {
                 assert_eq!(blk[4 * a + b], Complex::ONE + want.get(a, b));
             }
         }
-        assert!(sigma.iter().all(|sb| sb.mat.raw().iter().all(|z| *z == Complex::ZERO)));
+        assert!(
+            sigma
+                .iter()
+                .all(|sb| sb.mat.raw().iter().all(|z| *z == Complex::ZERO))
+        );
     }
 }

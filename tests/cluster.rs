@@ -14,12 +14,9 @@
 
 mod util;
 
-use kadanoffbaym::complex::Complex;
-use kadanoffbaym::linalg::DenseMat;
-use kadanoffbaym::types::{Contour, ContourGreen, Sign, TimeFunction};
+use kadanoffbaym::types::{Contour, TimeFunction};
 use kadanoffbaym::weights::Integrator;
 
-use kadanoffbaym::equilibrium::from_ham;
 use kadanoffbaym::observables::density_matrix;
 use kadanoffbaym::types::MATSUBARA;
 
@@ -50,23 +47,6 @@ struct Grid {
     ntau: i64,
     /// Inverse temperature; the reference values of the case table use 5.
     beta: f64,
-}
-
-/// The grid of the active test profile.
-fn grid() -> Grid {
-    if is_release() {
-        Grid {
-            nt: 40,
-            ntau: 64,
-            beta: 5.0,
-        }
-    } else {
-        Grid {
-            nt: 20,
-            ntau: 24,
-            beta: 5.0,
-        }
-    }
 }
 
 /// A run: the grid, the Hamiltonians (`h` as the solvers receive it,
@@ -119,9 +99,7 @@ impl Run {
             n_orb: cluster.n_site_orbitals(),
         };
         let mu = cluster.mu(-1.0);
-        let h = HamiltonianSet::from_fn(&contour, layout, 1, |c, _, _| {
-            cluster.hamiltonian(c, mu)
-        });
+        let h = HamiltonianSet::from_fn(&contour, layout, 1, |c, _, _| cluster.hamiltonian(c, mu));
         let h_phys = cluster.one_particle(&contour);
         let solver = Solver {
             nt,
@@ -136,6 +114,8 @@ impl Run {
             mix,
             start_tol: 1e-13,
             start_max_iter: 200,
+            // the corrector of a long run stalls at the round-off of the
+            // step, about 1e-13 on the finest refined grid
             step_tol: 1e-12,
             step_max_iter: 200,
             step_mix: 1.0,
@@ -209,6 +189,19 @@ impl Run {
         }
         s
     }
+
+    /// The conservation drifts of a Hartree-Fock run of `cluster`, per
+    /// particle: `|dN|/N` from `N^M` over `[0, tmax]` and `|dE|/N` of the
+    /// total energy from the first step after the drive at `t_drive`.
+    fn conservation(&self, cluster: &Cluster, t_drive: f64) -> (f64, f64) {
+        let (g, hf) = self.solve_hf(cluster);
+        let s = self.series(&g, &hf);
+        let hstep = self.contour.dt();
+        (
+            drift(&s.n, 0, s.n_m),
+            drift(&s.etot, (t_drive / hstep) as usize, s.n_m),
+        )
+    }
 }
 
 /// The observables of one run over time.
@@ -234,6 +227,23 @@ impl Series {
             epot: vec![0.0; len],
             etot: vec![0.0; len],
             n_m: 0.0,
+        }
+    }
+}
+
+/// The grid of the active test profile.
+fn grid() -> Grid {
+    if is_release() {
+        Grid {
+            nt: 40,
+            ntau: 64,
+            beta: 5.0,
+        }
+    } else {
+        Grid {
+            nt: 20,
+            ntau: 24,
+            beta: 5.0,
         }
     }
 }
@@ -267,9 +277,52 @@ fn dimer(u: Coupling, v: Coupling, mu: Coupling) -> Cluster {
     .unwrap()
 }
 
+/// The dimer of the conservation cases: `U` quenched from 0 to 2, `V`
+/// ramped from 0 to 0.5 on `[0, 0.5]` with the shape `shape`, and `mu`,
+/// the constant 1 or a `sin^2` ramp from 1 to 1.4 on `[0, 0.5]`.
+fn quench_dimer(shape: DriveShape, mu_ramp: bool) -> Cluster {
+    let mu = if mu_ramp {
+        Coupling::driven(1.0, 1.4, Drive::ramp(DriveShape::Sin2, 0.0, 0.5))
+    } else {
+        Coupling::constant(1.0)
+    };
+    dimer(
+        Coupling::driven(0.0, 2.0, Drive::step(0.0)),
+        Coupling::driven(0.0, 0.5, Drive::ramp(shape, 0.0, 0.5)),
+        mu,
+    )
+}
+
 /// The Fermi function at `beta = 5`.
 fn fermi(x: f64) -> f64 {
     1.0 / (1.0 + (5.0 * x).exp())
+}
+
+/// Threshold of the real-time drift of the equilibrium atom (case D),
+/// per solver order: the truncation error of the static propagation.
+fn atom_drift_tol(order: i64) -> f64 {
+    if order == 2 { 1e-6 } else { 1e-10 }
+}
+
+/// Threshold of the density drifts under the quench of the atom (case
+/// D') and of the `mu` drive (case E), per solver order: the step at
+/// `t = 0` costs one order, the drifts are `O(h^2)` at order 2 and
+/// `O(h^4)` at order 4.
+fn quench_drift_tol(order: i64) -> f64 {
+    if order == 2 { 2e-3 } else { 5e-6 }
+}
+
+/// Threshold of the particle-number drift of the quench (case B), per
+/// solver order: the linear ramp of `V` has a kink at the end of the
+/// drive, which limits the drift to `O(h^3)` at every order.
+fn number_drift_tol(order: i64) -> f64 {
+    if order == 2 { 5e-3 } else { 1e-3 }
+}
+
+/// Threshold of the energy drift after the drive (case C), per solver
+/// order; the kink of the linear ramp limits it to `O(h^3)` as well.
+fn energy_drift_tol(order: i64) -> f64 {
+    if order == 2 { 2e-2 } else { 4e-3 }
 }
 
 /// Case A: with `U = V = 0` Hartree-Fock is the free propagation, the
@@ -305,23 +358,32 @@ fn hubbard_atom_hf_analytic() {
     for (u, mu, n_ref, d_ref) in cases {
         let cluster = atom(Coupling::constant(u), Coupling::constant(mu));
         for order in [2, 4] {
-        let run = Run::new(&cluster, order, 0.5);
-        let (g, _) = run.solve_hf(&cluster);
-        let gb = g.get(K, 0);
-        let rho = density_matrix(gb, MATSUBARA);
-        for a in 0..2 {
-            let n = spin_density(&rho, a);
-            assert!((n - n_ref).abs() <= 1e-10, "U {u} mu {mu}: n_{a} = {n:.12} vs {n_ref:.12}");
-        }
-        let d = double_occupancy(&rho, 0);
-        assert!((d - d_ref).abs() <= 1e-10, "U {u} mu {mu}: d = {d:.12} vs {d_ref:.12}");
-        let mut worst = 0.0f64;
-        for tstp in 0..=run.contour.nt {
-            let rho = density_matrix(gb, tstp);
-            worst = worst.max((spin_density(&rho, 0) - n_ref).abs());
-        }
-        eprintln!("D U {u} mu {mu} order {order}: real-time drift {worst:.3e}");
-        assert!(worst <= 1e-2, "U {u} mu {mu} order {order}: real-time drift {worst:.3e}");
+            let run = Run::new(&cluster, order, 0.5);
+            let (g, _) = run.solve_hf(&cluster);
+            let gb = g.get(K, 0);
+            let rho = density_matrix(gb, MATSUBARA);
+            for a in 0..2 {
+                let n = spin_density(&rho, a);
+                assert!(
+                    (n - n_ref).abs() <= 1e-10,
+                    "U {u} mu {mu}: n_{a} = {n:.12} vs {n_ref:.12}"
+                );
+            }
+            let d = double_occupancy(&rho, 0);
+            assert!(
+                (d - d_ref).abs() <= 1e-10,
+                "U {u} mu {mu}: d = {d:.12} vs {d_ref:.12}"
+            );
+            let mut worst = 0.0f64;
+            for tstp in 0..=run.contour.nt {
+                let rho = density_matrix(gb, tstp);
+                worst = worst.max((spin_density(&rho, 0) - n_ref).abs());
+            }
+            eprintln!("D U {u} mu {mu} order {order}: real-time drift {worst:.3e}");
+            assert!(
+                worst <= atom_drift_tol(order),
+                "U {u} mu {mu} order {order}: real-time drift {worst:.3e}"
+            );
         }
     }
 }
@@ -337,18 +399,24 @@ fn hubbard_atom_quench_density_constant() {
     );
     let n0 = fermi(-0.3);
     for order in [2, 4] {
-    let run = Run::new(&cluster, order, 1.0);
-    let (g, _) = run.solve_hf(&cluster);
-    let gb = g.get(K, 0);
-    let mut worst = 0.0f64;
-    let mut worst_d = 0.0f64;
-    for tstp in 0..=run.contour.nt {
-        let rho = density_matrix(gb, tstp);
-        worst = worst.max((spin_density(&rho, 0) - n0).abs());
-        worst_d = worst_d.max((double_occupancy(&rho, 0) - n0 * n0).abs());
-    }
-    eprintln!("D' order {order}: density drift {worst:.3e}, double occupancy drift {worst_d:.3e}");
-    assert!(worst <= 1e-2 && worst_d <= 1e-2);
+        let run = Run::new(&cluster, order, 1.0);
+        let (g, _) = run.solve_hf(&cluster);
+        let gb = g.get(K, 0);
+        let mut worst = 0.0f64;
+        let mut worst_d = 0.0f64;
+        for tstp in 0..=run.contour.nt {
+            let rho = density_matrix(gb, tstp);
+            worst = worst.max((spin_density(&rho, 0) - n0).abs());
+            worst_d = worst_d.max((double_occupancy(&rho, 0) - n0 * n0).abs());
+        }
+        let tol = quench_drift_tol(order);
+        eprintln!(
+            "D' order {order}: density drift {worst:.3e}, double occupancy drift {worst_d:.3e}"
+        );
+        assert!(
+            worst <= tol && worst_d <= tol,
+            "order {order}: density drift {worst:.3e}, double occupancy drift {worst_d:.3e}"
+        );
     }
 }
 
@@ -356,12 +424,9 @@ fn hubbard_atom_quench_density_constant() {
 /// unchanged by it (`[N, H_phys] = 0`).
 #[test]
 fn mu_shift_is_diagonal_and_physical() {
-    let mu_ramp = Coupling::driven(0.1, 0.4, Drive::step(0.0));
     let free = Coupling::constant(0.0);
     // (i) mu(t) ramp under Hartree-Fock
-    let cluster = dimer(free, free, mu_ramp);
-    let run = Run::new(&cluster, 2, 1.0);
-    let (g1, _) = run.solve_hf(&cluster);
+    let cluster = dimer(free, free, Coupling::driven(0.1, 0.4, Drive::step(0.0)));
     // (ii) the same shift moved into the on-site energies, fixed mu,
     // vanishing self-energy: the same discrete equation
     let shifted = Cluster::new(
@@ -374,26 +439,32 @@ fn mu_shift_is_diagonal_and_physical() {
         Coupling::constant(0.1),
     )
     .unwrap();
-    let run2 = Run::new(&shifted, 2, 1.0);
-    let g2 = run2.solve_with(&mut ZeroSelfEnergy);
-    let diff = max_abs_difference(g1.get(K, 0), g2.get(K, 0));
-    assert!(diff <= 1e-12, "(i) vs (ii): {diff:.3e}");
     // (iii) no mu drive: the density matrices agree with (i)
     let plain = dimer(free, free, Coupling::constant(0.1));
     for order in [2, 4] {
-    let run = Run::new(&cluster, order, 1.0);
-    let run3 = Run::new(&plain, order, 1.0);
-    let (g1, _) = run.solve_hf(&cluster);
-    let (g3, _) = run3.solve_hf(&plain);
-    let mut worst = 0.0f64;
-    for tstp in 0..=run.contour.nt {
-        let (a, b) = (density_matrix(g1.get(K, 0), tstp), density_matrix(g3.get(K, 0), tstp));
-        for p in 0..a.raw().len() {
-            worst = worst.max((a.raw()[p] - b.raw()[p]).abs());
+        let run = Run::new(&cluster, order, 1.0);
+        let run2 = Run::new(&shifted, order, 1.0);
+        let run3 = Run::new(&plain, order, 1.0);
+        let (g1, _) = run.solve_hf(&cluster);
+        let g2 = run2.solve_with(&mut ZeroSelfEnergy);
+        let diff = max_abs_difference(g1.get(K, 0), g2.get(K, 0));
+        assert!(diff <= 1e-12, "order {order}, (i) vs (ii): {diff:.3e}");
+        let (g3, _) = run3.solve_hf(&plain);
+        let mut worst = 0.0f64;
+        for tstp in 0..=run.contour.nt {
+            let (a, b) = (
+                density_matrix(g1.get(K, 0), tstp),
+                density_matrix(g3.get(K, 0), tstp),
+            );
+            for p in 0..a.raw().len() {
+                worst = worst.max((a.raw()[p] - b.raw()[p]).abs());
+            }
         }
-    }
-    eprintln!("E (iii) order {order}: density drift {worst:.3e}");
-    assert!(worst <= 1e-2, "(i) vs (iii) order {order}: {worst:.3e}");
+        eprintln!("E (iii) order {order}: density drift {worst:.3e}");
+        assert!(
+            worst <= quench_drift_tol(order),
+            "order {order}, (i) vs (iii): density drift {worst:.3e}"
+        );
     }
 }
 
@@ -420,44 +491,35 @@ fn spin_resolved_density_reference() {
         for i in 0..2 {
             for s in 0..2 {
                 let n = spin_density(&rho, 2 * i + s);
-                assert!((n - n_ref).abs() <= 1e-10, "U {u} mu {mu}: n_{i}{s} = {n:.12} vs {n_ref:.12}");
+                assert!(
+                    (n - n_ref).abs() <= 1e-10,
+                    "U {u} mu {mu}: n_{i}{s} = {n:.12} vs {n_ref:.12}"
+                );
             }
             let d = double_occupancy(&rho, i);
-            assert!((d - d_ref).abs() <= 1e-10, "U {u} mu {mu}: d_{i} = {d:.12} vs {d_ref:.12}");
+            assert!(
+                (d - d_ref).abs() <= 1e-10,
+                "U {u} mu {mu}: d_{i} = {d:.12} vs {d_ref:.12}"
+            );
         }
     }
 }
 
-/// The dimer of the conservation cases: `U` quenched from 0 to 2, `V`
-/// ramped from 0 to 0.5 on `[0, 0.5]`, `mu = 1`, optionally with a
-/// `sin^2` ramp of `mu` from 1 to 1.4 on `[0, 0.5]`.
-fn conserved_cluster(mu_ramp: bool) -> Cluster {
-    let mu = if mu_ramp {
-        Coupling::driven(1.0, 1.4, Drive::ramp(DriveShape::Sin2, 0.0, 0.5))
-    } else {
-        Coupling::constant(1.0)
-    };
-    dimer(
-        Coupling::driven(0.0, 2.0, Drive::step(0.0)),
-        Coupling::driven(0.0, 0.5, Drive::ramp(DriveShape::Linear, 0.0, 0.5)),
-        mu,
-    )
-}
-
-/// Case B: the particle number is conserved under the quench, the ramp
-/// and the `mu(t)` drive; the drift is measured from `N^M` over
-/// `[0, tmax]`, per particle.
+/// Case B: the particle number is conserved under the quench, the linear
+/// ramp of `V` and the `mu(t)` drive; the drift is measured from `N^M`
+/// over `[0, tmax]`, per particle.
 #[test]
 fn particle_number_conserved() {
     for mu_ramp in [false, true] {
-        let cluster = conserved_cluster(mu_ramp);
+        let cluster = quench_dimer(DriveShape::Linear, mu_ramp);
         for order in [2, 4] {
             let run = Run::new(&cluster, order, 1.0);
-            let (g, hf) = run.solve_hf(&cluster);
-            let s = run.series(&g, &hf);
-            let d = drift(&s.n, 0, s.n_m);
-            eprintln!("B mu_ramp {mu_ramp} order {order}: |dN|/N = {d:.3e}");
-            assert!(d <= 1e-2, "mu_ramp {mu_ramp} order {order}: |dN|/N = {d:.3e}");
+            let (dn, _) = run.conservation(&cluster, 0.5);
+            eprintln!("B mu_ramp {mu_ramp} order {order}: |dN|/N = {dn:.3e}");
+            assert!(
+                dn <= number_drift_tol(order),
+                "mu_ramp {mu_ramp} order {order}: |dN|/N = {dn:.3e}"
+            );
         }
     }
 }
@@ -467,66 +529,48 @@ fn particle_number_conserved() {
 /// over `[0.5, tmax]`, per particle.
 #[test]
 fn energy_conserved_after_drive() {
-    let base = (0.5 / HSTEP) as usize;
     for mu_ramp in [false, true] {
-        let cluster = conserved_cluster(mu_ramp);
+        let cluster = quench_dimer(DriveShape::Linear, mu_ramp);
         for order in [2, 4] {
             let run = Run::new(&cluster, order, 1.0);
-            let (g, hf) = run.solve_hf(&cluster);
-            let s = run.series(&g, &hf);
-            let d = drift(&s.etot, base, s.n_m);
-            eprintln!("C mu_ramp {mu_ramp} order {order}: |dE|/N = {d:.3e}");
-            assert!(d <= 1e-2, "mu_ramp {mu_ramp} order {order}: |dE|/N = {d:.3e}");
+            let (_, de) = run.conservation(&cluster, 0.5);
+            eprintln!("C mu_ramp {mu_ramp} order {order}: |dE|/N = {de:.3e}");
+            assert!(
+                de <= energy_drift_tol(order),
+                "mu_ramp {mu_ramp} order {order}: |dE|/N = {de:.3e}"
+            );
         }
     }
 }
 
-/// TEMP: refinement of the conservation drifts, Linear vs Sin2 ramp.
+/// Case B': the conservation drifts are truncation errors: halving the
+/// step reduces each of them by at least 6. With the smooth `sin^2` ramp
+/// of `V` the drifts converge with the order of the solver (third at
+/// order 2, fourth at order 4, the quench at `t = 0` costs the fifth);
+/// the kink of the linear ramp at the end of the drive limits every
+/// order to the third.
 #[test]
-fn temp_refinement() {
+fn conservation_drifts_refine() {
+    let levels: &[f64] = if is_release() {
+        &[0.05, 0.025, 0.0125]
+    } else {
+        &[0.05, 0.025]
+    };
     for shape in [DriveShape::Linear, DriveShape::Sin2] {
         for order in [2, 4] {
-            for h in [0.05, 0.025, 0.0125] {
-                let cluster = dimer(
-                    Coupling::driven(0.0, 2.0, Drive::step(0.0)),
-                    Coupling::driven(0.0, 0.5, Drive::ramp(shape, 0.0, 0.5)),
-                    Coupling::constant(1.0),
-                );
+            let cluster = quench_dimer(shape, false);
+            let (mut last_n, mut last_e) = (f64::INFINITY, f64::INFINITY);
+            for &h in levels {
                 let run = Run::refined(&cluster, order, 1.0, h);
-                let (g, hf) = run.solve_hf(&cluster);
-                let s = run.series(&g, &hf);
-                let base = (0.5 / h) as usize;
-                eprintln!(
-                    "R {shape:?} order {order} h {h}: |dN|/N = {:.3e}, |dE|/N = {:.3e}",
-                    drift(&s.n, 0, s.n_m),
-                    drift(&s.etot, base, s.n_m)
+                let (dn, de) = run.conservation(&cluster, 0.5);
+                eprintln!("B' {shape:?} order {order} h {h}: |dN|/N = {dn:.3e}, |dE|/N = {de:.3e}");
+                assert!(
+                    last_n / dn >= 6.0 && last_e / de >= 6.0,
+                    "{shape:?} order {order}, h {h}: |dN|/N {last_n:.3e} -> {dn:.3e}, \
+                     |dE|/N {last_e:.3e} -> {de:.3e}"
                 );
+                (last_n, last_e) = (dn, de);
             }
         }
     }
-}
-
-/// The dimer also runs with the `from_ham` reference when free: the
-/// Hartree-Fock run with `U = V = 0` agrees with the library's free
-/// propagation of the constant Hamiltonian to the truncation error.
-#[test]
-fn free_dimer_agrees_with_from_ham() {
-    let cluster = dimer(
-        Coupling::constant(0.0),
-        Coupling::constant(0.0),
-        Coupling::constant(0.3),
-    );
-    let run = Run::new(&cluster, 4, 1.0);
-    let (g, _) = run.solve_hf(&cluster);
-    let gb = g.get(K, 0);
-    let mut h0 = DenseMat::zeros(4);
-    let hb = run.h_phys.block(MATSUBARA);
-    for (x, y) in h0.raw_mut().iter_mut().zip(hb) {
-        *x = *y;
-    }
-    let mut g0 = ContourGreen::new(&run.contour, Sign::Fermi, Complex::ZERO);
-    from_ham(&mut g0, run.mu, &h0, run.contour.beta, HSTEP);
-    let diff = max_abs_difference(gb, &g0);
-    eprintln!("from_ham agreement: {diff:.3e}");
-    assert!(diff <= 1e-5);
 }

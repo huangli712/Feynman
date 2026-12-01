@@ -11,10 +11,10 @@
 //! Exit codes: 0 on success, 1 for configuration file errors, 2 for
 //! command-line usage errors.
 
+use std::env;
+use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
-
-use std::{env, fs};
 
 use feynman::config::typed::{Model, Overrides, Preset};
 use feynman::config::value::Diag;
