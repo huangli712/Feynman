@@ -22,7 +22,6 @@
 //! scoped threads.
 
 use std::ops::Range;
-
 use std::thread::scope;
 
 use kadanoffbaym::complex::Complex;
@@ -70,7 +69,7 @@ pub fn sum_step_parallel(
     let rows: Vec<Vec<f64>> = (0..nk)
         .map(|k| (0..src.n_points()).map(|q| weight(k, q)).collect())
         .collect();
-    let chunk = (nk + threads.max(1) - 1) / threads.max(1);
+    let chunk = nk.div_ceil(threads.max(1));
     scope(|s| {
         let mut points = dst.iter_mut().enumerate();
         for _ in 0..threads {
@@ -250,10 +249,10 @@ mod tests {
     /// per source and destination (the smallest clone-based form), the
     /// step of the copy scaled and added element by element.
     fn sum_step_cloned(tstp: i64, dst: &mut GreenSet, src: &GreenSet, w: &[Vec<f64>]) {
-        for k in 0..dst.n_points() {
-            for q in 0..src.n_points() {
+        for (k, wk) in w.iter().enumerate() {
+            for (q, &wq) in wk.iter().enumerate() {
                 let mut tmp = src.get(KPointIdx(q), 0).clone();
-                scale_block_step(tstp, &mut tmp, w[k][q]);
+                scale_block_step(tstp, &mut tmp, wq);
                 let tb = &tmp;
                 let d = dst.get_mut(KPointIdx(k), 0);
                 for (comp, bk, e) in elements(tstp, d) {

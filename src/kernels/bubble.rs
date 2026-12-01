@@ -75,6 +75,7 @@ fn at(blk: &[Complex], d2: usize, x: usize, y: usize) -> Complex {
 ///
 /// `acc` is the hermitian-conjugate partner of `a` and `bcc` of `b` (the
 /// object itself when it is its own partner); `c` is a distinct object.
+#[allow(clippy::too_many_arguments)]
 pub fn bubble1_step(
     tstp: i64,
     c: &mut ContourGreen,
@@ -137,8 +138,9 @@ pub fn bubble1_step(
     }
 }
 
-/// `C[c1, c2] += weight * i A[a1, a2] B[b1, b2]` for every pair at the
+/// `C[c1, c2] += weight * i A[a1, a2] B[c1, c2]` for every pair at the
 /// step `tstp`, element by element as the library's `bubble2`.
+#[allow(clippy::too_many_arguments)]
 pub fn bubble2_step(
     tstp: i64,
     c: &mut ContourGreen,
@@ -272,11 +274,11 @@ mod tests {
     use super::*;
 
     use std::collections::BTreeSet;
-
     use std::thread::scope;
 
-    use kadanoffbaym::convolution::{bubble1, bubble2};
     use kadanoffbaym::types::{Contour, Sign};
+
+    use kadanoffbaym::convolution::{bubble1, bubble2};
 
     use crate::greens::SpinLayout;
 
