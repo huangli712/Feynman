@@ -27,9 +27,20 @@ fn main() {
     let n = |m: usize| ed.expectation(&[(m, true), (m, false)]).re;
     report("n_up", st.density(&fey, 0, 0), n(0), &mut worst);
     report("n_dn", st.density(&fey, 0, 1), n(1), &mut worst);
-    report("d", st.double_occupancy(&fey, 0), ed.expectation(&[(0, true), (0, false), (1, true), (1, false)]).re, &mut worst);
+    report(
+        "d",
+        st.double_occupancy(&fey, 0),
+        ed.expectation(&[(0, true), (0, false), (1, true), (1, false)])
+            .re,
+        &mut worst,
+    );
     for tau in [0.0, 0.37, 1.1, 2.5, beta] {
-        report(&format!("G_up({tau})"), st.green(&fey, 0, 0, tau), ed.greens_tau(0, tau), &mut worst);
+        report(
+            &format!("G_up({tau})"),
+            st.green(&fey, 0, 0, tau),
+            ed.greens_tau(0, tau),
+            &mut worst,
+        );
     }
     println!("dimer: U on site 0 only");
     let (e0, e1, t) = (0.2, -0.1, 1.3);
@@ -42,18 +53,62 @@ fn main() {
         eps_do: vec![e0 + u / 2.0],
     };
     let bath = [
-        BathCoupling { imp_mode: 0, eps: e1 - mu, v: t },
-        BathCoupling { imp_mode: 1, eps: e1 - mu, v: t },
+        BathCoupling {
+            imp_mode: 0,
+            eps: e1 - mu,
+            v: t,
+        },
+        BathCoupling {
+            imp_mode: 1,
+            eps: e1 - mu,
+            v: t,
+        },
     ];
     let ed = EdReference::build(&ham, &hs, &bath, &[], beta);
-    report("n_0up", st.density(&fey, 0, 0), ed.expectation(&[(0, true), (0, false)]).re, &mut worst);
-    report("n_0dn", st.density(&fey, 0, 1), ed.expectation(&[(1, true), (1, false)]).re, &mut worst);
-    report("n_1up", st.density(&fey, 1, 0), ed.expectation(&[(2, true), (2, false)]).re, &mut worst);
-    report("n_1dn", st.density(&fey, 1, 1), ed.expectation(&[(3, true), (3, false)]).re, &mut worst);
-    report("d_0", st.double_occupancy(&fey, 0), ed.expectation(&[(0, true), (0, false), (1, true), (1, false)]).re, &mut worst);
+    report(
+        "n_0up",
+        st.density(&fey, 0, 0),
+        ed.expectation(&[(0, true), (0, false)]).re,
+        &mut worst,
+    );
+    report(
+        "n_0dn",
+        st.density(&fey, 0, 1),
+        ed.expectation(&[(1, true), (1, false)]).re,
+        &mut worst,
+    );
+    report(
+        "n_1up",
+        st.density(&fey, 1, 0),
+        ed.expectation(&[(2, true), (2, false)]).re,
+        &mut worst,
+    );
+    report(
+        "n_1dn",
+        st.density(&fey, 1, 1),
+        ed.expectation(&[(3, true), (3, false)]).re,
+        &mut worst,
+    );
+    report(
+        "d_0",
+        st.double_occupancy(&fey, 0),
+        ed.expectation(&[(0, true), (0, false), (1, true), (1, false)])
+            .re,
+        &mut worst,
+    );
     for tau in [0.0, 0.37, 1.1, 2.5, beta] {
-        report(&format!("G_00({tau})"), st.green(&fey, 0, 0, tau), ed.greens_tau(0, tau), &mut worst);
-        report(&format!("G_11({tau})"), st.green(&fey, 2, 2, tau), ed.greens_tau(2, tau), &mut worst);
+        report(
+            &format!("G_00({tau})"),
+            st.green(&fey, 0, 0, tau),
+            ed.greens_tau(0, tau),
+            &mut worst,
+        );
+        report(
+            &format!("G_11({tau})"),
+            st.green(&fey, 2, 2, tau),
+            ed.greens_tau(2, tau),
+            &mut worst,
+        );
     }
     println!("worst difference {worst:.3e}");
 }

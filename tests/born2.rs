@@ -34,16 +34,21 @@ use feynman::ed::{HubbardModel, RealTimeEvolution, ThermalState};
 use feynman::greens::GreenSet;
 use feynman::model::{Cluster, Coupling, Drive};
 use feynman::sigma::{HartreeFock, SecondBorn};
-use util::{Run, Solved, ZeroSelfEnergy};
 
 use kadanoffbaym::io::fmt_g17;
 
 use feynman::observables::{double_occupancy_total, energy};
 use feynman::output::write_table;
+
+use util::{Run, Solved, ZeroSelfEnergy};
+
 use util::{HSTEP, K, grid, is_release, max_abs_difference};
 
 /// The golden standard of the quick profile.
-const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/p3-2b-chain-quench.txt");
+const GOLDEN: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/golden/p3-2b-chain-quench.txt"
+);
 
 /// The directory of the approximation-error tables.
 const ERROR_DIR: &str = concat!(
@@ -68,17 +73,32 @@ fn hubbard_dimer(u: Coupling, mu: Coupling) -> Cluster {
 
 /// The Hubbard atom: the on-site `u`, `mu`, no hopping.
 fn hubbard_atom(u: Coupling, mu: Coupling) -> Cluster {
-    Cluster::new(1, 1, vec![Coupling::constant(0.0)], vec![], vec![u], vec![], mu).unwrap()
+    Cluster::new(
+        1,
+        1,
+        vec![Coupling::constant(0.0)],
+        vec![],
+        vec![u],
+        vec![],
+        mu,
+    )
+    .unwrap()
 }
 
 /// The quench of the dimer: `U` from 0 to `u1` at `t = 0`, `mu`.
 fn quench_dimer(u1: f64, mu: f64) -> Cluster {
-    hubbard_dimer(Coupling::driven(0.0, u1, Drive::step(0.0)), Coupling::constant(mu))
+    hubbard_dimer(
+        Coupling::driven(0.0, u1, Drive::step(0.0)),
+        Coupling::constant(mu),
+    )
 }
 
 /// The quench of the atom: `U` from 0 to `u1` at `t = 0`, `mu`.
 fn quench_atom(u1: f64, mu: f64) -> Cluster {
-    hubbard_atom(Coupling::driven(0.0, u1, Drive::step(0.0)), Coupling::constant(mu))
+    hubbard_atom(
+        Coupling::driven(0.0, u1, Drive::step(0.0)),
+        Coupling::constant(mu),
+    )
 }
 
 /// Solves `cluster` with the second Born approximation of the solver
@@ -127,12 +147,7 @@ fn ed_models(cluster: &Cluster) -> (HubbardModel, HubbardModel) {
 
 /// The total double occupancy of a second Born run at `tstp`, `E_U / U`,
 /// or `None` when `U = 0`.
-fn total_double_occupancy(
-    cluster: &Cluster,
-    run: &Run,
-    s: &Solved,
-    tstp: i64,
-) -> Option<f64> {
+fn total_double_occupancy(cluster: &Cluster, run: &Run, s: &Solved, tstp: i64) -> Option<f64> {
     let t = tstp as f64 * run.contour.dt();
     double_occupancy_total(s.epot[tstp as usize], cluster.uniform_hubbard_u(t)?)
 }
@@ -154,9 +169,12 @@ fn zero_interaction_matches_ed_and_the_free_solution() {
         let (g, _, _) = solve_born_on(&run, &cluster);
         let g_free = run.solve(&mut ZeroSelfEnergy).0;
         let diff = max_abs_difference(g.get(K, 0), g_free.get(K, 0));
-        assert!(diff <= 1e-15, "order {order}: 2B at U = 0 vs free: {diff:.3e}");
+        assert!(
+            diff <= 1e-15,
+            "order {order}: 2B at U = 0 vs free: {diff:.3e}"
+        );
         let state = ThermalState::new(&ed, run.contour.beta);
-        let (ntau, beta) = (run.contour.ntau as i64, run.contour.beta);
+        let (ntau, beta) = (run.contour.ntau, run.contour.beta);
         let gb = g.get(K, 0);
         for m in 0..=ntau {
             let tau = m as f64 * beta / ntau as f64;
@@ -196,7 +214,6 @@ fn zero_interaction_matches_ed_and_the_free_solution() {
     assert!(worst_rho <= 1e-9, "rho^M vs ED: {worst_rho:.3e}");
 }
 
-
 /// Case C: the second Born approximation is conservative: after the
 /// quench of the dimer the particle number and the total energy stay at
 /// their initial values, up to the truncation error of the solver.
@@ -225,7 +242,7 @@ fn weak_coupling_density_correction_scales_as_u_squared() {
     let mu = Coupling::constant(1.3);
     let mut correction = Vec::new();
     for u in [0.05, 0.1] {
-        let cluster = hubbard_dimer(Coupling::constant(u), mu.clone());
+        let cluster = hubbard_dimer(Coupling::constant(u), mu);
         let run = Run::new(&cluster, 2, 0.5);
         let (g, sigma, born) = solve_born_on(&run, &cluster);
         let n_born = born_series(&run, &g, &sigma, &born).n_m;
@@ -240,10 +257,10 @@ fn weak_coupling_density_correction_scales_as_u_squared() {
     assert!(((c1 - c2) / c2).abs() < 0.1, "{c1} vs {c2}");
 }
 
-
 /// The rows of one time step of an approximation-error table: `n_i` per
 /// site and the total double occupancy, the approximation against the
 /// exact reference.
+#[allow(clippy::too_many_arguments)]
 fn error_rows(
     label: &str,
     cluster: &Cluster,
@@ -259,7 +276,9 @@ fn error_rows(
         let t = tstp as f64 * run.contour.dt();
         for i in 0..n {
             let approx: f64 = (0..2).map(|sigma| site_density(g, tstp, i, sigma)).sum();
-            let reference: f64 = (0..2).map(|sigma| evolution.density(model1, i, sigma, t)).sum();
+            let reference: f64 = (0..2)
+                .map(|sigma| evolution.density(model1, i, sigma, t))
+                .sum();
             out.push_str(&format!(
                 "{label} {t} n_{i} {} {} {}\n",
                 fmt_g17(approx),
@@ -268,13 +287,20 @@ fn error_rows(
             ));
         }
         let approx = total_double_occupancy(cluster, run, s, tstp);
-        let reference: f64 = (0..n).map(|i| evolution.double_occupancy(model1, i, t)).sum();
-        let approx = approx.map(fmt_g17).unwrap_or_else(|| "unavailable".to_string());
+        let reference: f64 = (0..n)
+            .map(|i| evolution.double_occupancy(model1, i, t))
+            .sum();
+        let approx = approx
+            .map(fmt_g17)
+            .unwrap_or_else(|| "unavailable".to_string());
         let diff = match total_double_occupancy(cluster, run, s, tstp) {
             Some(x) => fmt_g17(x - reference),
             None => "unavailable".to_string(),
         };
-        out.push_str(&format!("{label} {t} d_total {approx} {} {diff}\n", fmt_g17(reference)));
+        out.push_str(&format!(
+            "{label} {t} d_total {approx} {} {diff}\n",
+            fmt_g17(reference)
+        ));
     }
 }
 
@@ -306,7 +332,9 @@ fn approximation_error_tables() {
             let t = tstp as f64 * run.contour.dt();
             for i in 0..cluster.n_sites() {
                 let approx: f64 = (0..2).map(|sigma| site_density(&g, tstp, i, sigma)).sum();
-                let reference: f64 = (0..2).map(|sigma| evolution.density(&model1, i, sigma, t)).sum();
+                let reference: f64 = (0..2)
+                    .map(|sigma| evolution.density(&model1, i, sigma, t))
+                    .sum();
                 worst = worst.max((approx - reference).abs());
             }
         }
@@ -320,8 +348,16 @@ fn approximation_error_tables() {
         let (model, _) = ed_models(&cluster);
         let state = ThermalState::new(&model, beta);
         let rho = density_matrix(g.get(K, 0), MATSUBARA);
-        let n_approx: f64 = (0..2).map(|i| (0..2).map(|s| rho.get(2 * i + s, 2 * i + s).re).sum::<f64>()).sum();
-        let n_exact: f64 = (0..2).map(|i| (0..2).map(|s| state.density(&model, i, s)).sum::<f64>()).sum();
+        let n_approx: f64 = (0..2)
+            .map(|i| {
+                (0..2)
+                    .map(|s| rho.get(2 * i + s, 2 * i + s).re)
+                    .sum::<f64>()
+            })
+            .sum();
+        let n_exact: f64 = (0..2)
+            .map(|i| (0..2).map(|s| state.density(&model, i, s)).sum::<f64>())
+            .sum();
         let d_h = born.sigma_hartree_at(MATSUBARA).clone();
         let (_, epot, _) = energy(
             MATSUBARA,
@@ -344,7 +380,11 @@ fn approximation_error_tables() {
             fmt_g17(d_exact)
         ));
     }
-    fs::write(Path::new(ERROR_DIR).join("dimer-equilibrium-vs-U.txt"), text).unwrap();
+    fs::write(
+        Path::new(ERROR_DIR).join("dimer-equilibrium-vs-U.txt"),
+        text,
+    )
+    .unwrap();
     eprintln!("E: worst |n_approx - n_exact| over the quenches {worst:.3e}");
 }
 
@@ -383,11 +423,16 @@ fn golden_2b_chain_quench() {
         // the golden standard is a quick-profile number
         return;
     }
-    let text = fs::read_to_string(GOLDEN).expect("the golden standard is missing: run write_golden_2b_chain_quench");
+    let text = fs::read_to_string(GOLDEN)
+        .expect("the golden standard is missing: run write_golden_2b_chain_quench");
     let expected: Vec<Vec<f64>> = text
         .lines()
         .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
-        .map(|line| line.split_whitespace().map(|x| x.parse::<f64>().unwrap()).collect())
+        .map(|line| {
+            line.split_whitespace()
+                .map(|x| x.parse::<f64>().unwrap())
+                .collect()
+        })
         .collect();
     let rows = golden_rows();
     assert_eq!(rows.len(), expected.len());
