@@ -174,11 +174,11 @@ fn hartree(u: &[f64], rho: &DenseMat) -> DenseMat {
     let d = rho.nrows();
     let n = d / SPIN;
     let mut out = DenseMat::zeros(d);
-    for i in 0..n {
+    for (i, &ui) in u.iter().enumerate().take(n) {
         for s in 0..SPIN {
             let a = SPIN * i + s;
             let opposite = rho.get(SPIN * i + (1 - s), SPIN * i + (1 - s)).re;
-            out.set(a, a, Complex::new(u[i] * opposite, 0.0));
+            out.set(a, a, Complex::new(ui * opposite, 0.0));
         }
     }
     out
@@ -194,21 +194,34 @@ fn write_second_order(g: &ContourGreen, u: &[Vec<f64>], tstp: i64, sigma: &mut C
     let n = g.size1 / SPIN;
     let at = |blk: &[Complex], a: usize, b: usize| blk[a * d2 + b];
     let initial = u.len() - 1;
+    let i_c = Complex::new(0.0, 1.0);
+    // the pairs (a, b) of the same spin with the opposite-spin partners
+    // (a', b'); the pair of the transposed indices is at `pair(b, a)`
+    let pairs: Vec<(usize, usize, usize, usize)> = (0..n)
+        .flat_map(|i| {
+            (0..n).flat_map(move |j| {
+                (0..SPIN).map(move |s| {
+                    (
+                        SPIN * i + s,
+                        SPIN * j + s,
+                        SPIN * i + (1 - s),
+                        SPIN * j + (1 - s),
+                    )
+                })
+            })
+        })
+        .collect();
+    let pair = |a: usize, b: usize| (a / SPIN * n + b / SPIN) * SPIN + a % SPIN;
     if tstp == MATSUBARA {
         let ntau = g.ntau as i64;
         let u_init = &u[initial];
-        for i in 0..n {
-            for j in 0..n {
-                let f = u_init[i] * u_init[j];
-                for s in 0..SPIN {
-                    let (a, b) = (SPIN * i + s, SPIN * j + s);
-                    let (ap, bp) = (SPIN * i + (1 - s), SPIN * j + (1 - s));
-                    for m in 0..=ntau {
-                        let am = at(g.mat.block(m as usize), a, b);
-                        let ym = at(g.mat.block((ntau - m) as usize), ap, bp);
-                        sigma.mat.block_mut(m as usize)[a * d2 + b] = f * am * am * ym;
-                    }
-                }
+        for &(a, b, _, _) in &pairs {
+            let f = u_init[a / SPIN] * u_init[b / SPIN];
+            let (ap, bp) = (a - a % SPIN + (1 - a % SPIN), b - b % SPIN + (1 - b % SPIN));
+            for m in 0..=ntau {
+                let am = at(g.mat.block(m as usize), a, b);
+                let ym = at(g.mat.block((ntau - m) as usize), bp, ap);
+                sigma.mat.block_mut(m as usize)[a * d2 + b] = f * am * am * ym;
             }
         }
         return;
@@ -218,42 +231,47 @@ fn write_second_order(g: &ContourGreen, u: &[Vec<f64>], tstp: i64, sigma: &mut C
     let u_init = &u[initial];
     for m in 0..=tstp {
         let u_m = &u[m as usize];
-        for i in 0..n {
-            for j in 0..n {
-                let f = u_t[i] * u_m[j];
-                for s in 0..SPIN {
-                    let (a, b) = (SPIN * i + s, SPIN * j + s);
-                    let (ap, bp) = (SPIN * i + (1 - s), SPIN * j + (1 - s));
-                    // the stored blocks of the pairs (tstp, m) and (m, tstp)
-                    let les = g.less.block(g.less.idx(m, tstp));
-                    let ret = g.ret.block(g.ret.idx(tstp, m));
-                    // the row (tstp, m) of the lesser component through the adjoint relation
-                    let a_les = -at(les, b, a).conj();
-                    let y_les = -at(les, bp, ap).conj();
-                    let a_gtr = at(ret, a, b) + a_les;
-                    let y_gtr = at(ret, ap, bp) + y_les;
-                    let a_les_col = at(les, a, b);
-                    sigma.ret.block_mut(sigma.ret.idx(tstp, m))[a * d2 + b] =
-                        f * (a_gtr * a_gtr * y_les - a_les * a_les * y_gtr);
-                    sigma.less.block_mut(sigma.less.idx(m, tstp))[a * d2 + b] =
-                        f * a_les_col * a_les_col * y_gtr;
-                }
-            }
+        let les = g.less.block(g.less.idx(m, tstp));
+        let ret = g.ret.block(g.ret.idx(tstp, m));
+        // the polarization of every pair: the greater and lesser at (t, t_m)
+        // and the lesser at (t_m, t), before the screening
+        let mut p_gtr = vec![Complex::ZERO; pairs.len()];
+        let mut p_les = vec![Complex::ZERO; pairs.len()];
+        let mut p_col = vec![Complex::ZERO; pairs.len()];
+        for (p, &(a, b, ap, bp)) in pairs.iter().enumerate() {
+            let bles21_tt1 = -at(les, ap, bp).conj();
+            let bgtr21_tt1 = at(ret, bp, ap) + bles21_tt1;
+            // the partner line at the reversed arguments (t_m, t)
+            let bles21_t1t = at(les, bp, ap);
+            let bgtr21_t1t = -at(ret, ap, bp).conj() + bles21_t1t;
+            let ales12_tt1 = -at(les, b, a).conj();
+            let agtr12_tt1 = at(ret, a, b) + ales12_tt1;
+            p_gtr[p] = -i_c * agtr12_tt1 * bles21_t1t;
+            p_les[p] = -i_c * ales12_tt1 * bgtr21_t1t;
+            p_col[p] = -i_c * at(les, a, b) * bgtr21_tt1;
+        }
+        // the screening and the self-energy: `bubble2` reads the transposed
+        // lesser column of the screened interaction through the adjoint
+        // relation
+        for (p, &(a, b, _, _)) in pairs.iter().enumerate() {
+            let f = u_t[a / SPIN] * u_m[b / SPIN];
+            let q = pair(b, a);
+            let a_les_row = -at(les, b, a).conj();
+            let a_gtr = at(ret, a, b) + a_les_row;
+            let w_gtr = f * (p_gtr[p] - p_les[p] - p_col[q].conj());
+            let w_les_row = -f * p_col[q].conj();
+            sigma.ret.block_mut(sigma.ret.idx(tstp, m))[a * d2 + b] =
+                i_c * (a_gtr * w_gtr - a_les_row * w_les_row);
+            sigma.less.block_mut(sigma.less.idx(m, tstp))[a * d2 + b] =
+                i_c * at(les, a, b) * (f * p_col[p]);
         }
     }
     for m in 0..=ntau {
-        for i in 0..n {
-            for j in 0..n {
-                let f = u_t[i] * u_init[j];
-                for s in 0..SPIN {
-                    let (a, b) = (SPIN * i + s, SPIN * j + s);
-                    let (ap, bp) = (SPIN * i + (1 - s), SPIN * j + (1 - s));
-                    let a_l = at(g.lmix.block(g.lmix.idx(tstp, m)), a, b);
-                    let y_l = at(g.lmix.block(g.lmix.idx(tstp, ntau - m)), bp, ap);
-                    sigma.lmix.block_mut(sigma.lmix.idx(tstp, m))[a * d2 + b] =
-                        f * a_l * a_l * y_l.conj();
-                }
-            }
+        for &(a, b, ap, bp) in &pairs {
+            let f = u_t[a / SPIN] * u_init[b / SPIN];
+            let a_l = at(g.lmix.block(g.lmix.idx(tstp, m)), a, b);
+            let y_l = at(g.lmix.block(g.lmix.idx(tstp, ntau - m)), ap, bp);
+            sigma.lmix.block_mut(sigma.lmix.idx(tstp, m))[a * d2 + b] = f * a_l * a_l * y_l.conj();
         }
     }
 }
@@ -366,7 +384,14 @@ mod tests {
     /// Copies the element `(c1, c2)` of the step `tstp` of `src` into
     /// `dst`, scaled by `s`: the Matsubara component at `MATSUBARA`, and
     /// otherwise the retarded row, the lesser column and the lmix row.
-    fn scale_step(src: &ContourGreen, dst: &mut ContourGreen, tstp: i64, c1: usize, c2: usize, s: f64) {
+    fn scale_step(
+        src: &ContourGreen,
+        dst: &mut ContourGreen,
+        tstp: i64,
+        c1: usize,
+        c2: usize,
+        s: f64,
+    ) {
         let d2 = src.size2;
         if tstp == MATSUBARA {
             for m in 0..=src.ntau {
@@ -427,13 +452,18 @@ mod tests {
         for i in 0..2 {
             for j in 0..2 {
                 for s in 0..SPIN {
-                    pairs.push((SPIN * i + s, SPIN * j + s, SPIN * i + (1 - s), SPIN * j + (1 - s)));
+                    pairs.push((
+                        SPIN * i + s,
+                        SPIN * j + s,
+                        SPIN * i + (1 - s),
+                        SPIN * j + (1 - s),
+                    ));
                 }
             }
         }
         for &(a, b, ap, bp) in &pairs {
             for &tstp in &steps_list {
-                bubble1(tstp, &mut p, a, b, &g, &g, a, b, &g, &g, bp, ap);
+                bubble1(tstp, &mut p, a, b, &g, &g, a, b, &g, &g, ap, bp);
             }
         }
         for &(a, b, _, _) in &pairs {
@@ -452,20 +482,6 @@ mod tests {
             write_second_order(&g, &steps, tstp, &mut mine);
         }
         let diff = distance(&mine, &reference);
-        for (name, x, y) in [
-            ("mat", mine.mat.raw(), reference.mat.raw()),
-            ("ret", mine.ret.raw(), reference.ret.raw()),
-            ("lmix", mine.lmix.raw(), reference.lmix.raw()),
-            ("less", mine.less.raw(), reference.less.raw()),
-        ] {
-            let mut worst = (0.0f64, 0usize);
-            for (p, (a, b)) in x.iter().zip(y).enumerate() {
-                if (*a - *b).abs() > worst.0 {
-                    worst = ((*a - *b).abs(), p);
-                }
-            }
-            eprintln!("{name}: {} at raw index {}", worst.0, worst.1);
-        }
         assert!(diff <= 1e-14, "kernel vs library bubbles: {diff:.3e}");
     }
 
@@ -481,10 +497,10 @@ mod tests {
         let mut hopping = TimeFunction::zeros(3, 4, 4);
         for tstp in -1..=3 {
             let blk = hopping.block_mut(tstp);
-            blk[0 * 4 + 2] = Complex::new(1.0, 0.0);
-            blk[2 * 4 + 0] = Complex::new(1.0, 0.0);
-            blk[1 * 4 + 3] = Complex::new(1.0, 0.0);
-            blk[3 * 4 + 1] = Complex::new(1.0, 0.0);
+            blk[2] = Complex::new(1.0, 0.0);
+            blk[8] = Complex::new(1.0, 0.0);
+            blk[7] = Complex::new(1.0, 0.0);
+            blk[13] = Complex::new(1.0, 0.0);
         }
         let h = HamiltonianSet::from_fn(&contour, SpinLayout::Dense { n_orb: 2 }, 1, |_, _, _| {
             hopping.clone()
@@ -515,10 +531,26 @@ mod tests {
             let (s2, h2, sh2) = scale(1.0, tstp);
             let (a, b) = (s1.get(KPointIdx(0), 0), s2.get(KPointIdx(0), 0));
             // the second-order term scales by 4 ...
-            for (x, y) in a.ret.raw().iter().chain(a.less.raw()).chain(a.lmix.raw()).chain(a.mat.raw()).zip(
-                b.ret.raw().iter().chain(b.less.raw()).chain(b.lmix.raw()).chain(b.mat.raw()),
-            ) {
-                assert!((*x - y.scale(4.0)).abs() <= 1e-13, "tstp {tstp}: {x} vs 4 {y}");
+            for (x, y) in a
+                .ret
+                .raw()
+                .iter()
+                .chain(a.less.raw())
+                .chain(a.lmix.raw())
+                .chain(a.mat.raw())
+                .zip(
+                    b.ret
+                        .raw()
+                        .iter()
+                        .chain(b.less.raw())
+                        .chain(b.lmix.raw())
+                        .chain(b.mat.raw()),
+                )
+            {
+                assert!(
+                    (*x - y.scale(4.0)).abs() <= 1e-13,
+                    "tstp {tstp}: {x} vs 4 {y}"
+                );
             }
             // ... the Hartree term is linear
             for p in 0..4 {
@@ -530,8 +562,10 @@ mod tests {
             let (x, y) = (h1.get(KPointIdx(0), 0), h2.get(KPointIdx(0), 0));
             for p in 0..4 {
                 for q in 0..4 {
-                    let hx = x.block(tstp)[p * 4 + q] - h.get(KPointIdx(0), 0).block(tstp)[p * 4 + q];
-                    let hy = y.block(tstp)[p * 4 + q] - h.get(KPointIdx(0), 0).block(tstp)[p * 4 + q];
+                    let hx =
+                        x.block(tstp)[p * 4 + q] - h.get(KPointIdx(0), 0).block(tstp)[p * 4 + q];
+                    let hy =
+                        y.block(tstp)[p * 4 + q] - h.get(KPointIdx(0), 0).block(tstp)[p * 4 + q];
                     assert!((hx - hy.scale(2.0)).abs() <= 1e-14, "h_eff {p}{q}");
                 }
             }
@@ -558,11 +592,20 @@ mod tests {
         // U = 0: no self-energy, no Hartree term
         let (s0, h0, sh0) = scale(0.0, 2);
         let sb = s0.get(KPointIdx(0), 0);
-        for z in sb.ret.raw().iter().chain(sb.less.raw()).chain(sb.lmix.raw()) {
+        for z in sb
+            .ret
+            .raw()
+            .iter()
+            .chain(sb.less.raw())
+            .chain(sb.lmix.raw())
+        {
             assert_eq!(*z, Complex::ZERO);
         }
         assert_eq!(sh0.raw(), DenseMat::zeros(4).raw());
-        assert_eq!(h0.get(KPointIdx(0), 0).block(2), h.get(KPointIdx(0), 0).block(2));
+        assert_eq!(
+            h0.get(KPointIdx(0), 0).block(2),
+            h.get(KPointIdx(0), 0).block(2)
+        );
     }
 
     /// A cluster with a `V_ij` bond is rejected.

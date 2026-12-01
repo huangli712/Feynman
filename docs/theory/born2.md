@@ -90,25 +90,37 @@ real-time end and `U_j` at the Matsubara end (`0 <= tau <= beta`):
 Sigma^{(2) ceil}_{a b}(t, tau) = U_i(t) U_j G^{ceil}_{a b}(t, tau)^2 [ G^{ceil}_{b' a'}(t, beta - tau) ]^*.
 ```
 
-In real time, `t = t_tstp` and `t' = t_m`, `m = 0..=tstp`, with the
-greater components `G^{>} = G^R + G^<` taken at the stored arguments
-`(t, t')` for the row and `(t', t)` for the column (the adjoint relations
-`G^<_{a b}(t, t') = -[G^<_{b a}(t', t)]^*` supply the row of the lesser
-component; at `t = t'` the retarded component carries `G^R(t, t) = -i`):
+In real time, `t = t_tstp` and `t' = t_m`, `m = 0..=tstp`, the kernel
+follows the composition of `bubble1`, the screening and `bubble2`
+element by element, and only the stored column elements of `G` enter.
+The same-spin line `A = G_{a b}` is taken at `(t, t')`, with
+`A^< = -[G^<_{b a}(t', t)]^*` and `A^> = G^R_{a b} + A^<`; the
+opposite-spin line `Y = G_{b' a'}` is taken at the reversed arguments
+`(t', t)` for the retarded row and at `(t, t')` for the lesser column:
 
 ```
-Sigma^{(2)R}_{a b}(t, t') = U_i(t) U_j(t') [ G^>_{a b}(t, t')^2 G^<_{a' b'}(t, t')
-                                              - G^<_{a b}(t, t')^2 G^>_{a' b'}(t, t') ],
+P^R_{a b}(t, t') = -i [ A^>_{a b}(t, t') Y^<(t', t) - A^<_{a b}(t, t') Y^>(t', t) ],
+Y^<(t', t) = G^<_{b' a'}(t', t),   Y^>(t', t) = -[ G^R_{a' b'}(t, t') ]^* + Y^<(t', t),
 
-Sigma^{(2)<}_{a b}(t', t) = U_i(t') U_j(t) G^<_{a b}(t', t)^2 G^>_{a' b'}(t, t').
+P^<_{a b}(t', t) = -i G^<_{a b}(t', t) Y^>(t, t'),
+Y^>(t, t') = G^R_{b' a'}(t, t') - [ G^<_{a' b'}(t', t) ]^*.
 ```
 
-With `G^{>} = G^R + G^<` the retarded component is the difference
-`Sigma^{(2)>} - Sigma^{(2)<}`, as in the library's bubbles. The couplings
-sit at the two ends of the diagram, so a `U(t)` drive enters the lmix and
-Matsubara components through the initial value and the real-time rows
-through `U_i(t) U_j(t')` (`chain_2b` uses `U(t)` at both ends; the two
-agree for a constant `U`).
+The screened interaction is `W = U_i(t) U_j(t') P`; the self-energy is
+the library's `bubble2`, `Sigma = i G W`, with the adjoint relation of
+the transposed pair for the retarded row:
+
+```
+Sigma^{(2)<}_{a b}(t', t) = i G^<_{a b}(t', t) W^<_{a b}(t', t),
+Sigma^{(2)R}_{a b}(t, t') = i [ A^>_{a b}(t, t') W^>_{a b}(t, t') - A^<_{a b}(t, t') W^<_{a b}(t, t') ],
+W^<_{a b}(t, t') = -[ W^<_{b a}(t', t) ]^*,   W^> = W^R + W^<.
+```
+
+At `t = t'` the retarded component carries `G^R(t, t) = -i`. The
+couplings sit at the two ends of the diagram, so a `U(t)` drive enters
+the lmix and Matsubara components through the initial value and the
+real-time rows through `U_i(t) U_j(t')` (`chain_2b` uses `U(t)` at both
+ends; the two agree for a constant `U`).
 
 ## 4. Observables on a correlated trajectory
 
