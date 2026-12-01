@@ -38,7 +38,7 @@ use util::{Run, Solved, ZeroSelfEnergy};
 
 use kadanoffbaym::io::fmt_g17;
 
-use feynman::observables::double_occupancy_total;
+use feynman::observables::{double_occupancy_total, energy};
 use feynman::output::write_table;
 use util::{HSTEP, K, grid, is_release, max_abs_difference};
 
@@ -316,14 +316,25 @@ fn approximation_error_tables() {
     for u in [0.5, 1.0, 2.0, 3.0, 4.0] {
         let cluster = hubbard_dimer(Coupling::constant(u), Coupling::constant(1.0));
         let run = Run::with_grid(&cluster, 4, 0.5, 4, 24, beta, HSTEP);
-        let (g, _, born) = solve_born_on(&run, &cluster);
+        let (g, sigma, born) = solve_born_on(&run, &cluster);
         let (model, _) = ed_models(&cluster);
         let state = ThermalState::new(&model, beta);
         let rho = density_matrix(g.get(K, 0), MATSUBARA);
         let n_approx: f64 = (0..2).map(|i| (0..2).map(|s| rho.get(2 * i + s, 2 * i + s).re).sum::<f64>()).sum();
         let n_exact: f64 = (0..2).map(|i| (0..2).map(|s| state.density(&model, i, s)).sum::<f64>()).sum();
-        let d_approx = born.sigma_hartree_at(MATSUBARA);
-        let d_approx = 0.5 * (0..4).map(|a| d_approx.get(a, a).re * rho.get(a, a).re).sum::<f64>() / u;
+        let d_h = born.sigma_hartree_at(MATSUBARA).clone();
+        let (_, epot, _) = energy(
+            MATSUBARA,
+            g.get(K, 0),
+            sigma.get(K, 0),
+            &d_h,
+            run.h_phys.block(MATSUBARA),
+            &rho,
+            &run.integ,
+            beta,
+            run.contour.dt(),
+        );
+        let d_approx = epot / u;
         let d_exact: f64 = (0..2).map(|i| state.double_occupancy(&model, i)).sum();
         text.push_str(&format!(
             "{u} {} {} {} {}\n",
