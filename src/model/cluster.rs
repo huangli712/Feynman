@@ -584,47 +584,6 @@ mod tests {
         assert_eq!(c.interaction(1.0).get(0, 1), Complex::new(0.5, 0.0));
     }
 
-    /// Case E (model layer): `h(t)` carries the hoppings on each spin
-    /// channel, the on-site energies, the diagonal `-(mu(t) - mu0)` shift
-    /// after the drive starts, and the unshifted initial Hamiltonian in
-    /// the Matsubara slot; `one_particle` carries no shift at all.
-    #[test]
-    fn hamiltonian_carries_the_mu_shift() {
-        let c = Cluster::new(
-            2,
-            1,
-            vec![Coupling::constant(0.0); 2],
-            vec![(0, 1, Coupling::constant(1.0))],
-            vec![Coupling::constant(0.0); 2],
-            vec![],
-            Coupling::driven(0.1, 0.4, Drive::step(0.0)),
-        )
-        .unwrap();
-        let contour = Contour::new(4, 8, 4, 4, 0.4, 5.0);
-        let h = c.hamiltonian(&contour, 0.1);
-        assert_eq!((h.size1, h.size2, h.nt), (4, 4, 4));
-        let at = |blk: &[Complex], i: usize, j: usize| blk[i * 4 + j];
-        for s in 0..2 {
-            let b = h.block(MATSUBARA);
-            assert_eq!(at(b, s, s), Complex::new(0.0, 0.0));
-            assert_eq!(at(b, s, 2 + s), Complex::new(1.0, 0.0));
-            assert_eq!(at(b, 2 + s, s), Complex::new(1.0, 0.0));
-            for tstp in 0..=4 {
-                let b = h.block(tstp);
-                assert!((at(b, s, s) - Complex::new(-0.3, 0.0)).abs() < 1e-15);
-                assert!((at(b, 2 + s, 2 + s) - Complex::new(-0.3, 0.0)).abs() < 1e-15);
-                assert_eq!(at(b, s, 2 + s), Complex::new(1.0, 0.0));
-            }
-        }
-        assert_eq!(at(h.block(0), 0, 1), Complex::ZERO);
-        let h_phys = c.one_particle(&contour);
-        for tstp in 0..=4 {
-            let b = h_phys.block(tstp);
-            assert_eq!(at(b, 0, 0), Complex::new(0.0, 0.0));
-            assert_eq!(at(b, 3, 3), Complex::new(0.0, 0.0));
-        }
-    }
-
     /// The Matsubara slot holds the initial state: a coupling with a step
     /// at `t = 0` is at `v0` there and at `v1` from the real-time step `0`
     /// on, in `h` and in `W` alike.
@@ -664,6 +623,47 @@ mod tests {
         assert_eq!(w_init.get(0, 1), Complex::ZERO);
         assert_eq!(w_init.get(1, 1), Complex::new(0.5, 0.0));
         assert_eq!(c.interaction(0.0).get(0, 0), Complex::new(2.0, 0.0));
+    }
+
+    /// Case E (model layer): `h(t)` carries the hoppings on each spin
+    /// channel, the on-site energies, the diagonal `-(mu(t) - mu0)` shift
+    /// after the drive starts, and the unshifted initial Hamiltonian in
+    /// the Matsubara slot; `one_particle` carries no shift at all.
+    #[test]
+    fn hamiltonian_carries_the_mu_shift() {
+        let c = Cluster::new(
+            2,
+            1,
+            vec![Coupling::constant(0.0); 2],
+            vec![(0, 1, Coupling::constant(1.0))],
+            vec![Coupling::constant(0.0); 2],
+            vec![],
+            Coupling::driven(0.1, 0.4, Drive::step(0.0)),
+        )
+        .unwrap();
+        let contour = Contour::new(4, 8, 4, 4, 0.4, 5.0);
+        let h = c.hamiltonian(&contour, 0.1);
+        assert_eq!((h.size1, h.size2, h.nt), (4, 4, 4));
+        let at = |blk: &[Complex], i: usize, j: usize| blk[i * 4 + j];
+        for s in 0..2 {
+            let b = h.block(MATSUBARA);
+            assert_eq!(at(b, s, s), Complex::new(0.0, 0.0));
+            assert_eq!(at(b, s, 2 + s), Complex::new(1.0, 0.0));
+            assert_eq!(at(b, 2 + s, s), Complex::new(1.0, 0.0));
+            for tstp in 0..=4 {
+                let b = h.block(tstp);
+                assert!((at(b, s, s) - Complex::new(-0.3, 0.0)).abs() < 1e-15);
+                assert!((at(b, 2 + s, 2 + s) - Complex::new(-0.3, 0.0)).abs() < 1e-15);
+                assert_eq!(at(b, s, 2 + s), Complex::new(1.0, 0.0));
+            }
+        }
+        assert_eq!(at(h.block(0), 0, 1), Complex::ZERO);
+        let h_phys = c.one_particle(&contour);
+        for tstp in 0..=4 {
+            let b = h_phys.block(tstp);
+            assert_eq!(at(b, 0, 0), Complex::new(0.0, 0.0));
+            assert_eq!(at(b, 3, 3), Complex::new(0.0, 0.0));
+        }
     }
 
     /// `hamiltonian` refuses a `mu(t)` that does not start at `mu0`.

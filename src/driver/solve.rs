@@ -114,11 +114,26 @@ pub fn solve(
     g: &mut GreenSet,
     log: &mut impl FnMut(&LogEvent),
 ) -> Result<(), DriverError> {
+    let mut sigma = GreenSet::zeros(ctx.contour, g.layout(), g.n_points());
+    solve_with_sigma(approx, ctx, g, &mut sigma, log)
+}
+
+/// Runs the three stages for `approx` on the grid of `ctx`, in place on
+/// `g`, and keeps the two-time self-energy of the last evaluation in
+/// `sigma` (zero-initialized with the layout of `g`), for the observables
+/// that need it; every iteration and every residual is reported through
+/// `log`.
+pub fn solve_with_sigma(
+    approx: &mut dyn SelfEnergy,
+    ctx: &SolverContext,
+    g: &mut GreenSet,
+    sigma: &mut GreenSet,
+    log: &mut impl FnMut(&LogEvent),
+) -> Result<(), DriverError> {
     let s = ctx.solver;
     let k = s.order;
     let (nt, beta, mu, hstep) = (ctx.contour.nt, ctx.contour.beta, ctx.mu, ctx.hstep());
     let (layout, nk) = (g.layout(), g.n_points());
-    let mut sigma = GreenSet::zeros(ctx.contour, layout, nk);
     let mut g_old = sigma.clone();
     let mut g_res = sigma.clone();
     let mut h_eff = HamiltonianSet::new(ctx.contour, layout, nk, Complex::ZERO);
