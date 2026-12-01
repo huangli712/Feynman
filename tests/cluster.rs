@@ -14,187 +14,37 @@
 
 mod util;
 
-use kadanoffbaym::types::{Contour, TimeFunction};
-use kadanoffbaym::weights::Integrator;
-
 use kadanoffbaym::observables::density_matrix;
 use kadanoffbaym::types::MATSUBARA;
 
-use feynman::config::typed::{MatsubaraSolver, Solver};
-use feynman::driver::SolverContext;
-use feynman::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
+use feynman::greens::GreenSet;
 use feynman::model::{Cluster, Coupling, Drive, DriveShape};
 use feynman::sigma::{HartreeFock, SelfEnergy};
-use util::ZeroSelfEnergy;
+use util::{Grid, Run, Solved, ZeroSelfEnergy};
 
-use feynman::driver::solve;
-use feynman::observables::{
-    double_occupancy, drift, hf_potential_energy, kinetic_energy, particle_number, spin_density,
-};
-use util::{is_release, max_abs_difference};
+use feynman::observables::{double_occupancy, particle_number, spin_density};
+use util::{HSTEP, K, grid, is_release, max_abs_difference};
 
-/// Real time step of the runs.
-const HSTEP: f64 = 0.05;
-
-/// The index of the only k point.
-const K: KPointIdx = KPointIdx(0);
-
-/// Numerical parameters of a run.
-struct Grid {
-    /// Real-time steps.
-    nt: i64,
-
-    /// Matsubara intervals.
-    ntau: i64,
-
-    /// Inverse temperature; the reference values of the case table use 5.
-    beta: f64,
-}
-
-/// A run: the grid, the Hamiltonians (`h` as the solvers receive it,
-/// `h_phys` without the chemical-potential shift), the integrator and the
-/// solver settings.
-struct Run {
-    /// The contour.
-    contour: Contour,
-
-    /// `h(t)` for the solvers, with the `-(mu(t) - mu0)` shift.
-    h: HamiltonianSet,
-
-    /// The physical `h(t)`, for the kinetic energy.
-    h_phys: TimeFunction,
-
-    /// The integrator of the solver order.
-    integ: Integrator,
-
-    /// The solver settings.
-    solver: Solver,
-
-    /// The fixed chemical potential `mu0`.
-    mu: f64,
-}
-
+/// The Hartree-Fock entries of the shared run harness.
 impl Run {
-    /// A run on a refined grid: the same `tmax` as `new` with the step
-    /// `hstep` (a divisor of `HSTEP`), the Matsubara grid of the profile.
-    fn refined(cluster: &Cluster, order: i64, mix: f64, hstep: f64) -> Run {
-        let Grid { ntau, beta, .. } = grid();
-        let nt = (grid().nt as f64 * HSTEP / hstep) as i64;
-        Run::with_grid(cluster, order, mix, nt, ntau, beta, hstep)
-    }
-
-    /// A run of the solver order `order` for `cluster`; the Matsubara
-    /// loop mixes with `mix`.
-    fn new(cluster: &Cluster, order: i64, mix: f64) -> Run {
-        let Grid { nt, ntau, beta } = grid();
-        Run::with_grid(cluster, order, mix, nt, ntau, beta, HSTEP)
-    }
-
-    /// A run on the given grid.
-    fn with_grid(
-        cluster: &Cluster,
-        order: i64,
-        mix: f64,
-        nt: i64,
-        ntau: i64,
-        beta: f64,
-        hstep: f64,
-    ) -> Run {
-        let tmax = nt as f64 * hstep;
-        let contour = Contour::new(nt, ntau, 4, 4, tmax, beta);
-        let layout = SpinLayout::Dense {
-            n_orb: cluster.n_site_orbitals(),
-        };
-        let mu = cluster.mu(-1.0);
-        let h = HamiltonianSet::from_fn(&contour, layout, 1, |c, _, _| cluster.hamiltonian(c, mu));
-        let h_phys = cluster.one_particle(&contour);
-        let solver = Solver {
-            nt,
-            ntau,
-            tmax,
-            beta,
-            order,
-            threads: 1,
-            method: MatsubaraSolver::Fixpoint,
-            mats_tol: 1e-13,
-            mats_max_iter: 500,
-            mix,
-            start_tol: 1e-13,
-            start_max_iter: 200,
-            // the corrector of a long run stalls at the round-off of the
-            // step, about 1e-13 on the finest refined grid
-            step_tol: 1e-12,
-            step_max_iter: 200,
-            step_mix: 1.0,
-            residual_tol: 1e-10,
-        };
-        Run {
-            contour,
-            h,
-            h_phys,
-            integ: Integrator::new(order),
-            solver,
-            mu,
-        }
-    }
-
-    /// The solver context.
-    fn ctx(&self) -> SolverContext<'_> {
-        SolverContext {
-            contour: &self.contour,
-            mu: self.mu,
-            h: &self.h,
-            integ: &self.integ,
-            solver: &self.solver,
-        }
-    }
-
-    /// Zero Green's functions on the block.
-    fn greens(&self) -> GreenSet {
-        GreenSet::zeros(
-            &self.contour,
-            SpinLayout::Dense {
-                n_orb: self.h.block_size() / 2,
-            },
-            1,
-        )
-    }
-
     /// Solves `cluster` with Hartree-Fock; returns `G` and the
     /// approximation, which holds the blocks of `Sigma_HF`.
     fn solve_hf(&self, cluster: &Cluster) -> (GreenSet, HartreeFock) {
-        let mut g = self.greens();
         let mut hf = HartreeFock::new(cluster, self.contour.nt);
-        solve(&mut hf, &self.ctx(), &mut g, &mut |_| {}).unwrap();
+        let (g, _) = self.solve(&mut hf);
         (g, hf)
     }
 
     /// Solves with another approximation.
     fn solve_with(&self, approx: &mut dyn SelfEnergy) -> GreenSet {
-        let mut g = self.greens();
-        solve(approx, &self.ctx(), &mut g, &mut |_| {}).unwrap();
-        g
+        self.solve(approx).0
     }
 
-    /// The densities `N(t)` and the energies `E_kin`, `E_pot`, `E_tot`
-    /// of the library steps `0..=nt`, from `G` and the recorded blocks of
-    /// `Sigma_HF`.
-    fn series(&self, g: &GreenSet, hf: &HartreeFock) -> Series {
-        let gb = g.get(K, 0);
-        let nt = self.contour.nt;
-        let mut s = Series::new(nt as usize + 1);
-        let rho = density_matrix(gb, MATSUBARA);
-        s.n_m = particle_number(&rho);
-        for tstp in 0..=nt {
-            let rho = density_matrix(gb, tstp);
-            let ekin = kinetic_energy(self.h_phys.block(tstp), &rho);
-            let epot = hf_potential_energy(hf.sigma_at(tstp), &rho);
-            s.n[tstp as usize] = particle_number(&rho);
-            s.ekin[tstp as usize] = ekin;
-            s.epot[tstp as usize] = epot;
-            s.etot[tstp as usize] = ekin + epot;
-        }
-        s
+    /// The observables of a Hartree-Fock run: the two-time self-energy
+    /// of Hartree-Fock is zero.
+    fn series(&self, g: &GreenSet, hf: &HartreeFock) -> Solved {
+        let sigma = self.greens();
+        Solved::new(self, g, &sigma, &|tstp| hf.sigma_at(tstp).clone())
     }
 
     /// The conservation drifts of a Hartree-Fock run of `cluster`, per
@@ -202,63 +52,10 @@ impl Run {
     /// total energy from the first step after the drive at `t_drive`.
     fn conservation(&self, cluster: &Cluster, t_drive: f64) -> (f64, f64) {
         let (g, hf) = self.solve_hf(cluster);
-        let s = self.series(&g, &hf);
-        let hstep = self.contour.dt();
-        (
-            drift(&s.n, 0, s.n_m),
-            drift(&s.etot, (t_drive / hstep) as usize, s.n_m),
-        )
+        self.series(&g, &hf)
+            .conservation(self.contour.dt(), t_drive)
     }
 }
-
-/// The observables of one run over time.
-struct Series {
-    /// `N(t)`.
-    n: Vec<f64>,
-
-    /// `E_kin(t)`.
-    ekin: Vec<f64>,
-
-    /// `E_pot(t)`.
-    epot: Vec<f64>,
-
-    /// `E_tot(t)`.
-    etot: Vec<f64>,
-
-    /// `N^M`.
-    n_m: f64,
-}
-
-impl Series {
-    /// Empty series of `len` steps.
-    fn new(len: usize) -> Series {
-        Series {
-            n: vec![0.0; len],
-            ekin: vec![0.0; len],
-            epot: vec![0.0; len],
-            etot: vec![0.0; len],
-            n_m: 0.0,
-        }
-    }
-}
-
-/// The grid of the active test profile.
-fn grid() -> Grid {
-    if is_release() {
-        Grid {
-            nt: 40,
-            ntau: 64,
-            beta: 5.0,
-        }
-    } else {
-        Grid {
-            nt: 20,
-            ntau: 24,
-            beta: 5.0,
-        }
-    }
-}
-
 /// A Hubbard atom: one site, one orbital, `U`, `mu`.
 fn atom(u: Coupling, mu: Coupling) -> Cluster {
     Cluster::new(

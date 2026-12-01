@@ -60,4 +60,5 @@ pub use solve::MATSUBARA_CG_TOL;
 pub use steps::KB_MATSUBARA;
 
 pub use solve::solve;
+pub use solve::solve_with_sigma;
 pub use steps::{kb_step, library_step};
