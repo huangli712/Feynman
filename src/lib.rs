@@ -1,7 +1,17 @@
+//
+// Project : QuYuan (曲院)
+// File    : src/lib.rs
+// Author  : Li Huang (email: huangli at caep.cn)
+// Purpose : crate root: the crate documentation and the module tree
+//
+
 //! Feynman: nonequilibrium many-body perturbation theory on the
 //! Kadanoff-Baym contour, built on the `kadanoffbaym` numerical kernels.
 
 #![forbid(unsafe_code)]
 
+pub mod approximation;
 pub mod config;
+pub mod driver;
+pub mod greens;
 pub mod output;

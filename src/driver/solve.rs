@@ -1,0 +1,361 @@
+//
+// Project : QuYuan (曲院)
+// File    : src/driver/solve.rs
+// Author  : Li Huang (email: huangli at caep.cn)
+// Purpose : the three self-consistent stages for any SelfEnergy
+//
+
+//! The driver loop: the Matsubara loop, the start-up block and the
+//! propagation, each closed by the nonlinear residual of the accepted
+//! iterate.
+
+use kadanoffbaym::complex::Complex;
+use kadanoffbaym::dyson::DysonWorkspace;
+
+use kadanoffbaym::dyson::{dyson_mat, dyson_start, dyson_timestep_ws};
+use kadanoffbaym::equilibrium::from_mat_k;
+use kadanoffbaym::math::extrapolate_timestep;
+use kadanoffbaym::types::MATSUBARA;
+
+use super::context::SolverContext;
+use super::error::DriverError;
+use super::event::{LogEvent, Phase, Stage};
+use crate::approximation::{SelfEnergy, SolveError};
+use crate::greens::{GreenSet, HamiltonianSet};
+
+use super::steps::{KB_MATSUBARA, library_step};
+
+/// Tolerance of the conjugate-gradient Matsubara solver of the library
+/// (the fixpoint and Fourier methods take no tolerance).
+pub const MATSUBARA_CG_TOL: f64 = 1e-12;
+
+/// The error of an inner solve at the stage and the KB step.
+fn inner(stage: Stage, kb: i64) -> impl Fn(SolveError) -> DriverError {
+    move |err| DriverError::Inner(stage, kb, err)
+}
+
+/// Largest distance of the step `tstp` over all blocks.
+fn distance_at(a: &GreenSet, b: &GreenSet, tstp: i64) -> f64 {
+    a.iter()
+        .zip(b.iter())
+        .map(|(x, y)| x.distance_at(y, tstp))
+        .fold(0.0, f64::max)
+}
+
+/// Largest distance of the steps `0..=n` over all blocks.
+fn distance_up_to(a: &GreenSet, b: &GreenSet, n: i64) -> f64 {
+    (0..=n).map(|t| distance_at(a, b, t)).fold(0.0, f64::max)
+}
+
+/// `g[tstp] = alpha * g[tstp] + (1 - alpha) old[tstp]`: the solved
+/// iterate `g` is mixed with the previous one; `alpha = 1` leaves it
+/// unchanged. On exit `old[tstp]` holds `old - g` before the mixing.
+fn mix(g: &mut GreenSet, old: &mut GreenSet, tstp: i64, alpha: f64) {
+    if alpha < 1.0 {
+        let minus = Complex::new(-1.0, 0.0);
+        let w = Complex::new(1.0 - alpha, 0.0);
+        for (gb, ob) in g.iter_mut().zip(old.iter_mut()) {
+            ob.incr_scaled_at(tstp, gb, minus);
+            gb.incr_scaled_at(tstp, ob, w);
+        }
+    }
+}
+
+/// `dst[tstp] = src[tstp]` for every block.
+fn copy_at(dst: &mut GreenSet, src: &GreenSet, tstp: i64) {
+    for (d, s) in dst.iter_mut().zip(src.iter()) {
+        d.memcpy_from_at(tstp, s);
+    }
+}
+
+/// `h_eff = h` for every block; the approximation adds its term.
+fn copy_hamiltonian(h_eff: &mut HamiltonianSet, h: &HamiltonianSet) {
+    for (dst, src) in h_eff.iter_mut().zip(h.iter()) {
+        dst.memcpy_from(src);
+    }
+}
+
+/// The event of one iteration.
+fn iteration(stage: Stage, kb: i64, tstp: i64, t: f64, iter: i64, err: f64) -> LogEvent {
+    LogEvent {
+        stage,
+        phase: Phase::Iteration,
+        kb_step: kb,
+        step: tstp,
+        t,
+        iter,
+        err,
+    }
+}
+
+/// The event of a residual check.
+fn residual_event(stage: Stage, kb: i64, tstp: i64, t: f64, err: f64) -> LogEvent {
+    LogEvent {
+        stage,
+        phase: Phase::Residual,
+        kb_step: kb,
+        step: tstp,
+        t,
+        iter: -1,
+        err,
+    }
+}
+
+/// Runs the three stages for `approx` on the grid of `ctx`, in place on
+/// `g`; every iteration and every residual is reported through `log`.
+pub fn solve(
+    approx: &mut dyn SelfEnergy,
+    ctx: &SolverContext,
+    g: &mut GreenSet,
+    log: &mut impl FnMut(&LogEvent),
+) -> Result<(), DriverError> {
+    let s = ctx.solver;
+    let k = s.order;
+    let (nt, beta, mu, hstep) = (ctx.contour.nt, ctx.contour.beta, ctx.mu, ctx.hstep());
+    let (layout, nk) = (g.layout(), g.n_points());
+    let mut sigma = GreenSet::zeros(ctx.contour, layout, nk);
+    let mut g_old = sigma.clone();
+    let mut g_res = sigma.clone();
+    let mut h_eff = HamiltonianSet::new(ctx.contour, layout, nk, Complex::ZERO);
+    let method = ctx.method();
+    let mut err = f64::NAN;
+    let mut residual;
+    let mut converged;
+
+    // --- 1. the Matsubara loop, with mixing ---
+    converged = false;
+    for iter in 0..s.mats_max_iter {
+        copy_hamiltonian(&mut h_eff, ctx.h);
+        approx
+            .matsubara(ctx, g, &mut sigma, &mut h_eff)
+            .map_err(inner(Stage::Matsubara, KB_MATSUBARA))?;
+        for ((gb, sb), hb) in g.iter_mut().zip(sigma.iter()).zip(h_eff.iter()) {
+            dyson_mat(
+                gb,
+                sb,
+                mu,
+                hb,
+                beta,
+                k,
+                method,
+                true,
+                None,
+                MATSUBARA_CG_TOL,
+            );
+        }
+        err = distance_at(g, &g_old, MATSUBARA);
+        log(&iteration(
+            Stage::Matsubara,
+            KB_MATSUBARA,
+            -1,
+            0.0,
+            iter,
+            err,
+        ));
+        if err < s.mats_tol {
+            converged = true;
+            break;
+        }
+        mix(g, &mut g_old, MATSUBARA, s.mix);
+        copy_at(&mut g_old, g, MATSUBARA);
+    }
+    if !converged {
+        return Err(DriverError::NotConverged {
+            stage: Stage::Matsubara,
+            kb_step: KB_MATSUBARA,
+            iterations: s.mats_max_iter,
+            err,
+        });
+    }
+    // the nonlinear residual of the accepted iterate
+    copy_hamiltonian(&mut h_eff, ctx.h);
+    approx
+        .matsubara(ctx, g, &mut sigma, &mut h_eff)
+        .map_err(inner(Stage::Matsubara, KB_MATSUBARA))?;
+    for (((gb, rb), sb), hb) in g
+        .iter()
+        .zip(g_res.iter_mut())
+        .zip(sigma.iter())
+        .zip(h_eff.iter())
+    {
+        rb.memcpy_from_at(MATSUBARA, gb);
+        dyson_mat(
+            rb,
+            sb,
+            mu,
+            hb,
+            beta,
+            k,
+            method,
+            true,
+            None,
+            MATSUBARA_CG_TOL,
+        );
+    }
+    residual = distance_at(&g_res, g, MATSUBARA);
+    log(&residual_event(
+        Stage::Matsubara,
+        KB_MATSUBARA,
+        -1,
+        0.0,
+        residual,
+    ));
+    if residual > s.residual_tol {
+        return Err(DriverError::Residual {
+            stage: Stage::Matsubara,
+            kb_step: KB_MATSUBARA,
+            residual,
+            tol: s.residual_tol,
+        });
+    }
+    approx.reset();
+
+    // --- 2. the start-up block: initialized from the Matsubara result ---
+    let kb_start = k + 1;
+    // from_mat_k needs nt larger than its argument
+    let initialized = if nt > k { k } else { k - 1 };
+    for gb in g.iter_mut() {
+        from_mat_k(gb, initialized);
+    }
+    converged = false;
+    for iter in 0..s.start_max_iter {
+        for n in 0..=k {
+            copy_at(&mut g_old, g, n);
+        }
+        copy_hamiltonian(&mut h_eff, ctx.h);
+        approx
+            .start(ctx, g, &mut sigma, &mut h_eff)
+            .map_err(inner(Stage::Start, kb_start))?;
+        for ((gb, sb), hb) in g.iter_mut().zip(sigma.iter()).zip(h_eff.iter()) {
+            dyson_start(gb, mu, hb, sb, beta, hstep, k);
+        }
+        err = distance_up_to(g, &g_old, k);
+        log(&iteration(
+            Stage::Start,
+            kb_start,
+            k,
+            ctx.contour.time(k),
+            iter,
+            err,
+        ));
+        if err < s.start_tol {
+            converged = true;
+            break;
+        }
+    }
+    if !converged {
+        return Err(DriverError::NotConverged {
+            stage: Stage::Start,
+            kb_step: kb_start,
+            iterations: s.start_max_iter,
+            err,
+        });
+    }
+    copy_hamiltonian(&mut h_eff, ctx.h);
+    approx
+        .start(ctx, g, &mut sigma, &mut h_eff)
+        .map_err(inner(Stage::Start, kb_start))?;
+    for (((gb, rb), sb), hb) in g
+        .iter()
+        .zip(g_res.iter_mut())
+        .zip(sigma.iter())
+        .zip(h_eff.iter())
+    {
+        rb.memcpy_from(gb);
+        dyson_start(rb, mu, hb, sb, beta, hstep, k);
+    }
+    residual = distance_up_to(&g_res, g, k);
+    log(&residual_event(
+        Stage::Start,
+        kb_start,
+        k,
+        ctx.contour.time(k),
+        residual,
+    ));
+    if residual > s.residual_tol {
+        return Err(DriverError::Residual {
+            stage: Stage::Start,
+            kb_step: kb_start,
+            residual,
+            tol: s.residual_tol,
+        });
+    }
+
+    // --- 3. the propagation: predictor and corrector ---
+    let mut workspaces: Vec<DysonWorkspace> = g
+        .iter()
+        .map(|gb| DysonWorkspace::new(k, gb.size1, gb.ntau))
+        .collect();
+    for kb in (k + 2)..=(nt + 1) {
+        let tstp = library_step(kb);
+        let t = ctx.contour.time(tstp);
+        for gb in g.iter_mut() {
+            extrapolate_timestep(tstp - 1, gb, ctx.integ);
+        }
+        log(&LogEvent {
+            stage: Stage::Propagate,
+            phase: Phase::Predictor,
+            kb_step: kb,
+            step: tstp,
+            t,
+            iter: -1,
+            err: f64::NAN,
+        });
+        converged = false;
+        for iter in 0..s.step_max_iter {
+            copy_at(&mut g_old, g, tstp);
+            copy_hamiltonian(&mut h_eff, ctx.h);
+            approx
+                .step(ctx, tstp, g, &mut sigma, &mut h_eff)
+                .map_err(inner(Stage::Propagate, kb))?;
+            for (((gb, sb), hb), ws) in g
+                .iter_mut()
+                .zip(sigma.iter())
+                .zip(h_eff.iter())
+                .zip(workspaces.iter_mut())
+            {
+                dyson_timestep_ws(tstp, gb, mu, hb, sb, beta, hstep, ctx.integ, ws);
+            }
+            err = distance_at(g, &g_old, tstp);
+            log(&iteration(Stage::Propagate, kb, tstp, t, iter, err));
+            if err < s.step_tol {
+                converged = true;
+                break;
+            }
+            mix(g, &mut g_old, tstp, s.step_mix);
+        }
+        if !converged {
+            return Err(DriverError::NotConverged {
+                stage: Stage::Propagate,
+                kb_step: kb,
+                iterations: s.step_max_iter,
+                err,
+            });
+        }
+        copy_hamiltonian(&mut h_eff, ctx.h);
+        approx
+            .step(ctx, tstp, g, &mut sigma, &mut h_eff)
+            .map_err(inner(Stage::Propagate, kb))?;
+        for ((((gb, rb), sb), hb), ws) in g
+            .iter()
+            .zip(g_res.iter_mut())
+            .zip(sigma.iter())
+            .zip(h_eff.iter())
+            .zip(workspaces.iter_mut())
+        {
+            rb.memcpy_from(gb);
+            dyson_timestep_ws(tstp, rb, mu, hb, sb, beta, hstep, ctx.integ, ws);
+        }
+        residual = distance_at(&g_res, g, tstp);
+        log(&residual_event(Stage::Propagate, kb, tstp, t, residual));
+        if residual > s.residual_tol {
+            return Err(DriverError::Residual {
+                stage: Stage::Propagate,
+                kb_step: kb,
+                residual,
+                tol: s.residual_tol,
+            });
+        }
+    }
+    Ok(())
+}

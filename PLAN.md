@@ -418,21 +418,32 @@ P13 依赖 P8–P12；P14 依赖 P12；P15 依赖全部。P11 还直接依赖 P6
 ### C.2 信封结构（所有子命令共用）
 
 ```toml
-[solver]          # 必填
-nt = 400          # 整数，≥ 1
-ntau = 400        # 整数，≥ 1
-tmax = 10.0       # 浮点，> 0
-beta = 20.0       # 浮点，> 0
-order = 5         # 整数，1–5（示例值，不是缺省值）
-threads = 8       # 可选，整数 ≥ 1；缺省取可用核心数
+[solver]                 # 必填
+nt = 400                 # 整数，>= order
+ntau = 400               # 整数，偶数，>= max(4, order)
+tmax = 10.0              # 浮点，> 0
+beta = 20.0              # 浮点，> 0
+order = 5                # 整数，1-5，无缺省值，必须显式填写
+threads = 8              # 可选，整数 >= 1；缺省取可用核心数
+method = "fixpoint"      # 可选：fixpoint | cg | fourier；缺省 fixpoint
+mats_tol = 1e-10         # 可选，> 0；缺省 1e-10
+mats_max_iter = 200      # 可选，整数 >= 1；缺省 200
+mix = 0.5                # 可选，(0, 1]；缺省 0.5
+start_tol = 1e-10        # 可选，> 0；缺省 1e-10
+start_max_iter = 100     # 可选，整数 >= 1；缺省 100
+step_tol = 1e-10         # 可选，> 0；缺省 1e-10
+step_max_iter = 100      # 可选，整数 >= 1；缺省 100
+step_mix = 1.0           # 可选，(0, 1]；缺省 1.0，即不混合
+residual_tol = 1e-8      # 可选，> 0；缺省 1e-8
 
 [output]          # 可选
 dir = "out"       # 字符串，缺省 "out"
 ```
 
 - 每个子命令必须带自己的模型表，不允许出现别的子命令的模型表：`cluster` 用 `[cluster]`，`lattice` 用 `[lattice]`，`holstein` 用 `[holstein]`，`hubbard-holstein` 用 `[hubbard-holstein]`，`kanamori` 用 `[kanamori]`。P0 阶段模型表可以为空。
-- P0 只检查字段自身的类型和范围。与求解有关的联合约束（如 `nt` 不小于求解阶数、求解方法对虚时网格的要求）在 P1 作为合并后的校验加入。
-- 求解默认值（收敛阈值、最大迭代次数、Matsubara 求解方法）在 P1 定稿后登记到 `[solver]`；求解阶数没有缺省值，必须显式填写。
+- 联合校验（P1，在合并后的有效配置上做）：`nt >= order`（启动块需要 `order` 个实时间步）；`ntau` 为偶数且 `ntau >= max(4, order)`（Matsubara 种子、启动块、时间步进与三种 Matsubara 求解方法共同的下界）。诊断指向合并后取值所在的行。
+- 求解默认值由 P1 定稿并登记在上面的 `[solver]` 中：三个收敛阈值 `mats_tol`、`start_tol`、`step_tol` 缺省 1e-10；最大迭代次数 `mats_max_iter` 缺省 200，`start_max_iter` 与 `step_max_iter` 缺省 100；Matsubara 求解方法 `method` 缺省 `fixpoint`；混合参数 `mix`（Matsubara 段）缺省 0.5，`step_mix`（传播段的校正迭代）缺省 1.0，即不混合；残差阈值 `residual_tol` 缺省 1e-8。求解阶数没有缺省值，必须显式填写。
+- 混合的定义：`g_new = mix * g_solved + (1 - mix) * g_old`，对 Matsubara 分量用 `mix`、对传播行用 `step_mix`；`mix = 1` 回新迭代，`mix = 0` 留旧迭代。
 - 必填项（含 `order`）必须写在基础配置文件里；预设只能覆盖已有的键，或提供 schema 声明的可选键。
 - 其余表与键由负责阶段补齐，补齐前一律视为未知键。
 

@@ -1,12 +1,25 @@
+//
+// Project : QuYuan (曲院)
+// File    : src/config/typed.rs
+// Author  : Li Huang (email: huangli at caep.cn)
+// Purpose : typed configuration of PLAN.md appendix C.2: schema validation,
+//           presets, command-line overrides and defaults
+//
+
 //! Typed configuration of PLAN.md appendix C.2: schema validation, presets,
 //! command-line overrides and defaults (appendix C.3 and C.4).
 
-use std::fmt;
+use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::num::NonZeroUsize;
+
 use std::thread::available_parallelism;
 
+use kadanoffbaym::io::fmt_g17;
+
+use super::value::{Diag, Entry, Table, Value};
+
 use super::merge::merge;
-use super::value::{Diag, Entry, Table, Value, join_path};
+use super::value::join_path;
 
 /// The five subcommands; each one owns exactly one model table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,12 +63,48 @@ impl Model {
     }
 }
 
+/// Matsubara solver of the library, selected by `solver.method`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatsubaraSolver {
+    /// Preconditioned residual corrections, the library default.
+    Fixpoint,
+    /// Conjugate gradient.
+    Cg,
+    /// Frequency-domain solution.
+    Fourier,
+}
+
+impl MatsubaraSolver {
+    /// Every method, in the order of the configuration documentation.
+    pub const ALL: [MatsubaraSolver; 3] = [
+        MatsubaraSolver::Fixpoint,
+        MatsubaraSolver::Cg,
+        MatsubaraSolver::Fourier,
+    ];
+
+    /// Name of the method in the configuration file.
+    pub fn name(self) -> &'static str {
+        match self {
+            MatsubaraSolver::Fixpoint => "fixpoint",
+            MatsubaraSolver::Cg => "cg",
+            MatsubaraSolver::Fourier => "fourier",
+        }
+    }
+
+    /// Method with this name, if any.
+    pub fn from_name(name: &str) -> Option<MatsubaraSolver> {
+        MatsubaraSolver::ALL
+            .into_iter()
+            .find(|method| method.name() == name)
+    }
+}
+
 /// Effective `[solver]` values.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Solver {
-    /// Number of real-time steps, at least 1.
+    /// Number of real-time steps, at least the solver order.
     pub nt: i64,
-    /// Number of Matsubara points, at least 1.
+    /// Number of Matsubara intervals: even and at least `min_ntau()`.
     pub ntau: i64,
     /// Real-time extent, positive.
     pub tmax: f64,
@@ -65,6 +114,51 @@ pub struct Solver {
     pub order: i64,
     /// Number of threads, at least 1; defaults to the available cores.
     pub threads: usize,
+    /// Matsubara solver, `fixpoint` by default.
+    pub method: MatsubaraSolver,
+    /// Convergence threshold of the Matsubara loop.
+    pub mats_tol: f64,
+    /// Maximal number of Matsubara iterations.
+    pub mats_max_iter: i64,
+    /// Linear mixing parameter of the Matsubara loop, in `(0, 1]`.
+    pub mix: f64,
+    /// Convergence threshold of the start-up block.
+    pub start_tol: f64,
+    /// Maximal number of start-up iterations.
+    pub start_max_iter: i64,
+    /// Convergence threshold of one propagation step.
+    pub step_tol: f64,
+    /// Maximal number of corrector iterations per step.
+    pub step_max_iter: i64,
+    /// Linear mixing parameter of the corrector loop, in `(0, 1]`; `1` is no mixing.
+    pub step_mix: f64,
+    /// Threshold of the nonlinear residual checked after every stage.
+    pub residual_tol: f64,
+}
+
+impl Solver {
+    /// Default Matsubara solver.
+    pub const DEFAULT_METHOD: MatsubaraSolver = MatsubaraSolver::Fixpoint;
+    /// Default of the three convergence thresholds `mats_tol`, `start_tol`
+    /// and `step_tol`.
+    pub const DEFAULT_TOL: f64 = 1e-10;
+    /// Default of `mats_max_iter`.
+    pub const DEFAULT_MATS_MAX_ITER: i64 = 200;
+    /// Default of `start_max_iter` and `step_max_iter`.
+    pub const DEFAULT_MAX_ITER: i64 = 100;
+    /// Default of `mix`.
+    pub const DEFAULT_MIX: f64 = 0.5;
+    /// Default of `step_mix`: no mixing.
+    pub const DEFAULT_STEP_MIX: f64 = 1.0;
+    /// Default of `residual_tol`.
+    pub const DEFAULT_RESIDUAL_TOL: f64 = 1e-8;
+
+    /// Smallest number of Matsubara intervals the grid accepts: even and
+    /// at least both 4 (the Matsubara seed) and the solver order (the
+    /// start-up and the time stepping).
+    pub fn min_ntau(&self) -> i64 {
+        (self.order.max(4) + 1) / 2 * 2
+    }
 }
 
 /// Effective `[output]` values.
@@ -87,16 +181,16 @@ pub struct Config {
     pub output: Output,
 }
 
-impl fmt::Display for Config {
+impl Display for Config {
     /// The summary printed by the binary (appendix C.6).
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         let s = &self.solver;
         writeln!(f, "model = {}", self.model.name())?;
         writeln!(f, "profile = {}", self.preset)?;
         writeln!(f, "solver.nt = {}", s.nt)?;
         writeln!(f, "solver.ntau = {}", s.ntau)?;
-        writeln!(f, "solver.tmax = {}", kadanoffbaym::io::fmt_g17(s.tmax))?;
-        writeln!(f, "solver.beta = {}", kadanoffbaym::io::fmt_g17(s.beta))?;
+        writeln!(f, "solver.tmax = {}", fmt_g17(s.tmax))?;
+        writeln!(f, "solver.beta = {}", fmt_g17(s.beta))?;
         writeln!(f, "solver.order = {}", s.order)?;
         writeln!(f, "solver.threads = {}", s.threads)?;
         writeln!(f, "output.dir = {}", self.output.dir)
@@ -160,6 +254,10 @@ pub fn resolve(
     };
     if let Some(threads) = threads {
         solver.threads = threads;
+    }
+    check_grid(&solver, &merged, &mut diags);
+    if !diags.is_empty() {
+        return Err(diags);
     }
     let dir = match (overrides.output_dir.clone(), output) {
         (Some(dir), _) => dir,
@@ -364,6 +462,16 @@ struct PartialSolver {
     beta: Option<f64>,
     order: Option<i64>,
     threads: Option<usize>,
+    method: Option<MatsubaraSolver>,
+    mats_tol: Option<f64>,
+    mats_max_iter: Option<i64>,
+    mix: Option<f64>,
+    start_tol: Option<f64>,
+    start_max_iter: Option<i64>,
+    step_tol: Option<f64>,
+    step_max_iter: Option<i64>,
+    step_mix: Option<f64>,
+    residual_tol: Option<f64>,
 }
 
 impl PartialSolver {
@@ -383,6 +491,16 @@ impl PartialSolver {
             beta: self.beta?,
             order: self.order?,
             threads: self.threads.unwrap_or_else(default_threads),
+            method: self.method.unwrap_or(Solver::DEFAULT_METHOD),
+            mats_tol: self.mats_tol.unwrap_or(Solver::DEFAULT_TOL),
+            mats_max_iter: self.mats_max_iter.unwrap_or(Solver::DEFAULT_MATS_MAX_ITER),
+            mix: self.mix.unwrap_or(Solver::DEFAULT_MIX),
+            start_tol: self.start_tol.unwrap_or(Solver::DEFAULT_TOL),
+            start_max_iter: self.start_max_iter.unwrap_or(Solver::DEFAULT_MAX_ITER),
+            step_tol: self.step_tol.unwrap_or(Solver::DEFAULT_TOL),
+            step_max_iter: self.step_max_iter.unwrap_or(Solver::DEFAULT_MAX_ITER),
+            step_mix: self.step_mix.unwrap_or(Solver::DEFAULT_STEP_MIX),
+            residual_tol: self.residual_tol.unwrap_or(Solver::DEFAULT_RESIDUAL_TOL),
         })
     }
 }
@@ -408,6 +526,18 @@ fn read_solver<'a>(
             }
             "tmax" => partial.tmax = positive_float(entry, &key_path, diags),
             "beta" => partial.beta = positive_float(entry, &key_path, diags),
+            "method" => partial.method = method_value(entry, &key_path, diags),
+            "mats_tol" => partial.mats_tol = positive_float(entry, &key_path, diags),
+            "mats_max_iter" => partial.mats_max_iter = integer_at_least(entry, &key_path, 1, diags),
+            "mix" => partial.mix = unit_fraction(entry, &key_path, diags),
+            "start_tol" => partial.start_tol = positive_float(entry, &key_path, diags),
+            "start_max_iter" => {
+                partial.start_max_iter = integer_at_least(entry, &key_path, 1, diags)
+            }
+            "step_tol" => partial.step_tol = positive_float(entry, &key_path, diags),
+            "step_max_iter" => partial.step_max_iter = integer_at_least(entry, &key_path, 1, diags),
+            "step_mix" => partial.step_mix = unit_fraction(entry, &key_path, diags),
+            "residual_tol" => partial.residual_tol = positive_float(entry, &key_path, diags),
             _ => diags.push(Diag::at(&key_path, entry.line, "unknown key")),
         }
         if matches!(
@@ -492,18 +622,7 @@ fn integer_in_range(
 }
 
 fn positive_float(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<f64> {
-    let x = match entry.value {
-        Value::Float(x) => x,
-        Value::Integer(n) => n as f64,
-        _ => {
-            diags.push(Diag::at(
-                path,
-                entry.line,
-                format!("expected float, found {}", entry.value.type_name()),
-            ));
-            return None;
-        }
-    };
+    let x = float_value(entry, path, diags)?;
     if x <= 0.0 {
         diags.push(Diag::at(
             path,
@@ -513,6 +632,86 @@ fn positive_float(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<f6
         return None;
     }
     Some(x)
+}
+
+/// A mixing parameter: a float in `(0, 1]`.
+fn unit_fraction(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<f64> {
+    let x = float_value(entry, path, diags)?;
+    if !(0.0 < x && x <= 1.0) {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected a float in (0, 1], found {x}"),
+        ));
+        return None;
+    }
+    Some(x)
+}
+
+/// The value of a float field; an integer literal is accepted.
+fn float_value(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<f64> {
+    match entry.value {
+        Value::Float(x) => Some(x),
+        Value::Integer(n) => Some(n as f64),
+        _ => {
+            diags.push(Diag::at(
+                path,
+                entry.line,
+                format!("expected float, found {}", entry.value.type_name()),
+            ));
+            None
+        }
+    }
+}
+
+/// The value of `solver.method`: one of the three method names.
+fn method_value(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<MatsubaraSolver> {
+    let Value::String(name) = &entry.value else {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected string, found {}", entry.value.type_name()),
+        ));
+        return None;
+    };
+    MatsubaraSolver::from_name(name).or_else(|| {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected one of fixpoint, cg, fourier, found \"{name}\""),
+        ));
+        None
+    })
+}
+
+/// Checks the grid of the merged `[solver]` table against the solver
+/// order: the start-up block needs `nt >= order` real-time steps, and the
+/// Matsubara seed, the start-up and the time stepping of every Matsubara
+/// solver need an even number of at least `min_ntau()` intervals. The
+/// diagnostics point at the lines of the merged values.
+fn check_grid(solver: &Solver, merged: &Table, diags: &mut Vec<Diag>) {
+    let line = |key: &str| match merged.entry("solver").and_then(|e| e.value.as_table()) {
+        Some(table) => table.line_of(key),
+        None => 0,
+    };
+    if solver.nt < solver.order {
+        diags.push(Diag::at(
+            "solver.nt",
+            line("nt"),
+            format!(
+                "expected an integer >= order ({}), found {}",
+                solver.order, solver.nt
+            ),
+        ));
+    }
+    let min = solver.min_ntau();
+    if solver.ntau % 2 != 0 || solver.ntau < min {
+        diags.push(Diag::at(
+            "solver.ntau",
+            line("ntau"),
+            format!("expected an even integer >= {min}, found {}", solver.ntau),
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -564,6 +763,16 @@ mod tests {
                 beta: 10.0,
                 order: 5,
                 threads: default_threads(),
+                method: MatsubaraSolver::Fixpoint,
+                mats_tol: 1e-10,
+                mats_max_iter: 200,
+                mix: 0.5,
+                start_tol: 1e-10,
+                start_max_iter: 100,
+                step_tol: 1e-10,
+                step_max_iter: 100,
+                step_mix: 1.0,
+                residual_tol: 1e-8,
             }
         );
         assert_eq!(config.output.dir, "out");
@@ -594,7 +803,7 @@ mod tests {
     fn every_subcommand_accepts_its_own_table() {
         for model in Model::ALL {
             let text = format!(
-                "[{}]\n\n[solver]\nnt = 1\nntau = 1\ntmax = 1.0\nbeta = 1.0\norder = 1\n",
+                "[{}]\n\n[solver]\nnt = 1\nntau = 4\ntmax = 1.0\nbeta = 1.0\norder = 1\n",
                 model.name()
             );
             let root = parse(&text).unwrap();
@@ -723,7 +932,7 @@ mod tests {
 
     #[test]
     fn unknown_keys_in_schema_tables() {
-        let text = "[cluster]\nsites = 2\n\n[solver]\nnt = 1\nntau = 1\ntmax = 1.0\nbeta = 1.0\norder = 1\nextra = 1\n\n[output]\nfile = \"x\"\n";
+        let text = "[cluster]\nsites = 2\n\n[solver]\nnt = 1\nntau = 4\ntmax = 1.0\nbeta = 1.0\norder = 1\nextra = 1\n\n[output]\nfile = \"x\"\n";
         assert_eq!(
             errs(text),
             vec![
@@ -953,5 +1162,206 @@ mod tests {
                 "solver.order",
             ]
         );
+    }
+
+    #[test]
+    fn solver_controls_default() {
+        let s = ok(MINIMAL).solver;
+        assert_eq!(s.method, MatsubaraSolver::Fixpoint);
+        assert_eq!(s.mats_tol, 1e-10);
+        assert_eq!(s.mats_max_iter, 200);
+        assert_eq!(s.mix, 0.5);
+        assert_eq!(s.start_tol, 1e-10);
+        assert_eq!(s.start_max_iter, 100);
+        assert_eq!(s.step_tol, 1e-10);
+        assert_eq!(s.step_max_iter, 100);
+        assert_eq!(s.step_mix, 1.0);
+        assert_eq!(s.residual_tol, 1e-8);
+        assert_eq!(s.min_ntau(), 6);
+    }
+
+    /// Every control key is read, an integer literal fills a float field,
+    /// and the summary of appendix C.6 is unchanged by the new keys.
+    #[test]
+    fn solver_controls_are_read() {
+        let text = format!(
+            "{MINIMAL}method = \"cg\"\nmats_tol = 1e-6\nmats_max_iter = 7\nmix = 1\n\
+             start_tol = 2e-8\nstart_max_iter = 8\nstep_tol = 3e-9\nstep_max_iter = 9\n\
+             step_mix = 0.25\nresidual_tol = 1e-5\n"
+        );
+        let config = ok(&text);
+        let s = &config.solver;
+        assert_eq!(s.method, MatsubaraSolver::Cg);
+        assert_eq!(s.mats_tol, 1e-6);
+        assert_eq!(s.mats_max_iter, 7);
+        assert_eq!(s.mix, 1.0);
+        assert_eq!(s.start_tol, 2e-8);
+        assert_eq!(s.start_max_iter, 8);
+        assert_eq!(s.step_tol, 3e-9);
+        assert_eq!(s.step_max_iter, 9);
+        assert_eq!(s.step_mix, 0.25);
+        assert_eq!(s.residual_tol, 1e-5);
+        assert_eq!(config.to_string(), ok(MINIMAL).to_string());
+    }
+
+    /// `solver.method` accepts the three names and reports other values.
+    #[test]
+    fn method_names() {
+        for method in MatsubaraSolver::ALL {
+            let text = format!("{MINIMAL}method = \"{}\"\n", method.name());
+            assert_eq!(ok(&text).solver.method, method);
+        }
+        let cases = [
+            (
+                "method = \"direct\"",
+                "expected one of fixpoint, cg, fourier, found \"direct\"",
+            ),
+            ("method = 1", "expected string, found integer"),
+        ];
+        for (line, message) in cases {
+            let diags = errs(&format!("{MINIMAL}{line}\n"));
+            assert_eq!(diags, vec![Diag::at("solver.method", 9, message)], "{line}");
+        }
+    }
+
+    /// The iteration controls reject zero, negative and out-of-range values.
+    #[test]
+    fn control_range_errors() {
+        // (line appended after MINIMAL, path, message)
+        let cases = [
+            (
+                "mats_tol = 0.0",
+                "solver.mats_tol",
+                "expected a float > 0, found 0",
+            ),
+            (
+                "start_tol = -1",
+                "solver.start_tol",
+                "expected a float > 0, found -1",
+            ),
+            (
+                "step_tol = 0",
+                "solver.step_tol",
+                "expected a float > 0, found 0",
+            ),
+            (
+                "residual_tol = 0.0",
+                "solver.residual_tol",
+                "expected a float > 0, found 0",
+            ),
+            (
+                "mats_max_iter = 0",
+                "solver.mats_max_iter",
+                "expected an integer >= 1, found 0",
+            ),
+            (
+                "start_max_iter = 0",
+                "solver.start_max_iter",
+                "expected an integer >= 1, found 0",
+            ),
+            (
+                "step_max_iter = 0",
+                "solver.step_max_iter",
+                "expected an integer >= 1, found 0",
+            ),
+            (
+                "mix = 0.0",
+                "solver.mix",
+                "expected a float in (0, 1], found 0",
+            ),
+            (
+                "mix = 1.5",
+                "solver.mix",
+                "expected a float in (0, 1], found 1.5",
+            ),
+            (
+                "step_mix = 0",
+                "solver.step_mix",
+                "expected a float in (0, 1], found 0",
+            ),
+            ("mix = \"x\"", "solver.mix", "expected float, found string"),
+        ];
+        for (line, path, message) in cases {
+            let diags = errs(&format!("{MINIMAL}{line}\n"));
+            assert_eq!(diags, vec![Diag::at(path, 9, message)], "{line}");
+        }
+    }
+
+    /// The grid must fit the solver order: `nt >= order` and `ntau` even
+    /// and at least `min_ntau()`; the diagnostics point at the keys.
+    #[test]
+    fn grid_must_fit_the_solver_order() {
+        // MINIMAL has order = 5, so nt >= 5 and ntau >= 6.
+        let cases = [
+            (
+                "nt = 200",
+                "nt = 4",
+                "solver.nt",
+                4,
+                "expected an integer >= order (5), found 4",
+            ),
+            (
+                "ntau = 200",
+                "ntau = 201",
+                "solver.ntau",
+                5,
+                "expected an even integer >= 6, found 201",
+            ),
+            (
+                "ntau = 200",
+                "ntau = 4",
+                "solver.ntau",
+                5,
+                "expected an even integer >= 6, found 4",
+            ),
+        ];
+        for (from, to, path, line, message) in cases {
+            let diags = errs(&MINIMAL.replace(from, to));
+            assert_eq!(diags, vec![Diag::at(path, line, message)], "{to}");
+        }
+        // both violations are reported together
+        let diags = errs(
+            &MINIMAL
+                .replace("nt = 200", "nt = 1")
+                .replace("ntau = 200", "ntau = 5"),
+        );
+        assert_eq!(
+            diags,
+            vec![
+                Diag::at("solver.nt", 4, "expected an integer >= order (5), found 1"),
+                Diag::at("solver.ntau", 5, "expected an even integer >= 6, found 5"),
+            ]
+        );
+        // the smallest grids: ntau = 4 serves the orders 1 to 4, order 5 needs 6
+        for (order, ntau) in [(1, 4), (4, 4), (5, 6)] {
+            let text = format!(
+                "[cluster]\n\n[solver]\nnt = {order}\nntau = {ntau}\ntmax = 1.0\nbeta = 1.0\norder = {order}\n"
+            );
+            assert_eq!(ok(&text).solver.min_ntau(), ntau);
+        }
+    }
+
+    /// The grid check sees the merged values: a preset may invalidate the
+    /// grid of a valid base file, and its line is reported; a preset that
+    /// is not selected does not.
+    #[test]
+    fn grid_check_sees_the_merged_values() {
+        let text = format!("{MINIMAL}[profile.quick.solver]\nntau = 203\n");
+        assert_eq!(
+            errs(&text),
+            vec![Diag::at(
+                "solver.ntau",
+                10,
+                "expected an even integer >= 6, found 203"
+            )]
+        );
+        let text = format!("{MINIMAL}[profile.release.solver]\nntau = 203\n");
+        assert_eq!(resolve_text(&text).unwrap().solver.ntau, 200);
+        assert_eq!(
+            with_named(&text, "release", &Overrides::default()).unwrap_err()[0].path,
+            "solver.ntau"
+        ); // a preset may also repair the grid: order 5 needs ntau >= 6
+        let text = "[cluster]\n\n[solver]\nnt = 200\nntau = 201\ntmax = 5.0\nbeta = 10.0\norder = 5\n[profile.quick.solver]\nntau = 6\n";
+        assert_eq!(resolve_text(text).unwrap().solver.ntau, 6);
     }
 }

@@ -1,3 +1,10 @@
+//
+// Project : QuYuan (曲院)
+// File    : src/bin/feynman.rs
+// Author  : Li Huang (email: huangli at caep.cn)
+// Purpose : the single command-line entry point of the crate
+//
+
 //! Command-line entry point:
 //! `feynman <subcommand> <config> [--profile quick|release] [--threads N] [--output-dir DIR]`.
 //!
@@ -6,11 +13,14 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+
 use std::{env, fs};
 
-use feynman::config::toml::parse;
-use feynman::config::typed::{Model, Overrides, Preset, resolve};
+use feynman::config::typed::{Model, Overrides, Preset};
 use feynman::config::value::Diag;
+
+use feynman::config::toml::parse;
+use feynman::config::typed::resolve;
 
 const USAGE: &str = "usage: feynman <cluster|lattice|holstein|hubbard-holstein|kanamori> <config.toml> \
                      [--profile quick|release] [--threads N] [--output-dir DIR]";

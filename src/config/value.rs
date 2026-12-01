@@ -1,8 +1,17 @@
+//
+// Project : QuYuan (曲院)
+// File    : src/config/value.rs
+// Author  : Li Huang (email: huangli at caep.cn)
+// Purpose : the generic value tree and the diagnostic type shared by the
+//           configuration layers
+//
+
 //! Generic value tree shared by the TOML parser, the profile merger and the
 //! typed configuration layer, plus the diagnostic type used for every
 //! configuration error.
 
-use std::fmt;
+use std::error::Error;
+use std::fmt::{Display, Formatter, Result as FmtResult};
 
 /// A configuration error carrying the full dotted key path and, when the
 /// error is tied to a source line, its 1-based line number.
@@ -39,8 +48,8 @@ impl Diag {
     }
 }
 
-impl fmt::Display for Diag {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for Diag {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         match (self.line, self.path.is_empty()) {
             (Some(line), true) => write!(f, "line {line}: {}", self.message),
             (Some(line), false) => {
@@ -52,7 +61,7 @@ impl fmt::Display for Diag {
     }
 }
 
-impl std::error::Error for Diag {}
+impl Error for Diag {}
 
 /// Joins a parent path and a key into one dotted path.
 pub fn join_path(parent: &str, key: &str) -> String {

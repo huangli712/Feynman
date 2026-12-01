@@ -1,3 +1,10 @@
+//
+// Project : QuYuan (曲院)
+// File    : src/config/toml.rs
+// Author  : Li Huang (email: huangli at caep.cn)
+// Purpose : parser for the TOML subset of PLAN.md appendix C.1
+//
+
 //! Parser for the TOML subset of PLAN.md appendix C.1.
 //!
 //! Supported: `[a]` and `[a.b]` headers, dotted keys, `#` comments, basic
@@ -7,7 +14,9 @@
 
 use std::mem::discriminant;
 
-use super::value::{Diag, Origin, Table, Value, join_path};
+use super::value::{Diag, Origin, Table, Value};
+
+use super::value::join_path;
 
 /// Parses a configuration document into its root table.
 pub fn parse(text: &str) -> Result<Table, Diag> {

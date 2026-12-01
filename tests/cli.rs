@@ -1,9 +1,22 @@
+//
+// Project : QuYuan (曲院)
+// File    : tests/cli.rs
+// Author  : Li Huang (email: huangli at caep.cn)
+// Purpose : end-to-end tests of the `feynman` binary: appendix C.4 to C.7 and the
+//           solver grid rules of P1
+//
+
 //! End-to-end tests of the `feynman` binary: the five minimal inputs of
 //! appendix C.5, the summary of C.6, the error behaviour of C.4 and the
 //! preset rules of C.7.
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::env;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Output;
+
+use std::path::Path;
+use std::process::{Command, id};
 
 use feynman::config::typed::default_threads;
 
@@ -66,15 +79,14 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = fs::remove_file(&self.0);
     }
 }
 
 /// Writes a scratch configuration and returns its path.
 fn scratch(name: &str, body: &str) -> Scratch {
-    let path: PathBuf =
-        std::env::temp_dir().join(format!("feynman-cli-{}-{name}.toml", std::process::id()));
-    std::fs::write(&path, body).unwrap();
+    let path: PathBuf = env::temp_dir().join(format!("feynman-cli-{}-{name}.toml", id()));
+    fs::write(&path, body).unwrap();
     Scratch(path.to_string_lossy().into_owned())
 }
 
@@ -240,7 +252,7 @@ fn quick_preset_is_selected_by_default_and_overrides_the_base() {
 fn named_release_preset_is_applied() {
     let path = scratch(
         "release",
-        &format!("[cluster]{SOLVER}\n[profile.release]\n[profile.release.solver]\nntau = 77\n"),
+        &format!("[cluster]{SOLVER}\n[profile.release]\n[profile.release.solver]\nntau = 78\n"),
     );
     let out = run(&[
         "cluster",
@@ -254,7 +266,7 @@ fn named_release_preset_is_applied() {
     assert_eq!(
         stdout(&out),
         expected_summary("cluster", "release", 2, "out")
-            .replace("solver.ntau = 200", "solver.ntau = 77")
+            .replace("solver.ntau = 200", "solver.ntau = 78")
     );
 }
 
@@ -385,7 +397,7 @@ fn value_out_of_range() {
 fn integer_literal_is_accepted_in_a_float_field() {
     let path = scratch(
         "int-float",
-        "[cluster]\n\n[solver]\nnt = 1\nntau = 1\ntmax = 5\nbeta = 10\norder = 1\nthreads = 2\n",
+        "[cluster]\n\n[solver]\nnt = 1\nntau = 4\ntmax = 5\nbeta = 10\norder = 1\nthreads = 2\n",
     );
     let out = run(&["cluster", path.as_str()]);
     assert_eq!(exit_code(&out), 0, "{}", text(&out));
@@ -393,7 +405,7 @@ fn integer_literal_is_accepted_in_a_float_field() {
         stdout(&out),
         expected_summary("cluster", "base", 2, "out")
             .replace("solver.nt = 200", "solver.nt = 1")
-            .replace("solver.ntau = 200", "solver.ntau = 1")
+            .replace("solver.ntau = 200", "solver.ntau = 4")
             .replace("solver.order = 5", "solver.order = 1")
     );
 }
@@ -424,6 +436,62 @@ fn bad_threads_on_the_command_line() {
 }
 
 // --- command-line usage errors: exit code 2 and the option name ---
+
+// --- P1: the grid of the merged solver settings fits the solver order ---
+
+/// `nt >= order` and an even `ntau >= 6` for the order 5 of `SOLVER`; the
+/// diagnostic names the offending value and its line, also when the value
+/// comes from the selected preset, and a preset may repair a bad base file.
+#[test]
+fn solver_grid_violations() {
+    // (solver text, fragment on stderr)
+    let cases = [
+        (
+            SOLVER.replace("ntau = 200", "ntau = 401"),
+            "solver.ntau (line 4): expected an even integer >= 6, found 401",
+        ),
+        (
+            SOLVER.replace("nt = 200", "nt = 3"),
+            "solver.nt (line 3): expected an integer >= order (5), found 3",
+        ),
+        (
+            SOLVER.replace("ntau = 200", "ntau = 4"),
+            "solver.ntau (line 4): expected an even integer >= 6, found 4",
+        ),
+    ];
+    for (solver, fragment) in cases {
+        let path = scratch("grid", &format!("[cluster]{solver}"));
+        let out = run(&["cluster", path.as_str()]);
+        assert_config_error(&out, &[fragment]);
+    }
+
+    // the odd value comes from the selected preset: its line is reported
+    let path = scratch(
+        "grid-preset",
+        &format!("[cluster]{SOLVER}[profile.quick.solver]\nntau = 203\n"),
+    );
+    let out = run(&["cluster", path.as_str()]);
+    assert_config_error(
+        &out,
+        &["solver.ntau (line 9): expected an even integer >= 6, found 203"],
+    );
+
+    // the preset repairs the base file
+    let path = scratch(
+        "grid-repair",
+        &format!(
+            "[cluster]{}[profile.quick.solver]\nntau = 6\n",
+            SOLVER.replace("ntau = 200", "ntau = 201")
+        ),
+    );
+    let out = run(&["cluster", path.as_str(), "--threads", "2"]);
+    assert_eq!(exit_code(&out), 0, "{}", text(&out));
+    assert_eq!(
+        stdout(&out),
+        expected_summary("cluster", "quick", 2, "out")
+            .replace("solver.ntau = 200", "solver.ntau = 6")
+    );
+}
 
 fn assert_usage_error(out: &Output, fragment: &str) {
     assert_eq!(exit_code(out), EXIT_USAGE, "{}", text(out));
