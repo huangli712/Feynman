@@ -184,7 +184,8 @@ mod tests {
                 let before = d.clone();
                 hadamard_step(tstp, &mut d, &a, &b, alpha, beta);
                 for (comp, k, e) in elements(tstp, &d) {
-                    let want = alpha * raw(&before, comp, k, e) + beta * raw(&a, comp, k, e) * raw(&b, comp, k, e);
+                    let want = alpha * raw(&before, comp, k, e)
+                        + beta * raw(&a, comp, k, e) * raw(&b, comp, k, e);
                     assert_eq!(raw(&d, comp, k, e), want, "{comp} {k} {e} at {tstp}");
                     if zero {
                         assert_eq!(raw(&before, comp, k, e), Complex::ZERO);
@@ -196,7 +197,10 @@ mod tests {
                 for m in 0..=contour.nt as usize {
                     if m as i64 > tstp {
                         for e in 0..9 {
-                            assert_eq!(d.ret.block(d.ret.idx(m as i64, m as i64))[e], before.ret.block(before.ret.idx(m as i64, m as i64))[e]);
+                            assert_eq!(
+                                d.ret.block(d.ret.idx(m as i64, m as i64))[e],
+                                before.ret.block(before.ret.idx(m as i64, m as i64))[e]
+                            );
                         }
                     }
                 }

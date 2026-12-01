@@ -41,7 +41,9 @@ use kadanoffbaym::types::MATSUBARA;
 use crate::greens::{GreenSet, KPointIdx};
 
 /// One contraction of a bubble: the output element `(c1, c2)` takes the
-/// lines `a1 a2` of `A` and `b1 b2` of `B` (swapped by `bubble1`).
+/// lines `a1 a2` of `A` and the lines `b1 b2` of `B`, which `bubble1`
+/// reads swapped as `B[b2, b1]`; `bubble2` reads `B` at the output
+/// element `(c1, c2)` itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pair {
     /// Row of the output element.
@@ -153,7 +155,7 @@ pub fn bubble2_step(
         for p in pairs {
             for m in 0..=ntau {
                 let am = at(a.mat.block(m as usize), a.size2, p.a1, p.a2);
-                let bm = at(b.mat.block(m as usize), b.size2, p.b1, p.b2);
+                let bm = at(b.mat.block(m as usize), b.size2, p.c1, p.c2);
                 let blk = c.mat.block_mut(m as usize);
                 blk[p.c1 * c.size2 + p.c2] -= weight * am * bm;
             }
@@ -172,14 +174,14 @@ pub fn bubble2_step(
         let c_les = c.less.block_mut(c.less.idx(m, tstp));
         for p in pairs {
             let accles21 = at(acc_les, acc.size2, p.a2, p.a1);
-            let bccles21 = at(bcc_les, bcc.size2, p.b2, p.b1);
-            let bgtr12_tt1 = at(b_ret, b.size2, p.b1, p.b2) - bccles21.conj();
+            let bccles21 = at(bcc_les, bcc.size2, p.c2, p.c1);
+            let bgtr12_tt1 = at(b_ret, b.size2, p.c1, p.c2) - bccles21.conj();
             let agtr12_tt1 = at(a_ret, a.size2, p.a1, p.a2) - accles21.conj();
             let cgtr_tt1 = i_c * agtr12_tt1 * bgtr12_tt1;
             let cles_tt1 = i_c * accles21.conj() * bccles21.conj();
             c_ret[p.c1 * c.size2 + p.c2] += weight * (cgtr_tt1 - cles_tt1);
             c_les[p.c1 * c.size2 + p.c2] +=
-                weight * i_c * at(a_les, a.size2, p.a1, p.a2) * at(b_les, b.size2, p.b1, p.b2);
+                weight * i_c * at(a_les, a.size2, p.a1, p.a2) * at(b_les, b.size2, p.c1, p.c2);
         }
     }
     for m in 0..=ntau {
@@ -188,7 +190,7 @@ pub fn bubble2_step(
         let c_lmix = c.lmix.block_mut(c.lmix.idx(tstp, m));
         for p in pairs {
             let avt = at(a_lmix, a.size2, p.a1, p.a2);
-            let bvt = at(b_lmix, b.size2, p.b1, p.b2);
+            let bvt = at(b_lmix, b.size2, p.c1, p.c2);
             c_lmix[p.c1 * c.size2 + p.c2] += weight * i_c * avt * bvt;
         }
     }
@@ -271,6 +273,8 @@ mod tests {
 
     use std::collections::BTreeSet;
 
+    use std::thread::scope;
+
     use kadanoffbaym::convolution::{bubble1, bubble2};
     use kadanoffbaym::types::{Contour, Sign};
 
@@ -350,7 +354,7 @@ mod tests {
             if kind == 1 {
                 bubble1(tstp, &mut c, p.c1, p.c2, a, a, p.a1, p.a2, b, b, p.b1, p.b2);
             } else {
-                bubble2(tstp, &mut c, p.c1, p.c2, a, a, p.a1, p.a2, b, b, p.b1, p.b2);
+                bubble2(tstp, &mut c, p.c1, p.c2, a, a, p.a1, p.a2, b, b, p.c1, p.c2);
             }
         }
         c
@@ -359,7 +363,14 @@ mod tests {
     /// `weight * x` on every stored element.
     fn scaled(x: &ContourGreen, weight: Complex) -> ContourGreen {
         let mut out = x.clone();
-        for z in out.mat.raw_mut().iter_mut().chain(out.ret.raw_mut()).chain(out.lmix.raw_mut()).chain(out.less.raw_mut()) {
+        for z in out
+            .mat
+            .raw_mut()
+            .iter_mut()
+            .chain(out.ret.raw_mut())
+            .chain(out.lmix.raw_mut())
+            .chain(out.less.raw_mut())
+        {
             *z = weight * *z;
         }
         out
@@ -368,9 +379,22 @@ mod tests {
     /// The largest distance of all stored elements.
     fn distance(a: &ContourGreen, b: &ContourGreen) -> f64 {
         let mut worst = 0.0f64;
-        for (x, y) in a.mat.raw().iter().chain(a.ret.raw()).chain(a.lmix.raw()).chain(a.less.raw()).zip(
-            b.mat.raw().iter().chain(b.ret.raw()).chain(b.lmix.raw()).chain(b.less.raw()),
-        ) {
+        for (x, y) in a
+            .mat
+            .raw()
+            .iter()
+            .chain(a.ret.raw())
+            .chain(a.lmix.raw())
+            .chain(a.less.raw())
+            .zip(
+                b.mat
+                    .raw()
+                    .iter()
+                    .chain(b.ret.raw())
+                    .chain(b.lmix.raw())
+                    .chain(b.less.raw()),
+            )
+        {
             worst = worst.max((*x - *y).abs());
         }
         worst
@@ -420,6 +444,7 @@ mod tests {
     /// steps; `clear_step` zeroes the elements of the step only.
     #[test]
     fn pairwise_kernels_match_the_library() {
+        let mut worst = 0.0f64;
         for d in [3usize, 4] {
             let contour = Contour::new(4, 6, d as i64, d as i64, 0.4, 5.0);
             let mut state = 7u64;
@@ -433,15 +458,35 @@ mod tests {
             for &tstp in &[MATSUBARA, 0, 1, 2, 3, 4] {
                 // bubble1 of two fermionic functions, bosonic output
                 let mut got = ContourGreen::new(&contour, Sign::Bose, Complex::ZERO);
-                bubble1_step(tstp, &mut got, &a, &a, &b, &b, &pairs, Complex::new(1.0, 0.0));
+                bubble1_step(
+                    tstp,
+                    &mut got,
+                    &a,
+                    &a,
+                    &b,
+                    &b,
+                    &pairs,
+                    Complex::new(1.0, 0.0),
+                );
                 let want = reference(&contour, 1, tstp, &a, &b, &pairs);
                 let diff = distance(&got, &want);
+                worst = worst.max(diff);
                 assert!(diff <= 1e-14, "bubble1 d {d} tstp {tstp}: {diff:.3e}");
                 // bubble2 of a fermionic and a bosonic function, fermionic output
                 let mut got = ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO);
-                bubble2_step(tstp, &mut got, &a, &a, &w, &w, &pairs, Complex::new(1.0, 0.0));
+                bubble2_step(
+                    tstp,
+                    &mut got,
+                    &a,
+                    &a,
+                    &w,
+                    &w,
+                    &pairs,
+                    Complex::new(1.0, 0.0),
+                );
                 let want = reference(&contour, 2, tstp, &a, &w, &pairs);
                 let diff = distance(&got, &want);
+                worst = worst.max(diff);
                 assert!(diff <= 1e-14, "bubble2 d {d} tstp {tstp}: {diff:.3e}");
                 // a weight scales the kernel
                 let weight = Complex::new(-0.7, 1.3);
@@ -449,11 +494,23 @@ mod tests {
                 bubble1_step(tstp, &mut got, &a, &a, &b, &b, &pairs, weight);
                 let want = reference(&contour, 1, tstp, &a, &b, &pairs);
                 let diff = distance(&got, &scaled(&want, weight));
-                assert!(diff <= 1e-14, "weighted bubble1 d {d} tstp {tstp}: {diff:.3e}");
+                assert!(
+                    diff <= 1e-14,
+                    "weighted bubble1 d {d} tstp {tstp}: {diff:.3e}"
+                );
                 // the pairs accumulate into the same element
                 let doubled: Vec<Pair> = pairs.iter().chain(pairs.iter()).copied().collect();
                 let mut got = ContourGreen::new(&contour, Sign::Bose, Complex::ZERO);
-                bubble1_step(tstp, &mut got, &a, &a, &b, &b, &doubled, Complex::new(1.0, 0.0));
+                bubble1_step(
+                    tstp,
+                    &mut got,
+                    &a,
+                    &a,
+                    &b,
+                    &b,
+                    &doubled,
+                    Complex::new(1.0, 0.0),
+                );
                 let diff = distance(&got, &scaled(&want, Complex::new(2.0, 0.0)));
                 assert!(diff <= 1e-14, "accumulation d {d} tstp {tstp}: {diff:.3e}");
                 // a cleared destination: the reference at the step, untouched elsewhere
@@ -471,16 +528,31 @@ mod tests {
                         }
                     }
                 }
-                bubble1_step(tstp, &mut got, &a, &a, &b, &b, &pairs, Complex::new(1.0, 0.0));
+                bubble1_step(
+                    tstp,
+                    &mut got,
+                    &a,
+                    &a,
+                    &b,
+                    &b,
+                    &pairs,
+                    Complex::new(1.0, 0.0),
+                );
                 for (comp, (x, y)) in components(&got).iter().zip(components(&want)).enumerate() {
                     for (p, (x, y)) in x.iter().zip(y.iter()).enumerate() {
                         if positions[comp].contains(&p) {
-                            assert!((*x - *y).abs() <= 1e-14, "cleared destination {comp} d {d} tstp {tstp} pos {p}");
+                            assert!(
+                                (*x - *y).abs() <= 1e-14,
+                                "cleared destination {comp} d {d} tstp {tstp} pos {p}"
+                            );
                         }
                     }
                 }
             }
         }
+        eprintln!(
+            "pairwise kernels against the library, random 3 x 3 and 4 x 4 functions: {worst:.3e}"
+        );
     }
 
     /// Case T: eight threads, each on one point of the destination set,
@@ -501,11 +573,14 @@ mod tests {
             let mut single = GreenSet::zeros(&contour, layout, nk);
             let mut threaded = GreenSet::zeros(&contour, layout, nk);
             bubble1_pairs(tstp, &mut single, &a, &b, &pairs, Complex::new(1.0, 0.0));
-            std::thread::scope(|scope| {
-                let points: Vec<(usize, &mut ContourGreen)> = threaded.iter_mut().enumerate().collect();
+            scope(|s| {
+                let points: Vec<(usize, &mut ContourGreen)> =
+                    threaded.iter_mut().enumerate().collect();
                 for (k, cb) in points {
                     let (ab, bb, pairs) = (a.get(KPointIdx(k), 0), b.get(KPointIdx(k), 0), &pairs);
-                    scope.spawn(move || bubble1_step(tstp, cb, ab, ab, bb, bb, pairs, Complex::new(1.0, 0.0)));
+                    s.spawn(move || {
+                        bubble1_step(tstp, cb, ab, ab, bb, bb, pairs, Complex::new(1.0, 0.0))
+                    });
                 }
             });
             let diff = single
@@ -517,11 +592,14 @@ mod tests {
             let mut single = GreenSet::zeros(&contour, layout, nk);
             let mut threaded = GreenSet::zeros(&contour, layout, nk);
             bubble2_pairs(tstp, &mut single, &a, &b, &pairs, Complex::new(1.0, 0.0));
-            std::thread::scope(|scope| {
-                let points: Vec<(usize, &mut ContourGreen)> = threaded.iter_mut().enumerate().collect();
+            scope(|s| {
+                let points: Vec<(usize, &mut ContourGreen)> =
+                    threaded.iter_mut().enumerate().collect();
                 for (k, cb) in points {
                     let (ab, bb, pairs) = (a.get(KPointIdx(k), 0), b.get(KPointIdx(k), 0), &pairs);
-                    scope.spawn(move || bubble2_step(tstp, cb, ab, ab, bb, bb, pairs, Complex::new(1.0, 0.0)));
+                    s.spawn(move || {
+                        bubble2_step(tstp, cb, ab, ab, bb, bb, pairs, Complex::new(1.0, 0.0))
+                    });
                 }
             });
             let diff = single
@@ -530,6 +608,7 @@ mod tests {
                 .map(|(x, y)| distance(x, y))
                 .fold(0.0, f64::max);
             assert!(diff <= 1e-14, "bubble2 threads, tstp {tstp}: {diff:.3e}");
+            eprintln!("eight threads against one, bubble1 and bubble2 at tstp {tstp}: {diff:.3e}");
         }
     }
 }

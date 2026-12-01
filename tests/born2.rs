@@ -30,8 +30,8 @@ use kadanoffbaym::complex::Complex;
 
 use kadanoffbaym::types::MATSUBARA;
 
-use kadanoffbaym::observables::density_matrix;
 use kadanoffbaym::io::fmt_g17;
+use kadanoffbaym::observables::density_matrix;
 
 use feynman::ed::{HubbardModel, RealTimeEvolution, ThermalState};
 use feynman::greens::GreenSet;
