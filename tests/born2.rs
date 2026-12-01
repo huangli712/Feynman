@@ -86,26 +86,15 @@ fn quench_atom(u1: f64, mu: f64) -> Cluster {
 /// with 0.5: `G`, the two-time self-energy, the approximation and the run.
 fn solve_born(cluster: &Cluster, order: i64) -> (GreenSet, GreenSet, SecondBorn, Run) {
     let run = Run::new(cluster, order, 0.5);
-    solve_born_on(&run, cluster, order)
+    let (g, sigma, born) = solve_born_on(&run, cluster);
+    (g, sigma, born, run)
 }
 
 /// Solves `cluster` on the given `run`.
-fn solve_born_on(
-    run: &Run,
-    cluster: &Cluster,
-    _order: i64,
-) -> (GreenSet, GreenSet, SecondBorn, Run) {
+fn solve_born_on(run: &Run, cluster: &Cluster) -> (GreenSet, GreenSet, SecondBorn) {
     let mut born = SecondBorn::new(cluster, run.contour.nt, run.contour.dt());
     let (g, sigma) = run.solve(&mut born);
-    (g, sigma, born, Run::with_grid(
-        cluster,
-        run.solver.order,
-        run.solver.mix,
-        run.contour.nt,
-        run.contour.ntau as i64,
-        run.contour.beta,
-        run.contour.dt(),
-    ))
+    (g, sigma, born)
 }
 
 /// The observables of a second Born run.
@@ -161,8 +150,8 @@ fn zero_interaction_matches_ed_and_the_free_solution() {
     let mut worst_n = 0.0f64;
     for order in [2, 4] {
         let run = Run::new(&cluster, order, 1.0);
-        let (g, _, _, _) = solve_born_on(&run, &cluster, order);
-        let g_free = run.solve_with(&mut ZeroSelfEnergy);
+        let (g, _, _) = solve_born_on(&run, &cluster);
+        let g_free = run.solve(&mut ZeroSelfEnergy).0;
         let diff = max_abs_difference(g.get(K, 0), g_free.get(K, 0));
         assert!(diff <= 1e-15, "order {order}: 2B at U = 0 vs free: {diff:.3e}");
         let state = ThermalState::new(&ed, run.contour.beta);
@@ -228,7 +217,7 @@ fn weak_coupling_density_correction_scales_as_u_squared() {
     for u in [0.0, 0.05, 0.1] {
         let cluster = hubbard_dimer(Coupling::constant(u), mu.clone());
         let run = Run::new(&cluster, 2, 0.5);
-        let (g, sigma, born, run) = solve_born_on(&run, &cluster, 2);
+        let (g, sigma, born) = solve_born_on(&run, &cluster);
         n.push(born_series(&run, &g, &sigma, &born).n_m);
     }
     let (c1, c2) = ((n[2] - n[0]) / 0.01, (n[1] - n[0]) / 0.0025);
@@ -284,13 +273,13 @@ fn approximation_error_tables() {
     fs::create_dir_all(ERROR_DIR).unwrap();
     let beta = 5.0;
     let cases = [
-        ("dimer-quench", quench_dimer(2.0, 1.0) as Cluster),
+        ("dimer-quench", quench_dimer(2.0, 1.0)),
         ("atom-quench", quench_atom(1.5, 0.5)),
     ];
     let mut worst = 0.0f64;
     for (name, cluster) in &cases {
         let run = Run::with_grid(cluster, 4, 0.5, 20, 24, beta, HSTEP);
-        let (g, sigma, born, run) = solve_born_on(&run, cluster, 4);
+        let (g, sigma, born) = solve_born_on(&run, cluster);
         let s = born_series(&run, &g, &sigma, &born);
         let (model0, model1) = ed_models(cluster);
         let evolution = RealTimeEvolution::new(&model0, &model1, beta);
@@ -311,7 +300,7 @@ fn approximation_error_tables() {
     for u in [0.5, 1.0, 2.0, 3.0, 4.0] {
         let cluster = hubbard_dimer(Coupling::constant(u), Coupling::constant(1.0));
         let run = Run::with_grid(&cluster, 4, 0.5, 4, 24, beta, HSTEP);
-        let (g, _, born, run) = solve_born_on(&run, &cluster, 4);
+        let (g, _, born) = solve_born_on(&run, &cluster);
         let (model, _) = ed_models(&cluster);
         let state = ThermalState::new(&model, beta);
         let rho = density_matrix(g.get(K, 0), MATSUBARA);
@@ -338,7 +327,7 @@ fn approximation_error_tables() {
 fn golden_rows() -> Vec<Vec<f64>> {
     let cluster = quench_dimer(2.0, 1.0);
     let run = Run::with_grid(&cluster, 4, 0.5, 20, 24, 5.0, HSTEP);
-    let (g, sigma, born, run) = solve_born_on(&run, &cluster, 4);
+    let (g, sigma, born) = solve_born_on(&run, &cluster);
     let s = born_series(&run, &g, &sigma, &born);
     let gb = g.get(K, 0);
     let mut rows = Vec::new();
@@ -406,5 +395,5 @@ fn write_golden_2b_chain_quench() {
 fn golden_2b_chain_quench_converges() {
     let cluster = quench_dimer(2.0, 1.0);
     let run = Run::new(&cluster, 4, 0.5);
-    let (_, _, _, _) = solve_born_on(&run, &cluster, 4);
+    let _ = solve_born_on(&run, &cluster);
 }
