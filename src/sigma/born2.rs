@@ -29,13 +29,16 @@ use kadanoffbaym::complex::Complex;
 use kadanoffbaym::linalg::DenseMat;
 use kadanoffbaym::types::ContourGreen;
 
-use kadanoffbaym::observables::density_matrix;
 use kadanoffbaym::types::MATSUBARA;
 
+use kadanoffbaym::observables::density_matrix;
+
 use crate::driver::SolverContext;
-use crate::greens::{GreenSet, HamiltonianSet, SPIN};
+use crate::greens::{GreenSet, HamiltonianSet};
 use crate::model::Cluster;
 use crate::sigma::{SelfEnergy, SolveError};
+
+use crate::greens::SPIN;
 
 /// The second Born approximation of a cluster: the Hartree term and the
 /// second-order self-energy of the on-site `U`. The cluster must have no
@@ -121,6 +124,48 @@ impl SecondBorn {
         }
         Ok(())
     }
+}
+
+impl SelfEnergy for SecondBorn {
+    fn name(&self) -> &'static str {
+        "2B"
+    }
+
+    fn matsubara(
+        &mut self,
+        _ctx: &SolverContext,
+        g: &GreenSet,
+        sigma: &mut GreenSet,
+        h_eff: &mut HamiltonianSet,
+    ) -> Result<(), SolveError> {
+        self.write(MATSUBARA, g, sigma, h_eff)
+    }
+
+    fn start(
+        &mut self,
+        ctx: &SolverContext,
+        g: &GreenSet,
+        sigma: &mut GreenSet,
+        h_eff: &mut HamiltonianSet,
+    ) -> Result<(), SolveError> {
+        for tstp in 0..=ctx.order() {
+            self.write(tstp, g, sigma, h_eff)?;
+        }
+        Ok(())
+    }
+
+    fn step(
+        &mut self,
+        _ctx: &SolverContext,
+        tstp: i64,
+        g: &GreenSet,
+        sigma: &mut GreenSet,
+        h_eff: &mut HamiltonianSet,
+    ) -> Result<(), SolveError> {
+        self.write(tstp, g, sigma, h_eff)
+    }
+
+    fn reset(&mut self) {}
 }
 
 /// The Hartree block of the on-site `U`: `U_i n_{i, -sigma}` on the
@@ -213,48 +258,6 @@ fn write_second_order(g: &ContourGreen, u: &[Vec<f64>], tstp: i64, sigma: &mut C
     }
 }
 
-impl SelfEnergy for SecondBorn {
-    fn name(&self) -> &'static str {
-        "2B"
-    }
-
-    fn matsubara(
-        &mut self,
-        _ctx: &SolverContext,
-        g: &GreenSet,
-        sigma: &mut GreenSet,
-        h_eff: &mut HamiltonianSet,
-    ) -> Result<(), SolveError> {
-        self.write(MATSUBARA, g, sigma, h_eff)
-    }
-
-    fn start(
-        &mut self,
-        ctx: &SolverContext,
-        g: &GreenSet,
-        sigma: &mut GreenSet,
-        h_eff: &mut HamiltonianSet,
-    ) -> Result<(), SolveError> {
-        for tstp in 0..=ctx.order() {
-            self.write(tstp, g, sigma, h_eff)?;
-        }
-        Ok(())
-    }
-
-    fn step(
-        &mut self,
-        _ctx: &SolverContext,
-        tstp: i64,
-        g: &GreenSet,
-        sigma: &mut GreenSet,
-        h_eff: &mut HamiltonianSet,
-    ) -> Result<(), SolveError> {
-        self.write(tstp, g, sigma, h_eff)
-    }
-
-    fn reset(&mut self) {}
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,6 +266,7 @@ mod tests {
     use kadanoffbaym::weights::Integrator;
 
     use kadanoffbaym::convolution::{bubble1, bubble2};
+    use kadanoffbaym::equilibrium::from_ham;
 
     use crate::config::typed::{MatsubaraSolver, Solver};
     use crate::driver::SolverContext;
@@ -388,13 +392,26 @@ mod tests {
     /// composition of the library's bubbles that `chain_2b` uses: the
     /// polarization as `bubble1` of the pair `(a, b)` with the
     /// opposite-spin partners, scaled by `-U_i U_j`, and the self-energy
-    /// as `bubble2` of `G` with it, at `MATSUBARA` and at every step of a
-    /// random `G` with a constant `U`.
+    /// as `bubble2` of `G` with it, at `MATSUBARA` and at every step, on
+    /// the free `G` of a random hermitian Hamiltonian with a constant `U`.
     #[test]
     fn kernel_matches_the_library_bubbles() {
         let contour = Contour::new(3, 4, 4, 4, 0.3, 5.0);
+        // a physical `G`: the free solution of a random hermitian Hamiltonian
+        // (the adjoint relations between the stored blocks are needed, a
+        // randomly filled function would not be consistent)
+        let mut h0 = DenseMat::zeros(4);
+        let mut state = 3u64;
+        for a in 0..4 {
+            for b in a..4 {
+                let z = random(&mut state).scale(0.4);
+                let z = if a == b { Complex::new(z.re, 0.0) } else { z };
+                h0.set(a, b, z);
+                h0.set(b, a, z.conj());
+            }
+        }
         let mut g = ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO);
-        randomize(&mut g, &mut 7);
+        from_ham(&mut g, 0.3, &h0, 5.0, 0.1);
         let u = [0.7, -1.3];
         let steps: Vec<Vec<f64>> = (0..5).map(|_| u.to_vec()).collect();
         // the polarization and the screened interaction are bosonic, one
@@ -435,6 +452,20 @@ mod tests {
             write_second_order(&g, &steps, tstp, &mut mine);
         }
         let diff = distance(&mine, &reference);
+        for (name, x, y) in [
+            ("mat", mine.mat.raw(), reference.mat.raw()),
+            ("ret", mine.ret.raw(), reference.ret.raw()),
+            ("lmix", mine.lmix.raw(), reference.lmix.raw()),
+            ("less", mine.less.raw(), reference.less.raw()),
+        ] {
+            let mut worst = (0.0f64, 0usize);
+            for (p, (a, b)) in x.iter().zip(y).enumerate() {
+                if (a - b).abs() > worst.0 {
+                    worst = ((a - b).abs(), p);
+                }
+            }
+            eprintln!("{name}: {} at raw index {}", worst.0, worst.1);
+        }
         assert!(diff <= 1e-14, "kernel vs library bubbles: {diff:.3e}");
     }
 
