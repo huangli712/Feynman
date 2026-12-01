@@ -1,0 +1,8 @@
+[kanamori]
+
+[solver]
+nt = 200
+ntau = 200
+tmax = 5.0
+beta = 10.0
+order = 5
