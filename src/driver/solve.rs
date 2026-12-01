@@ -9,13 +9,16 @@
 //! propagation, each closed by the nonlinear residual of the accepted
 //! iterate.
 
+use std::ops::RangeInclusive;
+
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::dyson::DysonWorkspace;
+
+use kadanoffbaym::types::MATSUBARA;
 
 use kadanoffbaym::dyson::{dyson_mat, dyson_start, dyson_timestep_ws};
 use kadanoffbaym::equilibrium::from_mat_k;
 use kadanoffbaym::math::extrapolate_timestep;
-use kadanoffbaym::types::MATSUBARA;
 
 use super::context::SolverContext;
 use super::error::DriverError;
@@ -68,10 +71,18 @@ fn copy_at(dst: &mut GreenSet, src: &GreenSet, tstp: i64) {
     }
 }
 
-/// `h_eff = h` for every block; the approximation adds its term.
-fn copy_hamiltonian(h_eff: &mut HamiltonianSet, h: &HamiltonianSet) {
+/// `h_eff[t] = h[t]` at the steps `tstps` for every block: the
+/// approximation adds its term to the blocks a call is about to write
+/// and keeps the terms it wrote at the other steps.
+fn copy_hamiltonian_at(
+    h_eff: &mut HamiltonianSet,
+    h: &HamiltonianSet,
+    tstps: RangeInclusive<i64>,
+) {
     for (dst, src) in h_eff.iter_mut().zip(h.iter()) {
-        dst.memcpy_from(src);
+        for t in tstps.clone() {
+            dst.block_mut(t).copy_from_slice(src.block(t));
+        }
     }
 }
 
@@ -125,7 +136,7 @@ pub fn solve(
     // --- 1. the Matsubara loop, with mixing ---
     converged = false;
     for iter in 0..s.mats_max_iter {
-        copy_hamiltonian(&mut h_eff, ctx.h);
+        copy_hamiltonian_at(&mut h_eff, ctx.h, MATSUBARA..=MATSUBARA);
         approx
             .matsubara(ctx, g, &mut sigma, &mut h_eff)
             .map_err(inner(Stage::Matsubara, KB_MATSUBARA))?;
@@ -168,7 +179,7 @@ pub fn solve(
         });
     }
     // the nonlinear residual of the accepted iterate
-    copy_hamiltonian(&mut h_eff, ctx.h);
+    copy_hamiltonian_at(&mut h_eff, ctx.h, MATSUBARA..=MATSUBARA);
     approx
         .matsubara(ctx, g, &mut sigma, &mut h_eff)
         .map_err(inner(Stage::Matsubara, KB_MATSUBARA))?;
@@ -222,7 +233,7 @@ pub fn solve(
         for n in 0..=k {
             copy_at(&mut g_old, g, n);
         }
-        copy_hamiltonian(&mut h_eff, ctx.h);
+        copy_hamiltonian_at(&mut h_eff, ctx.h, 0..=k);
         approx
             .start(ctx, g, &mut sigma, &mut h_eff)
             .map_err(inner(Stage::Start, kb_start))?;
@@ -251,7 +262,7 @@ pub fn solve(
             err,
         });
     }
-    copy_hamiltonian(&mut h_eff, ctx.h);
+    copy_hamiltonian_at(&mut h_eff, ctx.h, 0..=k);
     approx
         .start(ctx, g, &mut sigma, &mut h_eff)
         .map_err(inner(Stage::Start, kb_start))?;
@@ -304,7 +315,7 @@ pub fn solve(
         converged = false;
         for iter in 0..s.step_max_iter {
             copy_at(&mut g_old, g, tstp);
-            copy_hamiltonian(&mut h_eff, ctx.h);
+            copy_hamiltonian_at(&mut h_eff, ctx.h, tstp..=tstp);
             approx
                 .step(ctx, tstp, g, &mut sigma, &mut h_eff)
                 .map_err(inner(Stage::Propagate, kb))?;
@@ -332,7 +343,7 @@ pub fn solve(
                 err,
             });
         }
-        copy_hamiltonian(&mut h_eff, ctx.h);
+        copy_hamiltonian_at(&mut h_eff, ctx.h, tstp..=tstp);
         approx
             .step(ctx, tstp, g, &mut sigma, &mut h_eff)
             .map_err(inner(Stage::Propagate, kb))?;

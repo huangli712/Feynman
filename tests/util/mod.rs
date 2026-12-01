@@ -16,5 +16,5 @@ pub use input::TestGrid;
 pub use sigma::{AuxiliarySelfEnergy, GivenSelfEnergy, NonConvergingSelfEnergy, ZeroSelfEnergy};
 
 pub use input::{
-    HSTEP, MU, ham_a, max_abs_difference, test_grid, test_sigma, time_dependent_hamiltonian,
+    HSTEP, MU, ham_a, is_release, max_abs_difference, test_grid, test_sigma, time_dependent_hamiltonian,
 };

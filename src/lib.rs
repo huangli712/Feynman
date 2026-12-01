@@ -13,5 +13,7 @@
 pub mod config;
 pub mod driver;
 pub mod greens;
+pub mod model;
+pub mod observables;
 pub mod output;
 pub mod sigma;

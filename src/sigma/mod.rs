@@ -22,6 +22,8 @@
 
 mod energy;
 mod error;
+mod hf;
 
 pub use energy::SelfEnergy;
 pub use error::SolveError;
+pub use hf::HartreeFock;

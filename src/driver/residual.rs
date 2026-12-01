@@ -480,6 +480,7 @@ pub fn vie2_residual(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use std::env;
 
     use kadanoffbaym::base::MatsubaraMethod;

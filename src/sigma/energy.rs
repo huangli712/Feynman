@@ -13,6 +13,14 @@ use crate::greens::{GreenSet, HamiltonianSet};
 
 /// An approximation: the self-energy mapping `G -> Sigma` together with
 /// the instantaneous term it adds to the Hamiltonian.
+///
+/// The driver resets `h_eff` to `h` only at the blocks a call is about to
+/// write: the Matsubara slot for [`SelfEnergy::matsubara`], the steps
+/// `0..=k` for [`SelfEnergy::start`] and the step `tstp` for
+/// [`SelfEnergy::step`]. The instantaneous terms written at the other
+/// steps are kept, so an instantaneous self-energy (one that depends on
+/// `g` through the densities at the same step only) lives in `h_eff` at
+/// every step and needs no two-time `sigma`.
 pub trait SelfEnergy {
     /// Name of the approximation, for logs and errors.
     fn name(&self) -> &'static str;
@@ -23,7 +31,7 @@ pub trait SelfEnergy {
     ///
     /// `ctx` carries the grid and the solver settings, `g` is the input,
     /// `sigma` the output self-energy and `h_eff` the output effective
-    /// Hamiltonian, a copy of `h` on entry.
+    /// Hamiltonian, whose Matsubara slot is a copy of `h` on entry.
     fn matsubara(
         &mut self,
         ctx: &SolverContext,
@@ -34,7 +42,8 @@ pub trait SelfEnergy {
 
     /// Writes `sigma` on the whole start-up block, the library steps
     /// `0..=k`, and the instantaneous term of those steps of `h_eff`,
-    /// from the same block of `g`.
+    /// from the same block of `g`; on entry those steps of `h_eff` are
+    /// copies of `h`.
     fn start(
         &mut self,
         ctx: &SolverContext,
@@ -45,7 +54,8 @@ pub trait SelfEnergy {
 
     /// Writes the row and the column `tstp` of `sigma` (a library step,
     /// `tstp > k`; the KB step is `tstp + 1`) and the instantaneous term
-    /// of the step `tstp` of `h_eff`, from `g`.
+    /// of the step `tstp` of `h_eff`, from `g`; on entry that step of
+    /// `h_eff` is a copy of `h`.
     fn step(
         &mut self,
         ctx: &SolverContext,
