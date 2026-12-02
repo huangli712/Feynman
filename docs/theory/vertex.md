@@ -105,14 +105,40 @@ The exchange term
 is a three-line contraction (`kernels::exchange_step`); it reads the two
 lines `(1, 2)` and the line `(2, 1)` element by element as `bubble1`
 does, the greater and the right-mixing components reconstructed from the
-stored ones:
+stored ones. With `t_1` the later and `t_2` the earlier time of a block,
+the components written for every pair are
 
-- Matsubara, `1 = tau`, `2 = 0`: `G_{p g}(tau) G_{b q}(tau) G_{g b}(\beta - tau)`;
-- lesser: `G^<_{p g} G^<_{b q} G^>_{g b}(2, 1)`;
-- retarded: `X^> - X^<` with `X^> = G^>_{p g} G^>_{b q} G^<_{g b}(2, 1)`;
+- Matsubara, `1 = tau`, `2 = 0`: `G_{p g}(tau) G_{b q}(tau) G_{g b}(beta - tau)`;
+- lesser, stored at `(t_2, t_1)`:
+  `G^<_{p g}(t_2, t_1) G^<_{b q}(t_2, t_1) G^>_{g b}(t_1, t_2)`, the two
+  lines `(1, 2)` as stored, the line `(2, 1)` as the greater at `(t_1, t_2)`;
+- greater at `(t_1, t_2)`:
+  `G^>_{p g}(t_1, t_2) G^>_{b q}(t_1, t_2) G^<_{g b}(t_2, t_1)`, the two
+  lines through the adjoint of the stored lesser, the line `(2, 1)` as
+  stored;
+- lesser at `(t_1, t_2)`: `G^<_{p g}(t_1, t_2) G^<_{b q}(t_1, t_2) G^>_{g b}(t_2, t_1)`,
+  the two lines through the adjoint, the line `(2, 1)` as the greater at
+  `(t_2, t_1)`, `G^<_{g b}(t_2, t_1) - [G^R_{b g}(t_1, t_2)]^dagger`;
+- retarded at `(t_1, t_2)`: the greater there minus the lesser there;
 - left-mixing: `G^{lmix}_{p g}(t, tau) G^{lmix}_{b q}(t, tau)` times the
   right-mixing line `G_{g b}(tau, t)`, read as the conjugate of the
   left-mixing element at `(t, \beta - tau)`.
+
+*Remarks* : *The adjoint form of the lesser at `(t_1, t_2)`*
+
+The lesser at `(t_1, t_2)` that enters the retarded block is the adjoint
+of the stored lesser, `X^<(t_1, t_2) = -[X^<(t_2, t_1)]^dagger` element
+by element; for the three-line product this puts the line `(2, 1)` at
+`(t_2, t_1)`, not at `(t_1, t_2)` as in the lesser block. With the line
+read at `(t_1, t_2)` in both, the self-energy does not satisfy the
+adjoint relation between its components and the self-consistent dynamics
+no longer conserves the particle number (a drift of order `V^2`
+independent of the solver order, measured `2 times 10^-3` per particle on
+the dimer with `V = 0.5`); with the adjoint form the undriven dimer is
+stationary and the quenches of `V` conserve `N` and `E` to the
+truncation error of the propagation (`docs/acceptance/p7-cases.md`). The
+direct term needs no such care: `bubble2` takes the lesser of `W` at
+`(t_1, t_2)` as the adjoint of the stored one.
 
 With `V_ij = 0` the exchange carries the spin-off-diagonal elements
 `G_{(i -sigma)(j sigma)}` and vanishes for a spin-block-diagonal `G`: the
