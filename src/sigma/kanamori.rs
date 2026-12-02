@@ -263,7 +263,7 @@ impl SelfEnergy for KanamoriSecondBorn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    
+
     use kadanoffbaym::types::{Contour, ContourGreen, Sign, TimeFunction};
     use kadanoffbaym::weights::Integrator;
 
