@@ -47,9 +47,10 @@
 //! `orbitals` it carries itself; the effective instance is validated in
 //! full after the merge.
 
-use crate::config::value::{Diag, Entry, Table, Value, join_path};
-
+use crate::config::value::{Diag, Entry, Table, Value};
 use crate::model::{Cluster, ClusterError, Coupling, Drive, DriveShape};
+
+use crate::config::value::join_path;
 
 /// The coupling a drive acts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -324,7 +325,7 @@ pub fn read_cluster(
 
 /// Checks the targets of the drives against the arrays of the table.
 #[allow(clippy::too_many_arguments)]
-fn check_targets(
+pub(crate) fn check_targets(
     drives: &[DriveSpec],
     path: &str,
     onsite: Option<&[f64]>,
@@ -359,7 +360,7 @@ fn check_targets(
 }
 
 /// The value of a float field; an integer literal is accepted.
-fn float_value(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<f64> {
+pub(crate) fn float_value(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<f64> {
     match entry.value {
         Value::Float(x) => Some(x),
         Value::Integer(n) => Some(n as f64),
@@ -375,7 +376,12 @@ fn float_value(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<f64> 
 }
 
 /// An integer of at least `min`.
-fn integer_at_least(entry: &Entry, path: &str, min: i64, diags: &mut Vec<Diag>) -> Option<usize> {
+pub(crate) fn integer_at_least(
+    entry: &Entry,
+    path: &str,
+    min: i64,
+    diags: &mut Vec<Diag>,
+) -> Option<usize> {
     let Value::Integer(n) = entry.value else {
         diags.push(Diag::at(
             path,
@@ -397,7 +403,7 @@ fn integer_at_least(entry: &Entry, path: &str, min: i64, diags: &mut Vec<Diag>) 
 
 /// An array of floats (integers accepted); `None` when not an array or an
 /// element is invalid.
-fn float_array(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Vec<f64>> {
+pub(crate) fn float_array(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Vec<f64>> {
     let Value::Array(items) = &entry.value else {
         diags.push(Diag::at(
             path,
@@ -503,7 +509,12 @@ fn bond_array(
 
 /// The non-negative integer `key` of an inline table; a missing or
 /// invalid key is reported under `item_path`.
-fn table_index(table: &Table, key: &str, item_path: &str, diags: &mut Vec<Diag>) -> Option<usize> {
+pub(crate) fn table_index(
+    table: &Table,
+    key: &str,
+    item_path: &str,
+    diags: &mut Vec<Diag>,
+) -> Option<usize> {
     match table.get(key) {
         Some(Value::Integer(n)) if *n >= 0 => Some(*n as usize),
         Some(other) => {
@@ -526,7 +537,7 @@ fn table_index(table: &Table, key: &str, item_path: &str, diags: &mut Vec<Diag>)
 /// The table array `[cluster.drive]`; `None` when not a table array or an
 /// element is invalid. The Kanamori targets `up.i` and `j.i` are accepted
 /// for the `kanamori` table only.
-fn drive_array(
+pub(crate) fn drive_array(
     entry: &Entry,
     path: &str,
     kanamori: bool,
