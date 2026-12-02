@@ -121,10 +121,12 @@ pub fn from_interaction(w: &DenseMat) -> DenseMat {
 
 /// The Hartree-Fock block of the vertex matrix `v` and the density matrix
 /// `rho_ab = < c^dag_b c_a >`, eq. (HF) of `docs/theory/vertex.md`: the
-/// Hartree term `sum_c V_{a c} Re rho_{c c}` on the diagonal (the real
-/// part: the iterates of the start-up and of a correction carry an
-/// equal-time lesser that is not purely imaginary), the Fock term
-/// `- V_{a b} rho_{a b}`.
+/// Hartree term `sum_c V_{a c} Re rho_{c c}` on the diagonal and the
+/// Fock term `- V_{a b} rho_{a b}`, both built from the hermitian part
+/// `(rho + rho^dagger) / 2` of `rho`: the iterates of the start-up and of
+/// a correction carry an equal-time lesser that is not exactly hermitian
+/// and purely imaginary, the block handed to the solvers must be
+/// hermitian, and the hermitian part equals `rho` at the fixed point.
 pub fn hartree_fock(v: &DenseMat, rho: &DenseMat) -> DenseMat {
     let d = rho.nrows();
     assert_eq!(
@@ -140,12 +142,13 @@ pub fn hartree_fock(v: &DenseMat, rho: &DenseMat) -> DenseMat {
         v.nrows(),
         v.ncols()
     );
+    let hermitian = |a: usize, b: usize| (rho.get(a, b) + rho.get(b, a).conj()) * 0.5;
     let mut out = DenseMat::zeros(d);
     for a in 0..d {
         for b in 0..d {
-            let fock = v.get(a, b) * rho.get(a, b);
+            let fock = v.get(a, b) * hermitian(a, b);
             let value = if a == b {
-                let hartree: f64 = (0..d).map(|c| (v.get(a, c) * rho.get(c, c)).re).sum();
+                let hartree: f64 = (0..d).map(|c| (v.get(a, c) * hermitian(c, c)).re).sum();
                 Complex::new(hartree, 0.0) - fock
             } else {
                 -fock
@@ -160,10 +163,10 @@ pub fn hartree_fock(v: &DenseMat, rho: &DenseMat) -> DenseMat {
 mod tests {
     use super::*;
 
-    use crate::greens::cluster_index;
     use crate::model::drive::DriveShape;
-    use crate::model::Coupling;
-    use crate::model::Drive;
+    use crate::model::{Coupling, Drive};
+
+    use crate::greens::cluster_index;
 
     /// A dimer with one orbital, `U = 1.3` on both sites and `V = 0.4`
     /// between them; `U_0` steps from 0 to 1.3 at `t = 0` and `V` ramps
