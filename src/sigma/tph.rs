@@ -47,9 +47,10 @@ use crate::sigma::ladder::vertex_spin_diagonal;
 /// The sign of the particle-hole channel: `F = -Phi V`.
 const SIGN: f64 = -1.0;
 
-/// The T-matrix approximation in the particle-hole channel: the Hartree
-/// term and the self-energy `i [V T V] G`. The cluster must have no
-/// non-local `V_ij` bond (they enter at P7).
+/// The T-matrix approximation in the particle-hole channel: the
+/// Hartree-Fock term and the self-energy `i [V T V] G`. The non-local
+/// `V_ij` channel is deferred (`docs/theory/vertex.md`, section 5): the
+/// cluster must have no `V_ij` bond.
 pub struct TMatrixPH {
     /// The per-step records and the workspace.
     core: LadderCore,
@@ -65,6 +66,10 @@ impl TMatrixPH {
     /// The approximation for `cluster` on a grid with `nt` real-time
     /// steps of `hstep`; panics when the cluster has a `V_ij` bond.
     pub fn new(cluster: &Cluster, nt: i64, hstep: f64) -> TMatrixPH {
+        assert!(
+            !cluster.has_v(),
+            "TPH: the cluster has a non-local V_ij bond, which the particle-hole ladder does not treat (docs/theory/vertex.md, section 5)"
+        );
         TMatrixPH {
             core: LadderCore::new(cluster, nt, hstep, "TPH", vertex_spin_diagonal),
             bubble_pairs: bubble_pairs(cluster.n_site_orbitals()),

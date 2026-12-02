@@ -7,22 +7,23 @@
 
 //!
 //! The shared core of the ladder-type approximations (GW, TPP, TPH): the
-//! on-site couplings and the vertex matrices per time step, the bosonic
-//! workspace of the block size, the VIE2 kernels with the vertex at the
-//! time arguments of every block, the screening `V X V`, and the three
-//! entries of a run (Matsubara, start-up, propagation) written in terms
-//! of two closures: the bubble (the source of the ladder equation) and
-//! the self-energy contraction.
+//! channel vertex matrices per time step, the Hartree-Fock vertex of the
+//! cluster (`model::Vertex`), the bosonic workspace of the block size,
+//! the VIE2 kernels with the vertex at the time arguments of every block,
+//! the screening `V X V`, and the three entries of a run (Matsubara,
+//! start-up, propagation) written in terms of two closures: the bubble
+//! (the source of the ladder equation) and the self-energy contraction.
 //!
 //! *Remarks* : *Ladder*
 //!
 //! Every approximation solves `X + F * X = Q` with `F = s Q V`, the
 //! sign `s` of the channel, `V` at the second argument of a block on the
 //! right and at the first argument on the left (`F^cc = s V Q`), and
-//! forms `W = V X V`; the Hartree term goes into `h_eff` as in
-//! `born2.rs`. The workspace is allocated at the first entry on a block
-//! contour of the block size (the grid contour of the tests carries
-//! other block sizes).
+//! forms `W = V X V`; the instantaneous part is the Hartree-Fock block of
+//! the density-density vertex (`docs/theory/vertex.md`, section 2), added
+//! to `h_eff` and recorded. The workspace is allocated at the first entry
+//! on a block contour of the block size (the grid contour of the tests
+//! carries other block sizes).
 
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::linalg::DenseMat;
@@ -36,13 +37,12 @@ use kadanoffbaym::vie2::{vie2_mat, vie2_start, vie2_timestep_ws};
 
 use crate::driver::SolverContext;
 use crate::greens::{GreenSet, HamiltonianSet};
-use crate::model::Cluster;
+use crate::model::{Cluster, Vertex};
 use crate::sigma::SolveError;
 
 use crate::greens::SPIN;
 
-use crate::sigma::born2::hartree;
-
+use crate::model::{hartree_fock, index};
 /// The number of preconditioned residual corrections of `vie2_mat`: the
 /// Matsubara residual of the susceptibility is at the rounding level.
 const NFIXPOINT: i64 = 12;
@@ -67,17 +67,17 @@ pub(crate) enum Component {
 /// workspace; an approximation adds its bubble and its self-energy
 /// contraction.
 pub(crate) struct LadderCore {
-    /// `Sigma^H` of the library steps `0..=nt`, then the Matsubara slot
+    /// `Sigma^HF` of the library steps `0..=nt`, then the Matsubara slot
     /// (the initial state); recorded for the energy observables.
     sigma_h: Vec<DenseMat>,
 
-    /// The on-site couplings `U_i(t)` of the library steps `0..=nt`, then
-    /// the Matsubara slot (the initial values).
-    pub u: Vec<Vec<f64>>,
-
-    /// The vertex matrices of the library steps `0..=nt`, then the
-    /// Matsubara slot (the initial values).
+    /// The vertex matrices of the channel of the library steps `0..=nt`,
+    /// then the Matsubara slot (the initial values).
     pub vertex: Vec<DenseMat>,
+
+    /// The density-density vertex of the cluster, for the Hartree-Fock
+    /// block.
+    hf: Vertex,
 
     /// The bosonic workspace; allocated at the first entry.
     pub workspace: Option<Workspace>,
@@ -85,8 +85,8 @@ pub(crate) struct LadderCore {
 
 impl LadderCore {
     /// The core for `cluster` on a grid with `nt` real-time steps of
-    /// `hstep`, the vertex matrix of a step built by `vertex` from the
-    /// on-site couplings; panics when the cluster has a `V_ij` bond.
+    /// `hstep`, the channel vertex of a step built by `vertex` from the
+    /// on-site couplings (the on-site channels of the T matrices).
     pub fn new(
         cluster: &Cluster,
         nt: i64,
@@ -95,10 +95,6 @@ impl LadderCore {
         vertex: fn(&[f64], usize) -> DenseMat,
     ) -> LadderCore {
         assert!(nt >= 1, "{name}: at least one real-time step");
-        assert!(
-            !cluster.has_v(),
-            "{name}: the cluster has a non-local V_ij bond, which the {name} approximation of this stage does not treat"
-        );
         let n = cluster.n_site_orbitals();
         let d = cluster.n_spin_orbitals();
         let mut u = Vec::with_capacity(nt as usize + 2);
@@ -106,17 +102,44 @@ impl LadderCore {
             let t = tstp as f64 * hstep;
             u.push((0..n).map(|i| cluster.u_at(i, t)).collect::<Vec<f64>>());
         }
-        u.push((0..n).map(|i| cluster.u_initial(i)).collect::<Vec<f64>>());
+        u.push((0..n).map(|i| cluster.u_initial(i)).collect());
         let vertex = u.iter().map(|ui| vertex(ui, d)).collect();
+        let hf = Vertex::new(cluster, nt, hstep);
+        LadderCore::assemble(nt, name, d, vertex, hf)
+    }
+
+    /// The core whose channel vertex is the density-density vertex of the
+    /// cluster itself (`vertex`): the vertex of every block of the channel
+    /// and the Hartree-Fock block.
+    pub fn from_vertex(cluster: &Cluster, nt: i64, name: &str, vertex: Vertex) -> LadderCore {
+        let d = cluster.n_spin_orbitals();
+        LadderCore::assemble(nt, name, d, vertex.blocks().to_vec(), vertex)
+    }
+
+    /// The core of the per-step channel `vertex` and the Hartree-Fock
+    /// vertex `hf`: the records of `nt + 2` steps.
+    fn assemble(
+        nt: i64,
+        name: &str,
+        d: usize,
+        vertex: Vec<DenseMat>,
+        hf: Vertex,
+    ) -> LadderCore {
+        assert!(
+            vertex.len() == nt as usize + 2,
+            "{name}: the channel vertex needs {} steps, got {}",
+            nt as usize + 2,
+            vertex.len()
+        );
         LadderCore {
             sigma_h: vec![DenseMat::zeros(d); nt as usize + 2],
-            u,
             vertex,
+            hf,
             workspace: None,
         }
     }
 
-    /// The block of `Sigma^H` written for the library step `tstp`
+    /// The block of `Sigma^HF` written for the library step `tstp`
     /// (`MATSUBARA` for the Matsubara slot) by the latest entry.
     pub fn sigma_hartree_at(&self, tstp: i64) -> &DenseMat {
         &self.sigma_h[index(tstp, self.sigma_h.len())]
@@ -146,7 +169,6 @@ impl LadderCore {
         let ws = self
             .workspace
             .get_or_insert_with(|| Workspace::new(ctx, self.vertex[0].nrows()));
-        let u = &self.u[index(MATSUBARA, self.u.len())];
         let mut last = None;
         for ((gb, sb), hb) in g.iter().zip(sigma.iter_mut()).zip(h_eff.iter_mut()) {
             let step = |ws: &mut Workspace, gb: &ContourGreen, sb: &mut ContourGreen| {
@@ -175,7 +197,7 @@ impl LadderCore {
                 self_energy(MATSUBARA, gb, &ws.screened, sb);
             };
             step(ws, gb, sb);
-            last = Some(add_hartree(MATSUBARA, gb, u, hb));
+            last = Some(add_hartree(MATSUBARA, gb, self.hf.at(MATSUBARA), hb));
         }
         if let Some(sh) = last {
             self.sigma_h[t_index] = sh;
@@ -226,8 +248,7 @@ impl LadderCore {
             for tstp in 0..=k {
                 screen(tstp, &ws.solution, &self.vertex, &mut ws.screened);
                 self_energy(tstp, gb, &ws.screened, sb);
-                let u = &self.u[index(tstp, self.u.len())];
-                last[tstp as usize] = Some(add_hartree(tstp, gb, u, hb));
+                last[tstp as usize] = Some(add_hartree(tstp, gb, self.hf.at(tstp), hb));
             }
         }
         for (tstp, sh) in last.into_iter().enumerate() {
@@ -257,7 +278,6 @@ impl LadderCore {
         let ws = self
             .workspace
             .get_or_insert_with(|| Workspace::new(ctx, self.vertex[0].nrows()));
-        let u = &self.u[index(tstp, self.u.len())];
         let mut last = None;
         for ((gb, sb), hb) in g.iter().zip(sigma.iter_mut()).zip(h_eff.iter_mut()) {
             bubble(tstp, gb, &mut ws.source);
@@ -283,7 +303,7 @@ impl LadderCore {
             );
             screen(tstp, &ws.solution, &self.vertex, &mut ws.screened);
             self_energy(tstp, gb, &ws.screened, sb);
-            last = Some(add_hartree(tstp, gb, u, hb));
+            last = Some(add_hartree(tstp, gb, self.hf.at(tstp), hb));
         }
         if let Some(sh) = last {
             self.sigma_h[t_index] = sh;
@@ -328,20 +348,6 @@ impl Workspace {
             screened: zeros(),
             vie2: Vie2Workspace::new(ctx.order(), d, ctx.contour.ntau as usize),
         }
-    }
-}
-
-/// The position of the step `tstp` in the per-step records; the last
-/// entry is the Matsubara slot.
-pub(crate) fn index(tstp: i64, len: usize) -> usize {
-    if tstp == MATSUBARA {
-        len - 1
-    } else {
-        assert!(
-            (0..len - 1).contains(&(tstp as usize)),
-            "step {tstp} out of range"
-        );
-        tstp as usize
     }
 }
 
@@ -475,16 +481,18 @@ pub(crate) fn screen(tstp: i64, x: &ContourGreen, vertex: &[DenseMat], w: &mut C
     }
 }
 
-/// Adds `Sigma^H` of the step to `h_eff[tstp]` of the block and returns
-/// the block.
+/// Adds `Sigma^HF` of the step, the Hartree-Fock block (HF) of
+/// `docs/theory/vertex.md` built from the vertex `v` and the density
+/// matrix of the block, to `h_eff[tstp]` of the block and returns the
+/// block.
 pub(crate) fn add_hartree(
     tstp: i64,
     gb: &ContourGreen,
-    u: &[f64],
+    v: &DenseMat,
     hb: &mut TimeFunction,
 ) -> DenseMat {
     let rho = density_matrix(gb, tstp);
-    let sh = hartree(u, &rho);
+    let sh = hartree_fock(v, &rho);
     for (x, y) in hb.block_mut(tstp).iter_mut().zip(sh.raw()) {
         *x += *y;
     }

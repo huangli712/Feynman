@@ -6,18 +6,18 @@
 //
 
 //! The Hartree-Fock approximation of a real-space cluster
-//! (`docs/theory/hf.md`): the self-energy
+//! (`docs/theory/hf.md`, `docs/theory/vertex.md`): the self-energy
 //!
 //! ```math
-//! \Sigma^{HF}_{(i \sigma)(j \sigma')} = \delta_{\sigma \sigma'}
-//!     \left[
-//!         \delta_{i j} \sum_l W_{i l} n_l - W_{i j} \rho_{(i \sigma)(j \sigma)}
-//!     \right],
+//! \Sigma^{HF}_{a b}(t) = \delta_{a b} \sum_c V_{a c}(t)\, \rho_{c c}(t)
+//!     - V_{a b}(t)\, \rho_{a b}(t),
 //! ```
 //!
-//! is instantaneous and is written into `h_eff`; the two-time self-energy
-//! handed to the library is zero. The blocks of `Sigma_HF` are recorded
-//! for every step, for the energy observables.
+//! with the density-density vertex matrix `V` of the on-site `U` and the
+//! non-local `V_ij` (`model::Vertex`), is instantaneous and is written
+//! into `h_eff`; the two-time self-energy handed to the library is zero.
+//! The blocks of `Sigma_HF` are recorded for every step, for the energy
+//! observables.
 //!
 //! *Remarks* : *Index*
 //!
@@ -25,7 +25,6 @@
 //! `2 i + sigma`, `i` the site-orbital; `rho_ab = < c^dag_b c_a >` is the
 //! library's `density_matrix`.
 
-use kadanoffbaym::complex::Complex;
 use kadanoffbaym::linalg::DenseMat;
 
 use kadanoffbaym::observables::density_matrix;
@@ -34,16 +33,18 @@ use kadanoffbaym::types::MATSUBARA;
 
 use crate::driver::SolverContext;
 use crate::greens::{GreenSet, HamiltonianSet};
-use crate::model::Cluster;
+use crate::model::{Cluster, Vertex};
 use crate::sigma::{SelfEnergy, SolveError};
 
-use crate::greens::SPIN;
-
+use crate::model::{from_interaction, hartree_fock, index};
 /// The Hartree-Fock approximation of `cluster`.
 #[derive(Clone, Debug)]
 pub struct HartreeFock {
-    /// The cluster, for its `W(t)`.
+    /// The cluster, for the vertex at any time.
     cluster: Cluster,
+
+    /// The vertex matrix of every step; built at the first entry.
+    vertex: Option<Vertex>,
 
     /// `Sigma_HF` of the library steps `0..=nt`, then the Matsubara slot.
     sigma: Vec<DenseMat>,
@@ -57,6 +58,7 @@ impl HartreeFock {
         let d = cluster.n_spin_orbitals();
         HartreeFock {
             cluster: cluster.clone(),
+            vertex: None,
             sigma: vec![DenseMat::zeros(d); nt as usize + 2],
         }
     }
@@ -64,66 +66,13 @@ impl HartreeFock {
     /// The block of `Sigma_HF` built from the density matrix `rho` with
     /// the couplings at time `t`, eq. (HF) of `docs/theory/hf.md`.
     pub fn self_energy(&self, rho: &DenseMat, t: f64) -> DenseMat {
-        self.self_energy_with(rho, &self.cluster.interaction(t))
-    }
-
-    /// The block of `Sigma_HF` of the initial state, with the couplings
-    /// before every drive: the Matsubara slot is built from it.
-    fn self_energy_initial(&self, rho: &DenseMat) -> DenseMat {
-        self.self_energy_with(rho, &self.cluster.interaction_initial())
-    }
-
-    /// The block of `Sigma_HF` built from `rho` and the interaction matrix
-    /// `w`.
-    fn self_energy_with(&self, rho: &DenseMat, w: &DenseMat) -> DenseMat {
-        let n = self.cluster.n_site_orbitals();
-        let d = SPIN * n;
-        assert!(
-            rho.nrows() == d && rho.ncols() == d,
-            "HartreeFock::self_energy: rho must be {d} x {d}, got {} x {}",
-            rho.nrows(),
-            rho.ncols()
-        );
-        let site_density =
-            |l: usize| (rho.get(SPIN * l, SPIN * l) + rho.get(SPIN * l + 1, SPIN * l + 1)).re;
-        let mut out = DenseMat::zeros(d);
-        for i in 0..n {
-            let hartree: f64 = (0..n).map(|l| w.get(i, l).re * site_density(l)).sum();
-            for s in 0..SPIN {
-                let a = SPIN * i + s;
-                out.set(
-                    a,
-                    a,
-                    Complex::new(hartree, 0.0) - w.get(i, i) * rho.get(a, a),
-                );
-            }
-        }
-        for i in 0..n {
-            for j in 0..n {
-                if i != j {
-                    for s in 0..SPIN {
-                        let (a, b) = (SPIN * i + s, SPIN * j + s);
-                        out.set(a, b, -w.get(i, j) * rho.get(a, b));
-                    }
-                }
-            }
-        }
-        out
+        hartree_fock(&from_interaction(&self.cluster.interaction(t)), rho)
     }
 
     /// The block of `Sigma_HF` written for the library step `tstp`
     /// (`MATSUBARA` for the Matsubara slot) by the latest entry.
     pub fn sigma_at(&self, tstp: i64) -> &DenseMat {
-        let idx = if tstp == MATSUBARA {
-            self.sigma.len() - 1
-        } else {
-            assert!(
-                (0..self.sigma.len() - 1).contains(&(tstp as usize)),
-                "HartreeFock::sigma_at: step {tstp} out of range"
-            );
-            tstp as usize
-        };
-        &self.sigma[idx]
+        &self.sigma[index(tstp, self.sigma.len())]
     }
 
     /// Writes `h_eff[tstp] = h[tstp] + Sigma_HF[rho(tstp)]` for the block
@@ -137,23 +86,17 @@ impl HartreeFock {
         h_eff: &mut HamiltonianSet,
         tstp: i64,
     ) -> Result<(), SolveError> {
-        let t = tstp as f64 * ctx.hstep();
+        let vertex = self
+            .vertex
+            .get_or_insert_with(|| Vertex::new(&self.cluster, ctx.contour.nt, ctx.hstep()));
+        let idx = index(tstp, self.sigma.len());
         for ((gb, sb), hb) in g.iter().zip(sigma.iter_mut()).zip(h_eff.iter_mut()) {
             let rho = density_matrix(gb, tstp);
-            let s = if tstp == MATSUBARA {
-                self.self_energy_initial(&rho)
-            } else {
-                self.self_energy(&rho, t)
-            };
+            let s = hartree_fock(vertex.at(tstp), &rho);
             let blk = hb.block_mut(tstp);
             for (x, y) in blk.iter_mut().zip(s.raw()) {
                 *x += *y;
             }
-            let idx = if tstp == MATSUBARA {
-                self.sigma.len() - 1
-            } else {
-                tstp as usize
-            };
             self.sigma[idx] = s;
             sb.set_zero();
         }
@@ -207,9 +150,9 @@ impl SelfEnergy for HartreeFock {
 mod tests {
     use super::*;
 
+    use kadanoffbaym::complex::Complex;
     use kadanoffbaym::types::{Contour, Sign};
     use kadanoffbaym::weights::Integrator;
-
     use crate::config::{MatsubaraSolver, Solver};
     use crate::greens::{KPointIdx, SpinLayout};
     use crate::model::Coupling;

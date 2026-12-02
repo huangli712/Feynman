@@ -6,23 +6,23 @@
 //
 
 //!
-//! The GW approximation of a real-space cluster (`docs/theory/gw.md`)
-//! with the on-site Hubbard interaction and explicit spin: the
+//! The GW approximation of a real-space cluster (`docs/theory/gw.md`,
+//! `docs/theory/vertex.md`) with explicit spin and the density-density
+//! vertex matrix of the on-site `U` and the non-local `V_ij`: the
 //! polarization `P = -i G G` as the pairwise contraction of the kernels,
 //! the susceptibility `chi = P + P V chi` solved by the VIE2 of the
 //! library through the ladder core (`src/sigma/ladder.rs`: the sign of
-//! the channel is negative, the vertex flips the spin), the dynamical
-//! screened interaction `delta W = V chi V`, and the self-energy
-//! `Sigma = i G delta W` as the pairwise contraction. The Hartree term
-//! is the only instantaneous part and goes into `h_eff` as in
-//! `born2.rs`.
+//! the channel is negative), the dynamical screened interaction
+//! `delta W = V chi V`, and the self-energy `Sigma = i G delta W` as the
+//! pairwise contraction. The Hartree-Fock block of the vertex is the only
+//! instantaneous part and goes into `h_eff` as in `born2.rs`.
 //!
 //! *Remarks* : *Vertex*
 //!
-//! The vertex is the dense `d x d` matrix of the block per time step,
-//! `V_{a b} = U_a delta_{a b}` between opposite spins on a site, so that
-//! a non-local `V_ij` (P7) enters by filling the off-diagonal entries.
-
+//! The vertex is the dense `d x d` matrix of the block per time step
+//! (`model::Vertex`): `U_i` between opposite spins on a site-orbital, the
+//! non-local `V_ij` between every spin pair of two bonded site-orbitals;
+//! the on-site Hubbard vertex is the spin-flip matrix of `gw.md`.
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::linalg::DenseMat;
 use kadanoffbaym::types::ContourGreen;
@@ -30,20 +30,18 @@ use kadanoffbaym::types::ContourGreen;
 use crate::driver::SolverContext;
 use crate::greens::{GreenSet, HamiltonianSet};
 use crate::kernels::Pair;
-use crate::model::Cluster;
+use crate::model::{Cluster, Vertex};
 use crate::sigma::ladder::LadderCore;
 use crate::sigma::{SelfEnergy, SolveError};
 
 use crate::kernels::{bubble1_step, bubble2_step, clear_step};
-
-use crate::sigma::ladder::vertex_spin_flip;
-
+/// The sign of the density channel: `F = -P V`.
 /// The sign of the density channel: `F = -P V`.
 const SIGN: f64 = -1.0;
 
-/// The GW approximation of a cluster: the Hartree term and the
-/// dynamical self-energy `i G delta W`. The cluster must have no
-/// non-local `V_ij` bond (they enter at P7).
+/// The GW approximation of a cluster: the Hartree-Fock term and the
+/// dynamical self-energy `i G delta W`, through the density-density
+/// vertex of the cluster.
 pub struct GW {
     /// The per-step records and the workspace.
     core: LadderCore,
@@ -54,10 +52,10 @@ pub struct GW {
 
 impl GW {
     /// The approximation for `cluster` on a grid with `nt` real-time
-    /// steps of `hstep`; panics when the cluster has a `V_ij` bond.
+    /// steps of `hstep`.
     pub fn new(cluster: &Cluster, nt: i64, hstep: f64) -> GW {
         GW {
-            core: LadderCore::new(cluster, nt, hstep, "GW", vertex_spin_flip),
+            core: LadderCore::from_vertex(cluster, nt, "GW", Vertex::new(cluster, nt, hstep)),
             pairs: polarization_pairs(cluster.n_spin_orbitals()),
         }
     }
@@ -191,7 +189,9 @@ mod tests {
 
     use crate::greens::SPIN;
 
+    use kadanoffbaym::types::MATSUBARA;
     use crate::driver::residual::vie2_residual;
+    use crate::sigma::ladder::vertex_spin_flip;
 
     /// A dimer with hopping `t = 1` and the on-site `u` on both sites.
     fn dimer(u: Coupling) -> Cluster {
@@ -469,20 +469,39 @@ mod tests {
         assert!(e4 / norm < 5e-3);
     }
 
-    /// A cluster with a `V_ij` bond is rejected.
+    /// Case U6: the on-site reduction. The vertex matrix of an on-site
+    /// cluster is the spin-flip matrix of the P5 formulation, element by
+    /// element, at every step and at the Matsubara slot; with a non-local
+    /// bond the off-site entries carry `V` between every spin pair and the
+    /// on-site ones are unchanged.
     #[test]
-    #[should_panic(expected = "non-local V_ij bond")]
-    fn rejects_non_local_bonds() {
-        let cluster = Cluster::new(
+    fn onsite_vertex_is_the_spin_flip_matrix() {
+        let cluster = dimer(Coupling::driven(0.0, 1.3, crate::model::Drive::step(0.0)));
+        let vertex = Vertex::new(&cluster, 3, 0.1);
+        let u0 = [0.0, 0.0];
+        let u1 = [1.3, 1.3];
+        assert_eq!(vertex.at(MATSUBARA).raw(), vertex_spin_flip(&u0, 4).raw());
+        for tstp in 0..=3 {
+            assert_eq!(vertex.at(tstp).raw(), vertex_spin_flip(&u1, 4).raw());
+        }
+        let with_v = Cluster::new(
             2,
             1,
             vec![Coupling::constant(0.0); 2],
-            vec![],
-            vec![Coupling::constant(1.0); 2],
+            vec![(0, 1, Coupling::constant(1.0))],
+            vec![Coupling::constant(1.3); 2],
             vec![(0, 1, Coupling::constant(0.5))],
-            Coupling::constant(0.0),
+            Coupling::constant(0.5),
         )
         .unwrap();
-        let _ = GW::new(&cluster, 2, 0.1);
+        let vertex = Vertex::new(&with_v, 2, 0.1);
+        let v = vertex.at(1);
+        for (a, b) in [(0, 2), (2, 0), (1, 3), (3, 1), (0, 3), (1, 2)] {
+            assert_eq!(v.get(a, b), Complex::new(0.5, 0.0));
+        }
+        for (a, b) in [(0, 1), (1, 0), (2, 3), (3, 2)] {
+            assert_eq!(v.get(a, b), Complex::new(1.3, 0.0));
+        }
+        assert_eq!(v.get(0, 0), Complex::ZERO);
     }
 }
