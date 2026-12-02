@@ -5,6 +5,7 @@
 // Purpose : the Hartree-Fock approximation of a cluster
 //
 
+//!
 //! The Hartree-Fock approximation of a real-space cluster
 //! (`docs/theory/hf.md`, `docs/theory/vertex.md`): the self-energy
 //!
@@ -24,6 +25,7 @@
 //! The cluster is one dense block with the spin-orbital `(i, sigma)` at
 //! `2 i + sigma`, `i` the site-orbital; `rho_ab = < c^dag_b c_a >` is the
 //! library's `density_matrix`.
+//!
 
 use kadanoffbaym::linalg::DenseMat;
 
@@ -52,9 +54,14 @@ pub struct HartreeFock {
 
 impl HartreeFock {
     /// The approximation for `cluster` on a grid with `nt` real-time
-    /// steps.
+    /// steps; panics when the cluster carries a Kanamori `U'` or `J`, which
+    /// `KanamoriHartreeFock` treats.
     pub fn new(cluster: &Cluster, nt: i64) -> HartreeFock {
         assert!(nt >= 1, "HartreeFock: at least one real-time step");
+        assert!(
+            !cluster.has_kanamori(),
+            "HartreeFock: the cluster carries a Kanamori U' or J; use KanamoriHartreeFock (docs/theory/kanamori.md)"
+        );
         let d = cluster.n_spin_orbitals();
         HartreeFock {
             cluster: cluster.clone(),
@@ -150,12 +157,13 @@ impl SelfEnergy for HartreeFock {
 mod tests {
     use super::*;
 
-    use crate::config::{MatsubaraSolver, Solver};
-    use crate::greens::{KPointIdx, SpinLayout};
-    use crate::model::Coupling;
     use kadanoffbaym::complex::Complex;
     use kadanoffbaym::types::{Contour, Sign};
     use kadanoffbaym::weights::Integrator;
+
+    use crate::config::{MatsubaraSolver, Solver};
+    use crate::greens::{KPointIdx, SpinLayout};
+    use crate::model::Coupling;
 
     /// A dimer with `U = 1.3` on both sites and `V = 0.4` between them.
     fn dimer() -> Cluster {
@@ -338,6 +346,7 @@ mod tests {
             mats_tol: 1e-13,
             mats_max_iter: 200,
             mix: 1.0,
+            anderson: 5,
             start_tol: 1e-13,
             start_max_iter: 200,
             step_tol: 1e-13,
