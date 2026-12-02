@@ -41,7 +41,6 @@ use crate::sigma::{SelfEnergy, SolveError};
 use crate::greens::SPIN;
 
 use crate::kernels::{bubble1_step, bubble2_step, clear_step};
-
 use crate::sigma::ladder::vertex_spin_diagonal;
 
 /// The sign of the particle-hole channel: `F = -Phi V`.
@@ -64,8 +63,13 @@ pub struct TMatrixPH {
 
 impl TMatrixPH {
     /// The approximation for `cluster` on a grid with `nt` real-time
-    /// steps of `hstep`; panics when the cluster has a `V_ij` bond.
+    /// steps of `hstep`; panics when the cluster has a `V_ij` bond or a
+    /// Kanamori `U'` or `J`.
     pub fn new(cluster: &Cluster, nt: i64, hstep: f64) -> TMatrixPH {
+        assert!(
+            !cluster.has_kanamori(),
+            "TPH: the cluster carries a Kanamori U' or J, whose ladder channel is not delivered (docs/theory/kanamori.md, section 6)"
+        );
         assert!(
             !cluster.has_v(),
             "TPH: the cluster has a non-local V_ij bond, which the particle-hole ladder does not treat (docs/theory/vertex.md, section 5)"
@@ -220,8 +224,7 @@ mod tests {
     use crate::driver::residual::Rows;
     use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
     use crate::model::{Cluster, Coupling};
-    use crate::sigma::GW;
-    use crate::sigma::SecondBorn;
+    use crate::sigma::{GW, SecondBorn};
 
     use crate::driver::residual::vie2_residual;
 
@@ -254,6 +257,7 @@ mod tests {
             mats_tol: 1e-13,
             mats_max_iter: 200,
             mix: 1.0,
+            anderson: 5,
             start_tol: 1e-13,
             start_max_iter: 200,
             step_tol: 1e-13,
