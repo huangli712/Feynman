@@ -5,6 +5,7 @@
 // Purpose : the containers of the two-time functions of every k point
 //
 
+//!
 //! The containers of the two-time functions of every k point: the
 //! Green's functions (`GreenSet`) and the Hamiltonians (`HamiltonianSet`),
 //! the momentum grid with its `KPointIdx` and `QPointIdx` indices, and the
@@ -21,6 +22,7 @@
 //! the approximation maps block-diagonal functions to block-diagonal
 //! functions (`spin_layout`). A real-space cluster always uses the dense
 //! layout with the index `(site * n_orb + orb) * 2 + spin`.
+//!
 
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::types::{Contour, ContourGreen, Sign, TimeFunction};
@@ -140,28 +142,37 @@ pub enum SpinLayout {
         /// Orbitals.
         n_orb: usize,
     },
+
+    /// One `n_orb x n_orb` block per point: the bosonic sets of the
+    /// momentum-space approximations, one channel per point.
+    Bosonic {
+        /// Site-orbitals of the block.
+        n_orb: usize,
+    },
 }
 
 impl SpinLayout {
     /// Number of orbitals.
     pub fn n_orb(&self) -> usize {
         match self {
-            SpinLayout::Diagonal { n_orb } | SpinLayout::Dense { n_orb } => *n_orb,
+            SpinLayout::Diagonal { n_orb }
+            | SpinLayout::Dense { n_orb }
+            | SpinLayout::Bosonic { n_orb } => *n_orb,
         }
     }
 
-    /// Blocks per k point: 2 for `Diagonal`, 1 for `Dense`.
+    /// Blocks per k point: 2 for `Diagonal`, 1 for `Dense` and `Bosonic`.
     pub fn blocks_per_point(&self) -> usize {
         match self {
             SpinLayout::Diagonal { .. } => SPIN,
-            SpinLayout::Dense { .. } => 1,
+            SpinLayout::Dense { .. } | SpinLayout::Bosonic { .. } => 1,
         }
     }
 
     /// Rows (and columns) of one block.
     pub fn block_size(&self) -> usize {
         match self {
-            SpinLayout::Diagonal { n_orb } => *n_orb,
+            SpinLayout::Diagonal { n_orb } | SpinLayout::Bosonic { n_orb } => *n_orb,
             SpinLayout::Dense { n_orb } => SPIN * n_orb,
         }
     }
@@ -280,6 +291,22 @@ impl<T> BlockSet<T> {
     /// Every item, k-major.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
         self.items.iter_mut()
+    }
+
+    /// Blocks per k point of the layout.
+    pub fn blocks_per_point(&self) -> usize {
+        self.layout.blocks_per_point()
+    }
+
+    /// Every item, k-major, as a slice.
+    pub fn as_slice(&self) -> &[T] {
+        &self.items
+    }
+
+    /// Every item, k-major, as a mutable slice: the parallel loops of the
+    /// driver cut it into disjoint chunks.
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        &mut self.items
     }
 }
 
