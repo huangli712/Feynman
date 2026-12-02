@@ -10,10 +10,9 @@
 
 use std::error::Error;
 use std::fmt::{Display, Formatter, Result as FmtResult};
-use std::path::{Path, PathBuf};
-
 use std::fs;
 use std::io;
+use std::path::{Path, PathBuf};
 
 use kadanoffbaym::io::fmt_g17;
 
@@ -94,15 +93,10 @@ fn render(columns: &[&str], rows: &[impl AsRef<[f64]>]) -> Result<String, WriteE
     Ok(text)
 }
 
-/// Writes a table atomically: the text goes to `<path>.tmp` first and is
-/// renamed over `path` once complete, so the target keeps its previous
-/// content on any failure. Every value must be finite.
-pub fn write_table(
-    path: &Path,
-    columns: &[&str],
-    rows: &[impl AsRef<[f64]>],
-) -> Result<(), WriteError> {
-    let text = render(columns, rows)?;
+/// Writes `text` atomically: the text goes to `<path>.tmp` first and
+/// is renamed over `path` once complete, so the target keeps its
+/// previous content on any failure.
+pub fn write_text(path: &Path, text: &str) -> Result<(), WriteError> {
     let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
     tmp_name.push(".tmp");
     let tmp = path.with_file_name(tmp_name);
@@ -113,17 +107,26 @@ pub fn write_table(
     Ok(())
 }
 
+/// Writes a table atomically: the text goes to `<path>.tmp` first and is
+/// renamed over `path` once complete, so the target keeps its previous
+/// content on any failure. Every value must be finite.
+pub fn write_table(
+    path: &Path,
+    columns: &[&str],
+    rows: &[impl AsRef<[f64]>],
+) -> Result<(), WriteError> {
+    let text = render(columns, rows)?;
+    write_text(path, &text)
+}
+
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use super::*;
 
     use std::env;
-    use std::fs;
-    use std::io;
+    use std::path::PathBuf;
     use std::process;
-
-    use super::{WriteError, write_table};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
