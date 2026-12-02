@@ -1,0 +1,427 @@
+//
+// Project : QuYuan (曲院)
+// File    : src/sigma/kpoint_hf.rs
+// Author  : Li Huang (email: huangli at caep.cn)
+// Purpose : the Hartree-Fock approximation in momentum space and the shared core of the momentum-space approximations
+//
+
+//!
+//! The Hartree-Fock approximation of the lattice in momentum space
+//! (`docs/theory/lattice.md`, section 4) and the pieces every
+//! momentum-space approximation shares (`Core`): the lattice with its k
+//! vectors, the couplings of a step, the cell densities and the
+//! Hartree-Fock blocks of every k point and spin. `kpoint_born2` and
+//! `kpoint_gw` add their two-time self-energy to the blocks of `Core`.
+//!
+//! *Remarks* : *Index*
+//!
+//! The Green's functions of a k point are two `n_so x n_so` blocks, one
+//! per spin (`SpinLayout::Diagonal`); the flat index of a block is
+//! `k * 2 + spin`, and so is the index of the blocks `Core` returns.
+//!
+
+use kadanoffbaym::complex::Complex;
+use kadanoffbaym::linalg::DenseMat;
+
+use kadanoffbaym::types::{Contour, ContourGreen, Sign};
+
+use kadanoffbaym::types::MATSUBARA;
+
+use kadanoffbaym::observables::density_matrix;
+
+use crate::driver::SolverContext;
+use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, QPointIdx, SpinLayout};
+use crate::model::{Coupling, Lattice};
+use crate::sigma::{SelfEnergy, SolveError};
+
+use crate::greens::SPIN;
+
+use crate::driver::for_chunks;
+use crate::model::index;
+use crate::sigma::ladder::{block, block_mut, step_blocks};
+
+/// The shared pieces of the momentum-space approximations.
+#[derive(Clone, Debug)]
+pub(crate) struct Core {
+    /// The lattice.
+    lattice: Lattice,
+
+    /// The k vectors, in the order of the k points.
+    kvecs: Vec<Vec<f64>>,
+}
+
+impl Core {
+    /// The core of `lattice`.
+    pub(crate) fn new(lattice: &Lattice) -> Core {
+        let kvecs = (0..lattice.nk())
+            .map(|k| lattice.k_point(KPointIdx(k)))
+            .collect();
+        Core {
+            lattice: lattice.clone(),
+            kvecs,
+        }
+    }
+
+    /// The lattice.
+    pub(crate) fn lattice(&self) -> &Lattice {
+        &self.lattice
+    }
+
+    /// Number of k points.
+    pub(crate) fn nk(&self) -> usize {
+        self.kvecs.len()
+    }
+
+    /// The weight of a k point.
+    pub(crate) fn weight(&self) -> f64 {
+        self.lattice.weight()
+    }
+
+    /// The k vector of the k point `k`.
+    pub(crate) fn kvec(&self, k: usize) -> &[f64] {
+        &self.kvecs[k]
+    }
+
+    /// The k point `k - q`.
+    pub(crate) fn difference(&self, k: usize, q: usize) -> usize {
+        self.lattice
+            .grid()
+            .difference(KPointIdx(k), QPointIdx(q))
+            .raw()
+    }
+
+    /// An empty set of the layout of the Green's functions of the solver,
+    /// for the step blocks in the cell-periodic gauge.
+    pub(crate) fn cell_set(&self, contour: &Contour) -> GreenSet {
+        GreenSet::from_fn(
+            contour,
+            SpinLayout::Diagonal {
+                n_orb: self.lattice.n_site_orbitals(),
+            },
+            self.nk(),
+            |c, _, _| ContourGreen::new(c, Sign::Fermi, Complex::ZERO),
+        )
+    }
+
+    /// Writes the step `tstp` of `g` into `out` in the cell-periodic
+    /// gauge, `e^{i k . (tau_a - tau_b)} G^{a b}_k` element by element: the
+    /// gauge in which the blocks are periodic in `k`, so that a momentum
+    /// sum over the folded difference `k - q` is the Fourier transform of
+    /// an elementwise product in real space (trivial for one site per
+    /// cell).
+    pub(crate) fn cell_periodic_step(
+        &self,
+        tstp: i64,
+        threads: usize,
+        g: &GreenSet,
+        out: &mut GreenSet,
+    ) {
+        let s = self.lattice.n_site_orbitals();
+        let gs = g.as_slice();
+        for_chunks(threads, out.as_mut_slice(), |start, chunk| {
+            for (i, dst) in chunk.iter_mut().enumerate() {
+                let phase = self.cell_phase((start + i) / SPIN);
+                let src = &gs[start + i];
+                for (c, j, _, _) in step_blocks(tstp, src, 0) {
+                    let (x, y) = (block(src, c, j), block_mut(dst, c, j));
+                    for a in 0..s {
+                        for b in 0..s {
+                            y[a * s + b] = phase.get(a, b) * x[a * s + b];
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// Scales the step `tstp` of every block of `sigma` by the inverse
+    /// cell-periodic phases, back into the gauge of the solver.
+    pub(crate) fn restore_step(&self, tstp: i64, threads: usize, sigma: &mut GreenSet) {
+        let s = self.lattice.n_site_orbitals();
+        for_chunks(threads, sigma.as_mut_slice(), |start, chunk| {
+            for (i, dst) in chunk.iter_mut().enumerate() {
+                let phase = self.cell_phase((start + i) / SPIN);
+                for (c, j, _, _) in step_blocks(tstp, dst, 0) {
+                    let y = block_mut(dst, c, j);
+                    for a in 0..s {
+                        for b in 0..s {
+                            y[a * s + b] = phase.get(a, b).conj() * y[a * s + b];
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// The phases `e^{i k . (tau_a - tau_b)}` of the k point `k`.
+    fn cell_phase(&self, k: usize) -> DenseMat {
+        let (tau, kv) = (self.lattice.basis(), self.kvec(k));
+        let s = tau.len();
+        let mut p = DenseMat::zeros(s);
+        for a in 0..s {
+            for b in 0..s {
+                let theta: f64 = kv
+                    .iter()
+                    .zip(tau[a].iter().zip(tau[b].iter()))
+                    .map(|(x, (ta, tb))| x * (ta - tb))
+                    .sum();
+                p.set(a, b, Complex::new(theta.cos(), theta.sin()));
+            }
+        }
+        p
+    }
+
+    /// The couplings of the library step `tstp`: the initial values in
+    /// the Matsubara slot, otherwise the values at `tstp h`.
+    pub(crate) fn at(&self, tstp: i64, h: f64) -> impl Fn(&Coupling) -> f64 + '_ {
+        move |c: &Coupling| {
+            if tstp == MATSUBARA {
+                c.initial()
+            } else {
+                c.value(tstp as f64 * h)
+            }
+        }
+    }
+
+    /// `V(q)` of every k point at the step `tstp`.
+    pub(crate) fn v_all(&self, tstp: i64, h: f64) -> Vec<DenseMat> {
+        let at = self.at(tstp, h);
+        self.kvecs
+            .iter()
+            .map(|q| self.lattice.v_q(q, &at))
+            .collect()
+    }
+
+    /// The density matrices of every `(k, spin)` of the step `tstp` of
+    /// `g`.
+    pub(crate) fn rho_all(&self, threads: usize, g: &GreenSet, tstp: i64) -> Vec<DenseMat> {
+        let gs = g.as_slice();
+        let mut rho = vec![DenseMat::zeros(self.lattice.n_site_orbitals()); SPIN * self.nk()];
+        for_chunks(threads, rho.as_mut_slice(), |start, chunk| {
+            for (r, gb) in chunk.iter_mut().zip(gs[start..].iter()) {
+                *r = density_matrix(gb, tstp);
+            }
+        });
+        rho
+    }
+
+    /// The cell densities `n_sigma = sum_k w_k rho_{k sigma}` of the
+    /// density matrices of every `(k, spin)`.
+    pub(crate) fn densities(&self, rho: &[DenseMat]) -> [DenseMat; SPIN] {
+        let s = self.lattice.n_site_orbitals();
+        let mut n = [DenseMat::zeros(s), DenseMat::zeros(s)];
+        let w = self.weight();
+        for k in 0..self.nk() {
+            for spin in 0..SPIN {
+                let rho_k = &rho[k * SPIN + spin];
+                for a in 0..s {
+                    for b in 0..s {
+                        let x = n[spin].get(a, b) + rho_k.get(a, b).scale(w);
+                        n[spin].set(a, b, x);
+                    }
+                }
+            }
+        }
+        n
+    }
+
+    /// The Hartree-Fock blocks `Sigma^H + Sigma^F_k` of every `(k, spin)`
+    /// of the step `tstp` (section 4 of the theory document), from the
+    /// density matrices `rho[k * 2 + spin]` and the cell densities `n`.
+    pub(crate) fn hartree_fock(
+        &self,
+        tstp: i64,
+        h: f64,
+        threads: usize,
+        rho: &[DenseMat],
+        n: &[DenseMat; SPIN],
+    ) -> Vec<DenseMat> {
+        let s = self.lattice.n_site_orbitals();
+        let t = tstp as f64 * h;
+        let u = |a: usize| {
+            if tstp == MATSUBARA {
+                self.lattice.u_initial(a)
+            } else {
+                self.lattice.u_at(a, t)
+            }
+        };
+        let at = self.at(tstp, h);
+        let v0 = self.lattice.v_q(&vec![0.0; self.lattice.dim()], at);
+        let v = self.v_all(tstp, h);
+        let w = self.weight();
+        let mut out = vec![DenseMat::zeros(s); SPIN * self.nk()];
+        for_chunks(threads, out.as_mut_slice(), |start, chunk| {
+            for (i, block) in chunk.iter_mut().enumerate() {
+                let (k, spin) = ((start + i) / SPIN, (start + i) % SPIN);
+                // the Hartree field: U_a n_{-sigma, a} + sum_b V_ab(0) n_b
+                for a in 0..s {
+                    let mut field = u(a) * n[1 - spin].get(a, a).re;
+                    for b in 0..s {
+                        field += v0.get(a, b).re * (n[0].get(b, b).re + n[1].get(b, b).re);
+                    }
+                    block.set(a, a, Complex::new(field, 0.0));
+                }
+                // the Fock term: -sum_q w_q V_ab(q) rho_ab(k - q, sigma)
+                for q in 0..self.nk() {
+                    let rho_kq = &rho[self.difference(k, q) * SPIN + spin];
+                    for a in 0..s {
+                        for b in 0..s {
+                            let fock = -w * v[q].get(a, b).re * rho_kq.get(a, b).re;
+                            let x = block.get(a, b) + Complex::new(fock, 0.0);
+                            block.set(a, b, x);
+                        }
+                    }
+                }
+            }
+        });
+        out
+    }
+
+    /// The Hartree-Fock blocks of every `(k, spin)` of the step `tstp`
+    /// of `g`, and the density matrices they were built from.
+    pub(crate) fn hartree_fock_of_step(
+        &self,
+        ctx: &SolverContext,
+        g: &GreenSet,
+        tstp: i64,
+    ) -> (Vec<DenseMat>, Vec<DenseMat>) {
+        let threads = ctx.solver.threads;
+        let rho = self.rho_all(threads, g, tstp);
+        let n = self.densities(&rho);
+        (self.hartree_fock(tstp, ctx.hstep(), threads, &rho, &n), rho)
+    }
+}
+
+/// The Hartree-Fock approximation of the lattice in momentum space.
+#[derive(Clone, Debug)]
+pub struct KPointHartreeFock {
+    /// The shared core.
+    core: Core,
+
+    /// `Sigma^HF` of the library steps `0..=nt`, then the Matsubara slot,
+    /// per `(k, spin)`.
+    sigma: Vec<Vec<DenseMat>>,
+}
+
+impl KPointHartreeFock {
+    /// The approximation for `lattice` on a grid with `nt` real-time
+    /// steps.
+    pub fn new(lattice: &Lattice, nt: i64) -> KPointHartreeFock {
+        assert!(nt >= 1, "KPointHartreeFock: at least one real-time step");
+        let s = lattice.n_site_orbitals();
+        KPointHartreeFock {
+            core: Core::new(lattice),
+            sigma: vec![vec![DenseMat::zeros(s); SPIN * lattice.nk()]; nt as usize + 2],
+        }
+    }
+
+    /// The block of `Sigma^HF` of the k point `k` and the spin `spin`
+    /// written for the library step `tstp` (`MATSUBARA` for the
+    /// Matsubara slot) by the latest entry.
+    pub fn sigma_at(&self, tstp: i64, k: usize, spin: usize) -> &DenseMat {
+        &self.sigma[index(tstp, self.sigma.len())][k * SPIN + spin]
+    }
+
+    /// Writes the Hartree-Fock blocks of the step into `h_eff`, records
+    /// them and zeroes `sigma`.
+    fn write(
+        &mut self,
+        ctx: &SolverContext,
+        g: &GreenSet,
+        sigma: &mut GreenSet,
+        h_eff: &mut HamiltonianSet,
+        tstp: i64,
+    ) -> Result<(), SolveError> {
+        check_layout(&self.core, g, "KPointHartreeFock");
+        let (blocks, _) = self.core.hartree_fock_of_step(ctx, g, tstp);
+        add_blocks(h_eff, &blocks, tstp);
+        let i = index(tstp, self.sigma.len());
+        self.sigma[i] = blocks;
+        for sb in sigma.iter_mut() {
+            sb.set_zero();
+        }
+        Ok(())
+    }
+}
+
+impl SelfEnergy for KPointHartreeFock {
+    fn name(&self) -> &'static str {
+        "hf (k)"
+    }
+
+    fn matsubara(
+        &mut self,
+        ctx: &SolverContext,
+        g: &GreenSet,
+        sigma: &mut GreenSet,
+        h_eff: &mut HamiltonianSet,
+    ) -> Result<(), SolveError> {
+        self.write(ctx, g, sigma, h_eff, MATSUBARA)
+    }
+
+    fn start(
+        &mut self,
+        ctx: &SolverContext,
+        g: &GreenSet,
+        sigma: &mut GreenSet,
+        h_eff: &mut HamiltonianSet,
+    ) -> Result<(), SolveError> {
+        for tstp in 0..=ctx.order() {
+            self.write(ctx, g, sigma, h_eff, tstp)?;
+        }
+        Ok(())
+    }
+
+    fn step(
+        &mut self,
+        ctx: &SolverContext,
+        tstp: i64,
+        g: &GreenSet,
+        sigma: &mut GreenSet,
+        h_eff: &mut HamiltonianSet,
+    ) -> Result<(), SolveError> {
+        self.write(ctx, g, sigma, h_eff, tstp)
+    }
+
+    fn reset(&mut self) {}
+}
+
+/// Adds the blocks of every `(k, spin)` to `h_eff[tstp]`.
+pub(crate) fn add_blocks(h_eff: &mut HamiltonianSet, blocks: &[DenseMat], tstp: i64) {
+    for (hb, s) in h_eff.iter_mut().zip(blocks) {
+        for (x, y) in hb.block_mut(tstp).iter_mut().zip(s.raw()) {
+            *x += *y;
+        }
+    }
+}
+
+/// The instantaneous part of a step of an approximation with the
+/// Hartree-Fock block only (GW, the ladders): the blocks of every
+/// `(k, spin)` into `h_eff[tstp]` and the record `sigma_h` (the library
+/// steps `0..=nt`, then the Matsubara slot).
+pub(crate) fn instantaneous(
+    core: &Core,
+    ctx: &SolverContext,
+    tstp: i64,
+    g: &GreenSet,
+    h_eff: &mut HamiltonianSet,
+    sigma_h: &mut [Vec<DenseMat>],
+) {
+    let (blocks, _) = core.hartree_fock_of_step(ctx, g, tstp);
+    add_blocks(h_eff, &blocks, tstp);
+    let i = index(tstp, sigma_h.len());
+    sigma_h[i] = blocks;
+}
+
+/// Checks that `g` carries the layout of the lattice: two `n_so x n_so`
+/// blocks per k point, one per spin; panics otherwise (library API).
+pub(crate) fn check_layout(core: &Core, g: &GreenSet, name: &str) {
+    assert!(
+        g.layout()
+            == (SpinLayout::Diagonal {
+                n_orb: core.lattice().n_site_orbitals(),
+            })
+            && g.n_points() == core.nk(),
+        "{name}: the Green's functions must be two n_so x n_so blocks per k point of the lattice"
+    );
+}
