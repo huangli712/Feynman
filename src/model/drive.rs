@@ -26,6 +26,27 @@ pub enum DriveShape {
     Sin2,
 }
 
+impl DriveShape {
+    /// The shape named `name` in a configuration file.
+    pub fn from_name(name: &str) -> Option<DriveShape> {
+        match name {
+            "step" => Some(DriveShape::Step),
+            "linear" => Some(DriveShape::Linear),
+            "sin2" => Some(DriveShape::Sin2),
+            _ => None,
+        }
+    }
+
+    /// The name of the shape in a configuration file.
+    pub fn name(self) -> &'static str {
+        match self {
+            DriveShape::Step => "step",
+            DriveShape::Linear => "linear",
+            DriveShape::Sin2 => "sin2",
+        }
+    }
+}
+
 /// A drive of one coupling between the times `t0` and `t1`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Drive {
