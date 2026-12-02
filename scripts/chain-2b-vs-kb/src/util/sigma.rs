@@ -17,12 +17,12 @@ use kadanoffbaym::vie2::Vie2Workspace;
 
 use kadanoffbaym::vie2::{vie2_mat, vie2_start, vie2_timestep_ws};
 
-use feynman::driver::residual::Rows;
+use feynman::driver::Rows;
 use feynman::driver::{SolverContext, Stage};
 use feynman::greens::{GreenSet, HamiltonianSet, SpinLayout};
 use feynman::sigma::{SelfEnergy, SolveError};
 
-use feynman::driver::residual::vie2_residual;
+use feynman::driver::vie2_residual;
 
 /// `factor * g`, a new function.
 fn scaled(g: &ContourGreen, factor: f64) -> ContourGreen {

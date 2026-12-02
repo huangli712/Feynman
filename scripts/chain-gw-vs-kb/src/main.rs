@@ -121,7 +121,10 @@ fn compare(u: f64) {
         worst_e = worst_e.max((s.epot[k] - 2.0 * e[2]).abs());
         worst_e = worst_e.max((s.etot[k] - 2.0 * e[3]).abs());
     }
-    println!("U = {u}: n_bar = {n_free:.12}, mu of Feynman = {mu:.12}, steps compared: {}", occupation.len());
+    println!(
+        "U = {u}: n_bar = {n_free:.12}, mu of Feynman = {mu:.12}, steps compared: {}",
+        occupation.len()
+    );
     println!("  largest deviation of the site densities (per spin): {worst_n:.3e}");
     println!("  largest deviation of the energies (both spins):    {worst_e:.3e}");
 }
