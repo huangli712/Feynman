@@ -14,9 +14,7 @@ mod typed;
 mod value;
 
 pub use typed::{Config, MatsubaraSolver, Model, Output, Overrides, Preset, Solver};
-
 pub use value::Diag;
 
 pub use toml::parse;
-
 pub use typed::{default_threads, resolve};
