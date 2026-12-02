@@ -23,7 +23,7 @@
 //!
 
 mod born2;
-mod energy;
+mod core;
 mod error;
 mod gw;
 mod hf;
@@ -32,7 +32,7 @@ mod tph;
 mod tpp;
 
 pub use born2::SecondBorn;
-pub use energy::SelfEnergy;
+pub use core::SelfEnergy;
 pub use error::SolveError;
 pub use gw::GW;
 pub use hf::HartreeFock;

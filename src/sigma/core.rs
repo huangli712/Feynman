@@ -1,6 +1,6 @@
 //
 // Project : QuYuan (曲院)
-// File    : src/sigma/energy.rs
+// File    : src/sigma/core.rs
 // Author  : Li Huang (email: huangli at caep.cn)
 // Purpose : the self-energy trait
 //

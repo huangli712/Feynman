@@ -184,10 +184,14 @@ mod tests {
     use kadanoffbaym::equilibrium::from_ham;
 
     use crate::config::typed::{MatsubaraSolver, Solver};
-    use crate::driver::residual::{Rows, vie2_residual};
-    use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, SPIN, SpinLayout};
+    use crate::driver::residual::Rows;
+    use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
     use crate::model::{Cluster, Coupling};
     use crate::sigma::SecondBorn;
+
+    use crate::greens::SPIN;
+
+    use crate::driver::residual::vie2_residual;
 
     /// A dimer with hopping `t = 1` and the on-site `u` on both sites.
     fn dimer(u: Coupling) -> Cluster {
