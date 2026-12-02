@@ -128,7 +128,7 @@ fn accelerated_step(
     for (c, (xi, di)) in gamma.iter().zip(xs.iter().zip(&df)) {
         let c = Complex::new(*c, 0.0);
         for q in 0..out.len() {
-            out[q] = out[q] - c * ((xi[q] - x[q]) + w * di[q]);
+            out[q] -= c * ((xi[q] - x[q]) + w * di[q]);
         }
     }
     out.iter()
@@ -156,9 +156,11 @@ fn solve(a: &mut [Vec<f64>], b: &[f64]) -> Option<Vec<f64>> {
         a.swap(col, pivot);
         x.swap(col, pivot);
         for row in (col + 1)..n {
-            let factor = a[row][col] / a[col][col];
-            for c in col..n {
-                a[row][c] -= factor * a[col][c];
+            let (head, tail) = a.split_at_mut(row);
+            let factor = tail[0][col] / head[col][col];
+            let (pivot_row, this_row) = (&head[col], &mut tail[0]);
+            for (v, p) in this_row.iter_mut().zip(pivot_row).skip(col) {
+                *v -= factor * *p;
             }
             x[row] -= factor * x[col];
         }
@@ -232,10 +234,7 @@ mod tests {
         let got = Anderson::new(0).next(&x, &f, 0.25);
         let want = real(&[0.425, -0.65]);
         assert_eq!(got.len(), want.len());
-        assert!(got
-            .iter()
-            .zip(&want)
-            .all(|(p, q)| (*p - *q).abs() <= 1e-15));
+        assert!(got.iter().zip(&want).all(|(p, q)| (*p - *q).abs() <= 1e-15));
     }
 
     /// The gains of the symmetric Hartree-Fock solution of the Kanamori
@@ -250,8 +249,8 @@ mod tests {
         );
         let g = affine(&a, &b);
         assert!(iterate(0, 0.5, &g, &real(&[1.0, 1.0, 1.0]), 500).is_none());
-        let (steps, x) = iterate(5, 0.5, &g, &real(&[1.0, 1.0, 1.0]), 100)
-            .expect("the acceleration converges");
+        let (steps, x) =
+            iterate(5, 0.5, &g, &real(&[1.0, 1.0, 1.0]), 100).expect("the acceleration converges");
         assert!(steps <= 8, "{steps} steps");
         let fixed: Vec<Complex> = (0..3)
             .map(|i| Complex::new(b[i] / (1.0 - a[i * 3 + i]), 0.0))
@@ -271,8 +270,8 @@ mod tests {
         let a = [0.3, 0.2, -0.1, -0.4, 0.1, 0.3, 0.2, 0.5, -0.2];
         let b = [0.5, -0.3, 0.1];
         let g = affine(&a, &b);
-        let (steps, x) = iterate(3, 0.5, &g, &real(&[1.0, -1.0, 0.5]), 50)
-            .expect("the acceleration converges");
+        let (steps, x) =
+            iterate(3, 0.5, &g, &real(&[1.0, -1.0, 0.5]), 50).expect("the acceleration converges");
         assert!(steps <= 4, "{steps} steps");
         let residual: Vec<Complex> = g(&x).iter().zip(&x).map(|(p, q)| *p - *q).collect();
         assert!(sup(&residual) <= 1e-13);
@@ -302,7 +301,10 @@ mod tests {
         let (steps, x) = iterate(2, 0.5, &g, &real(&[1.0, 1.0]), 50).expect("converges");
         assert!(steps <= 6, "{steps} steps");
         let one = Complex::new(1.0, 0.0);
-        let fixed: Vec<Complex> = b.iter().map(|c| *c / (one - Complex::new(0.0, 0.5))).collect();
+        let fixed: Vec<Complex> = b
+            .iter()
+            .map(|c| *c / (one - Complex::new(0.0, 0.5)))
+            .collect();
         let difference = x
             .iter()
             .zip(&fixed)
