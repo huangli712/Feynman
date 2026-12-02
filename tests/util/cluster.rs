@@ -18,7 +18,7 @@ use kadanoffbaym::types::MATSUBARA;
 
 use kadanoffbaym::observables::density_matrix;
 
-use feynman::config::typed::{MatsubaraSolver, Solver};
+use feynman::config::{MatsubaraSolver, Solver};
 use feynman::driver::SolverContext;
 use feynman::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
 use feynman::model::Cluster;

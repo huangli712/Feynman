@@ -6,8 +6,17 @@
 //
 
 //! Configuration: TOML subset parser, profile merging and typed config.
+//! The modules are private; the public surface is re-exported here.
 
-pub mod merge;
-pub mod toml;
-pub mod typed;
-pub mod value;
+mod merge;
+mod toml;
+mod typed;
+mod value;
+
+pub use typed::{Config, MatsubaraSolver, Model, Output, Overrides, Preset, Solver};
+
+pub use value::Diag;
+
+pub use toml::parse;
+
+pub use typed::{default_threads, resolve};

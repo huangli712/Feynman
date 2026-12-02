@@ -369,7 +369,7 @@ mod tests {
     use kadanoffbaym::convolution::{bubble1, bubble2};
     use kadanoffbaym::equilibrium::from_ham;
 
-    use crate::config::typed::{MatsubaraSolver, Solver};
+    use crate::config::{MatsubaraSolver, Solver};
     use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
     use crate::model::{Cluster, Coupling, Drive};
 

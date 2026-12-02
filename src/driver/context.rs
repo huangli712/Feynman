@@ -11,7 +11,7 @@ use kadanoffbaym::base::MatsubaraMethod;
 use kadanoffbaym::types::Contour;
 use kadanoffbaym::weights::Integrator;
 
-use crate::config::typed::{MatsubaraSolver, Solver};
+use crate::config::{MatsubaraSolver, Solver};
 use crate::greens::HamiltonianSet;
 
 /// Everything an approximation needs to know about the run.

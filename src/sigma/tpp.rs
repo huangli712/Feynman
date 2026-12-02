@@ -214,7 +214,7 @@ mod tests {
     use kadanoffbaym::convolution::convolution;
     use kadanoffbaym::equilibrium::from_ham;
 
-    use crate::config::typed::{MatsubaraSolver, Solver};
+    use crate::config::{MatsubaraSolver, Solver};
     use crate::driver::residual::Rows;
     use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
     use crate::model::{Cluster, Coupling};

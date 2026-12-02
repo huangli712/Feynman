@@ -16,11 +16,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use feynman::config::typed::{Model, Overrides, Preset};
-use feynman::config::value::Diag;
+use feynman::config::{Diag, Model, Overrides, Preset};
 
-use feynman::config::toml::parse;
-use feynman::config::typed::resolve;
+use feynman::config::{parse, resolve};
 
 const USAGE: &str = "usage: feynman <cluster|lattice|holstein|hubbard-holstein|kanamori> <config.toml> \
                      [--profile quick|release] [--threads N] [--output-dir DIR]";

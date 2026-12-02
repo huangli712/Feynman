@@ -28,7 +28,7 @@ use kadanoffbaym::dyson::{dyson_mat, dyson_start, dyson_timestep_ws};
 use kadanoffbaym::equilibrium::{from_ham, from_ham_cf};
 use kadanoffbaym::math::extrapolate_timestep;
 
-use feynman::config::typed::{MatsubaraSolver, Solver};
+use feynman::config::{MatsubaraSolver, Solver};
 use feynman::driver::{DriverError, LogEvent, Phase, SolverContext, Stage};
 use feynman::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
 use feynman::sigma::{SelfEnergy, SolveError};

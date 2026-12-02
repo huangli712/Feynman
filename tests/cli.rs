@@ -18,7 +18,7 @@ use std::process::Output;
 use std::path::Path;
 use std::process::{Command, id};
 
-use feynman::config::typed::default_threads;
+use feynman::config::default_threads;
 
 const BIN: &str = env!("CARGO_BIN_EXE_feynman");
 

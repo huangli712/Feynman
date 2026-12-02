@@ -210,7 +210,7 @@ mod tests {
     use kadanoffbaym::types::{Contour, Sign};
     use kadanoffbaym::weights::Integrator;
 
-    use crate::config::typed::{MatsubaraSolver, Solver};
+    use crate::config::{MatsubaraSolver, Solver};
     use crate::greens::{KPointIdx, SpinLayout};
     use crate::model::Coupling;
 
