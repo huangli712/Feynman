@@ -12,7 +12,7 @@
 | `tmax` / `beta` | 1.0 / 2.0 | 2.0 / 4.0 |
 | 步长 `h` | 0.05 | 0.05 |
 | 积分阶数 `order` | 1–5 逐阶 | 1–5 逐阶 |
-| 迭代设置（用例 A–D） | 三段阈值 1e-13、最大次数 200、`mix = 1`、`step_mix = 1`、`residual_tol = 1e-10` | 同左 |
+| 迭代设置（用例 A–D） | 三段阈值 1e-13、最大次数 200、`mix = 1`、`step_mix = 1`、`residual_tol = 1e-10`（Anderson 记忆长度取缺省 5，用例 G 显式取 0） | 同左 |
 
 ## 公共输入
 
@@ -39,13 +39,14 @@
 | D | `tests/driver.rs::given_sigma_matches_library` | 公共输入，`Σ = 0.3 G0[Hb]` | 给定自能（与 `G` 无关） | 同 A，但传入同一给定 `Σ` | 同 A | 整个轮廓 | ≤ 1e-12，阶数 1–5；每段恰迭代一次即收敛 |
 | E | `tests/driver.rs::reset_after_matsubara` | 公共输入，`Σ = 0` | 记录调用的测试近似 | — | `reset()` 的调用次数与时机 | — | 恰在 Matsubara 段被接受后、启动块第一次求 `Σ` 之前调用一次 |
 | F | `tests/driver.rs::convergence_threshold_stops_loop` | 公共输入 | 自能按迭代序号按已知比例变化 | — | 三段各自的停止迭代与记录的误差 | — | 停在第一个 `err < tol` 的迭代，日志误差与参考值一致到 1e-15 |
-| G | `tests/driver.rs::mixing_preserves_equal_time_constraints` | 公共输入，`nt = 12`，`step_mix = 0.5`、`mix = 0.5`，最大次数均为 2 | 一个随调用次数线性增长、永不收敛的测试近似（分别卡在传播与 Matsubara 段），其余段见给定 `Σ = 0.3 G0[Hb]` | 库的 `dyson_mat`（同一 `Σ`） | 传播行两次混合后的 `ret(n,n)`、`less(0,n)` 与 `lmix(n,0)`；Matsubara 分量两次混合后的全部块 | 第一个传播行；整个 Matsubara 轴 | 混合公式 `g = mix * g_solved + (1 - mix) * g_old`：传播行 `ret(n,n) = -i`、`less(0,n) = -lmix(n,0)†` 到 1e-14；Matsubara 分量等于 `0.5 * g2 + 0.25 * g1`（`g1`、`g2` 是库对第 1、2 次调用的 `Σ` 的解）到 1e-15；两种情况都返回 `NotConverged`，带阶段、KB 步与迭代次数 2 |
+| G | `tests/driver.rs::mixing_preserves_equal_time_constraints` | 公共输入，`nt = 12`，`step_mix = 0.5`、`mix = 0.5`、`anderson = 0`，最大次数均为 2 | 一个随调用次数线性增长、永不收敛的测试近似（分别卡在传播与 Matsubara 段），其余段见给定 `Σ = 0.3 G0[Hb]` | 库的 `dyson_mat`（同一 `Σ`） | 传播行两次混合后的 `ret(n,n)`、`less(0,n)` 与 `lmix(n,0)`；Matsubara 分量两次混合后的全部块 | 第一个传播行；整个 Matsubara 轴 | 混合公式 `g = mix * g_solved + (1 - mix) * g_old`：传播行 `ret(n,n) = -i`、`less(0,n) = -lmix(n,0)†` 到 1e-14；Matsubara 分量等于 `0.5 * g2 + 0.25 * g1`（`g1`、`g2` 是库对第 1、2 次调用的 `Σ` 的解）到 1e-15；两种情况都返回 `NotConverged`，带阶段、KB 步与迭代次数 2 |
 | H | `tests/driver.rs::max_iterations_error_exit` | 公共输入，最大次数设为 2 | 三个不收敛的测试近似（分别卡在 Matsubara、启动块、传播） | — | 错误值 | — | 三种各返回 `NotConverged`，带阶段、KB 步、迭代序号、误差 |
 | I | `greens::tests::spin_layout_paths` | 合成网格 | — | — | 两种存储路径的块尺寸与指标往返 | — | 稠密：`idx = (site × n_orb + orb) × 2 + spin`；按自旋：每 k 点两块 `n_orb × n_orb`；判据真值表 |
 | J | `tests/cli.rs::solver_grid_violations` | 基础配置合法，预设或命令行覆盖后违规 | — | — | 退出码与诊断字段 | — | 退出码 1；诊断指向覆盖值的行；`ntau` 奇数、`ntau < order`、`nt < order` 各一例 |
 | K | `tests/driver.rs::auxiliary_residual_over_limit` | 公共输入，`nt = 12` | 带辅助量的测试近似：`X` 解 VIE2 `[1 + 0.2 G] * X = G0[Ha]`，`Σ = X`，每次内层求解后检查 `vie2_residual`；Matsubara 修正次数取 0 | 同一近似取 6 次修正 | 错误值 | — | 0 次修正返回内层残差超限错误（`Inner(Matsubara, 0)`，辅助量名 `X`，消息以 `Matsubara residual` 开头、以 `exceeds residual_tol 1.000000e-10` 结尾）；6 次修正时三段的内层残差都低于 `residual_tol`，驱动通过 |
 | L | `residual::tests::library_solution_residuals`（`src/driver/residual.rs` 文件内） | 公共输入 | — | 库的 `dyson()` 与 `vie2()` 的解（`vie2` 的核含外推的新行） | `lmix`（全部行）、`ret`（启动块左方程、传播行的内部列与最内 k 列）、`less`（传播列）、VIE2 的 `mat`/`ret`/`lmix`/`less` | 整个轮廓 | ≤ 1e-10，阶数 1–5 |
 | M | `residual::tests::report_only_floors`（`src/driver/residual.rs` 文件内） | 公共输入 | — | 同 L | Dyson 的 Matsubara 方程残差（三种方法）；启动块 `less` 的方程残差 | 整个轮廓 | 仅报告：记录库自身的误差底，不作判据 |
+| N | `tests/driver.rs::anderson_accelerates_the_matsubara_loop` | 公共输入，`nt = 12`，`mix = 0.5`，Matsubara 最大次数 100，启动最大次数 0（把运行截在启动块，只看 Matsubara 段） | 瞬时自能 `Σ_h = 4 ρ`（伙伴密度） | — | Matsubara 段的迭代误差序列与被接受迭代的非线性残差 | Matsubara 分量 | `anderson = 0`（纯线性混合）至少 40 次迭代（`(1 - mix)` 尾巴或不收敛）；`anderson = 5` 至多 25 次达到 `mats_tol`（实测 quick 20 次、release 18 次，约每步一个数量级），被接受迭代的残差 ≤ 1e-10，返回 `NotConverged { stage: Start, iterations: 0 }`。加速器本身见 `src/driver/anderson.rs` 文件内的单测（仿射不动点至多 `memory` 步、零残差原样返回、`memory = 0` 等于线性混合、记忆截断、带鞍点的非线性映射收敛） |
 
 ## 说明
 
