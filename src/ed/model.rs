@@ -5,11 +5,13 @@
 // Purpose : the interface shared by the exact-diagonalization models
 //
 
+//!
 //! The interface every exact-diagonalization model shares (`hubbard`,
 //! `kanamori`): the particle-number sectors of its spin-orbitals and the
 //! grand-canonical Hamiltonian `K` in every sector, the eigen-decomposition
 //! of a sector, and the matrix elements of the annihilation operators
 //! between the eigenstates of neighbouring sectors.
+//!
 
 use crate::ed::basis::Sector;
 
@@ -59,17 +61,28 @@ pub(crate) fn annihilation(
 }
 
 /// Rotates the raw inter-sector matrix `raw` (rows in the lower sector,
-/// columns in the upper one) into the eigenbases: `V_0^T raw V_1`.
+/// columns in the upper one) into the eigenbases: `V_0^T raw V_1`, in
+/// two matrix products.
 fn rotate(lower: &SectorEig, upper: &SectorEig, raw: &[f64]) -> Vec<f64> {
     let (n, m) = (lower.dim, upper.dim);
-    let mut out = vec![0.0; n * m];
+    // t = V_0^T raw
+    let mut t = vec![0.0; n * m];
     for i in 0..n {
         for j in 0..m {
             let mut x = 0.0;
             for p in 0..n {
-                for q in 0..m {
-                    x += lower.vectors[p * n + i] * raw[p * m + q] * upper.vectors[q * m + j];
-                }
+                x += lower.vectors[p * n + i] * raw[p * m + j];
+            }
+            t[i * m + j] = x;
+        }
+    }
+    // out = t V_1
+    let mut out = vec![0.0; n * m];
+    for i in 0..n {
+        for j in 0..m {
+            let mut x = 0.0;
+            for q in 0..m {
+                x += t[i * m + q] * upper.vectors[q * m + j];
             }
             out[i * m + j] = x;
         }

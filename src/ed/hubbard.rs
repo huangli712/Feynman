@@ -5,6 +5,7 @@
 // Purpose : the exact-diagonalization reference of the spin Hubbard cluster
 //
 
+//!
 //! Exact diagonalization of a spin Hubbard cluster of at most four sites
 //! (`docs/theory/born2.md`, section 5): the thermal state as the
 //! grand-canonical trace over the particle-number sectors, the
@@ -21,6 +22,7 @@
 //! `G_{a b}(tau) = - < T c_a(tau) c^dag_b(0) >` on `0 <= tau <= beta`,
 //! the convention of the library's Matsubara component, so that
 //! `rho_{a b} = < c^dag_b c_a > = -G_{a b}(beta)`.
+//!
 
 use crate::ed::basis::Sector;
 use crate::ed::model::{SectorEig, SectorModel};
@@ -264,10 +266,11 @@ impl ThermalState {
         let n = model.n_spin_orbitals();
         let mut rho = vec![0.0; n * n];
         for particles in 0..n {
-            for a in 0..n {
-                for b in 0..n {
-                    let (ca, cb) = (self.link(particles, a), self.link(particles, b));
-                    let (nm, nn) = (self.diag[particles].dim, self.diag[particles + 1].dim);
+            // the matrices < m | c_a | n > of every spin-orbital, built once
+            let links: Vec<Vec<f64>> = (0..n).map(|a| self.link(particles, a)).collect();
+            let (nm, nn) = (self.diag[particles].dim, self.diag[particles + 1].dim);
+            for (a, ca) in links.iter().enumerate() {
+                for (b, cb) in links.iter().enumerate() {
                     let mut x = 0.0;
                     for q in 0..nn {
                         for m in 0..nm {
