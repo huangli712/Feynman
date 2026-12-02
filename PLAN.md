@@ -347,7 +347,8 @@ P13 依赖 P8–P12；P14 依赖 P12；P15 依赖全部。P11 还直接依赖 P6
 | GW | 稠密自旋块（d = 4，二聚体） | 在位 `U`，显式自旋的 `d x d` 顶角矩阵 | 2 格点 | 驱动器 `G`、`Σ` 各 1 条 4×4 轮廓；GW 工作区 5 条玻色 4×4 轮廓（`P`、`F`、`F^cc`、`χ`、`δW`）加 VIE2 工作区 | 40/64 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `FEYNMAN_TEST_PROFILE=release cargo test --release --test gw golden_gw_chain_quench_converges`，峰值驻留由 `/usr/bin/time -v` 读出（含测试框架） | 2.1 s | 14.6 MB | KadanoffBaym `9ba596d` | 是（P5） |
 | TPP | 稠密自旋块（d = 4，二聚体） | 在位 `U`，自旋对角的 `d x d` 顶角矩阵 | 2 格点 | 驱动器 `G`、`Σ` 各 1 条 4×4 轮廓；梯子核心工作区 5 条玻色 4×4 轮廓（`Φ`、`F`、`F^cc`、`T`、`W`）加 VIE2 工作区 | 40/64 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `FEYNMAN_TEST_PROFILE=release cargo test --release --test tpp golden_tpp_chain_quench_converges`，峰值驻留由 `/usr/bin/time -v` 读出（含测试框架） | 2.3 s | 14.4 MB | KadanoffBaym `9ba596d` | 是（P6） |
 | TPH | 稠密自旋块（d = 4，二聚体） | 在位 `U`，自旋对角的 `d x d` 顶角矩阵 | 2 格点 | 同 TPP | 40/64 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `FEYNMAN_TEST_PROFILE=release cargo test --release --test tph golden_tph_chain_quench_converges`，同上 | 2.0 s | 14.3 MB | KadanoffBaym `9ba596d` | 是（P6） |
-| （待 P7 起继续填写） | | | | | | | | | | | | | | |
+| 2B（`U` 与 `V_ij`） | 稠密自旋块（d = 4，二聚体） | 在位 `U` 加键 `V_ij`，稠密 `d x d` 顶角矩阵 | 2 格点 | 驱动器 `G`、`Σ` 各 1 条 4×4 轮廓；2B 工作区 2 条玻色 4×4 轮廓（`P`、`W`） | 40/64 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `FEYNMAN_TEST_PROFILE=release cargo test --release --test vertex golden_with_v_converges`，峰值驻留由 `/usr/bin/time -v` 读出（含测试框架） | 0.6 s | 24.8 MB | KadanoffBaym `9ba596d` | 是（P7） |
+| （待 P8 起继续填写） | | | | | | | | | | | | | | |
 
 - 测量用例与降档规则：P9、P10 用同一个明确命名的测量用例（16×16、`nt = 400`）。分配前先按含工作区的峰值内存预检；预检超过预算时记录预检结果，并改测双方约定的缩小配置；发生降档时 P9、P10 用同一个替代配置，若只有 P10 的线程预检超预算，就在 P10 的缩小配置上重跑单线程基线，再报加速比。实测表里稠密自旋块的行要记下块维度。24 自旋轨道只作为输入边界验收，逐近似的可跑规模另列。
 - 多线程只缩短时间，不减少内存；每个线程另有独立的工作区。
@@ -464,6 +465,16 @@ shape = "linear"                        # 可选：step（缺省）| linear | si
 ```
 
 site-orbital 指标为 `site * orbitals + orbital`；`hopping.k`、`v.k` 按文件顺序计数。`onsite`、`u` 的长度与键的指标范围在同一张表内对照 `sites * orbitals` 校验；行内表里不允许混入其它键。其余子命令的模型表仍由负责阶段补齐。
+
+`[kanamori]` 表（P8 登记；`kanamori` 子命令的模型表，键与 `[cluster]` 相同，另加下面两个列表；`[cluster]` 不接受这两个列表和 `up.i`、`j.i` 两个驱动目标）：
+
+```toml
+[kanamori]
+up = [1.2, 1.2]                          # 可选，每个 site-orbital 一个浮点；缺省全 0
+j = [0.3, 0.3]                           # 可选，每个 site-orbital 一个浮点；缺省全 0
+```
+
+同一格点的一对轨道 `(m, m')` 取两个轨道 `U'`、`J` 的平均值；标准关系 `U' = U − 2J` 不强制，三者都是输入。`up`、`j` 的长度与 `onsite`、`u` 一样对照 `sites * orbitals` 校验；空表等价于没有 Kanamori 项的单个自由格点，所以 C.5 的最小输入仍有效。
 
 - 每个子命令必须带自己的模型表，不允许出现别的子命令的模型表：`cluster` 用 `[cluster]`，`lattice` 用 `[lattice]`，`holstein` 用 `[holstein]`，`hubbard-holstein` 用 `[hubbard-holstein]`，`kanamori` 用 `[kanamori]`。P0 阶段模型表可以为空。
 - 联合校验（P1，在合并后的有效配置上做）：`nt >= order`（启动块需要 `order` 个实时间步）；`ntau` 为偶数且 `ntau >= max(4, order)`（Matsubara 种子、启动块、时间步进与三种 Matsubara 求解方法共同的下界）。诊断指向合并后取值所在的行。
