@@ -1,0 +1,373 @@
+//
+// Project : QuYuan (曲院)
+// File    : tests/vertex.rs
+// Author  : Li Huang (email: huangli at caep.cn)
+// Purpose : acceptance cases of the non-local vertex (P7)
+//
+
+//! The acceptance cases of PLAN.md stage P7 (`docs/acceptance/p7-cases.md`):
+//! the Hartree-Fock, second Born and GW approximations through the
+//! density-density vertex of the on-site `U` and the non-local `V_ij`
+//! (`docs/theory/vertex.md`). Case R0 reproduces the golden standards of
+//! P3 and P5 through the vertex; cases S, C and C' check the stationarity
+//! of an undriven `V`-only cluster and the conservation after a quench of
+//! `V`, where the Fock term and the second-order exchange are active; case
+//! W checks the weak-coupling scaling in `V`; case G is the golden standard
+//! of a quench with both couplings, `tests/golden/p7-2v-chain-quench.txt`,
+//! written by `write_golden_with_v` (ignored).
+
+// the shared helpers of `util` are used in full by the other test binaries
+#![allow(dead_code, unused_imports)]
+
+mod util;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use kadanoffbaym::complex::Complex;
+
+use kadanoffbaym::types::MATSUBARA;
+
+use kadanoffbaym::io::fmt_g17;
+use kadanoffbaym::observables::density_matrix;
+
+use feynman::greens::GreenSet;
+use feynman::model::{Cluster, Coupling, Drive};
+use feynman::output::write_table;
+use feynman::sigma::{GW, HartreeFock, SecondBorn};
+
+use util::{HSTEP, K, Run, Solved, ZeroSelfEnergy, is_release};
+
+/// The golden standard of P3 (second Born).
+const GOLDEN_2B: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/golden/p3-2b-chain-quench.txt"
+);
+
+/// The golden standard of P5 (GW).
+const GOLDEN_GW: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/golden/p5-gw-chain-quench.txt"
+);
+
+/// The golden standard of P7 (second Born with `U` and `V`).
+const GOLDEN_V: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/golden/p7-2v-chain-quench.txt"
+);
+
+/// A dimer with hopping `t = 1`, the on-site `u` on both sites, the bond
+/// `v` between them (no bond when `None`) and `mu`.
+fn dimer(u: Coupling, v: Option<Coupling>, mu: f64) -> Cluster {
+    Cluster::new(
+        2,
+        1,
+        vec![Coupling::constant(0.0); 2],
+        vec![(0, 1, Coupling::constant(1.0))],
+        vec![u; 2],
+        v.map(|v| vec![(0, 1, v)]).unwrap_or_default(),
+        Coupling::constant(mu),
+    )
+    .unwrap()
+}
+
+/// The quench of the dimer with `U` and `V` both stepping from zero.
+fn quench(u1: f64, v1: f64, mu: f64) -> Cluster {
+    dimer(
+        Coupling::driven(0.0, u1, Drive::step(0.0)),
+        Some(Coupling::driven(0.0, v1, Drive::step(0.0))),
+        mu,
+    )
+}
+
+/// Solves `cluster` with the second Born on `run`.
+fn solve_2b(run: &Run, cluster: &Cluster) -> (GreenSet, GreenSet, SecondBorn) {
+    let mut born = SecondBorn::new(cluster, run.contour.nt, run.contour.dt());
+    let (g, sigma) = run.solve(&mut born);
+    (g, sigma, born)
+}
+
+/// Solves `cluster` with GW on `run`.
+fn solve_gw(run: &Run, cluster: &Cluster) -> (GreenSet, GreenSet, GW) {
+    let mut gw = GW::new(cluster, run.contour.nt, run.contour.dt());
+    let (g, sigma) = run.solve(&mut gw);
+    (g, sigma, gw)
+}
+
+/// The observables of a second Born run.
+fn series_2b(run: &Run, g: &GreenSet, sigma: &GreenSet, born: &SecondBorn) -> Solved {
+    Solved::new(run, g, sigma, &|tstp| born.sigma_hartree_at(tstp).clone())
+}
+
+/// The observables of a GW run.
+fn series_gw(run: &Run, g: &GreenSet, sigma: &GreenSet, gw: &GW) -> Solved {
+    Solved::new(run, g, sigma, &|tstp| gw.sigma_hartree_at(tstp).clone())
+}
+
+/// Solves `cluster` with Hartree-Fock: `G` and the observables.
+fn solve_hf(run: &Run, cluster: &Cluster) -> (GreenSet, Solved) {
+    let mut hf = HartreeFock::new(cluster, run.contour.nt);
+    let (g, _) = run.solve(&mut hf);
+    let sigma = run.greens();
+    let s = Solved::new(run, &g, &sigma, &|tstp| hf.sigma_at(tstp).clone());
+    (g, s)
+}
+
+/// The site density `n_{i sigma}(t)` of a library step.
+fn site_density(g: &GreenSet, tstp: i64, i: usize, sigma: usize) -> f64 {
+    let rho = density_matrix(g.get(K, 0), tstp);
+    rho.get(2 * i + sigma, 2 * i + sigma).re
+}
+
+/// The golden rows of a run on the grid of the quick profile: `t`, `N`,
+/// `E_kin`, `E_pot`, `E_tot`, `Re G^R_00(t, 0)` and `Im G^<_00(t, t)`.
+fn golden_rows(run: &Run, g: &GreenSet, s: &Solved) -> Vec<Vec<f64>> {
+    let gb = g.get(K, 0);
+    let mut rows = Vec::new();
+    for tstp in 0..=run.contour.nt {
+        let gret = gb.ret.block(gb.ret.idx(tstp, 0))[0].re;
+        let gless = gb.less.block(gb.less.idx(tstp, tstp))[0].im;
+        let k = tstp as usize;
+        rows.push(vec![
+            tstp as f64 * run.contour.dt(),
+            s.n[k],
+            s.ekin[k],
+            s.epot[k],
+            s.etot[k],
+            gret,
+            gless,
+        ]);
+    }
+    rows
+}
+
+/// The largest absolute difference between the rows and the golden
+/// standard at `path`.
+fn golden_difference(path: &str, rows: &[Vec<f64>]) -> f64 {
+    let text = fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("the golden standard {path} is missing: {e}"));
+    let expected: Vec<Vec<f64>> = text
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+        .map(|line| {
+            line.split_whitespace()
+                .map(|x| x.parse::<f64>().unwrap())
+                .collect()
+        })
+        .collect();
+    assert_eq!(rows.len(), expected.len(), "{path}");
+    let mut worst = 0.0f64;
+    for (x, y) in rows.iter().zip(&expected) {
+        assert_eq!(x.len(), y.len());
+        for (a, b) in x.iter().zip(y) {
+            worst = worst.max((a - b).abs());
+        }
+    }
+    worst
+}
+
+/// Case R0: the golden cases of P3 and P5, the dimer quench `U: 0 -> 2`
+/// at `mu = 1` with the on-site interaction only, are reproduced through
+/// the vertex matrix by the second Born and by GW.
+#[test]
+fn r0_onsite_goldens_through_the_vertex() {
+    if is_release() {
+        // the golden standards are quick-profile numbers
+        return;
+    }
+    let cluster = dimer(Coupling::driven(0.0, 2.0, Drive::step(0.0)), None, 1.0);
+    let run = Run::with_grid(&cluster, 4, 0.5, 20, 24, 5.0, HSTEP);
+    let (g, sigma, born) = solve_2b(&run, &cluster);
+    let s = series_2b(&run, &g, &sigma, &born);
+    let worst = golden_difference(GOLDEN_2B, &golden_rows(&run, &g, &s));
+    eprintln!("R0: golden standard of P3 through the vertex: {worst:.3e}");
+    assert!(worst <= 1e-12, "P3 golden: {worst:.3e}");
+    let (g, sigma, gw) = solve_gw(&run, &cluster);
+    let s = series_gw(&run, &g, &sigma, &gw);
+    let worst = golden_difference(GOLDEN_GW, &golden_rows(&run, &g, &s));
+    eprintln!("R0: golden standard of P5 through the vertex: {worst:.3e}");
+    assert!(worst <= 1e-12, "P5 golden: {worst:.3e}");
+}
+
+/// The stationarity of an undriven run: the largest drift of `N(t)` away
+/// from `N^M` and of `E_tot(t)` away from its first value, per particle,
+/// and of the site densities away from their Matsubara values.
+fn stationarity(run: &Run, g: &GreenSet, s: &Solved) -> (f64, f64, f64) {
+    let rho = density_matrix(g.get(K, 0), MATSUBARA);
+    let mut n_drift = 0.0f64;
+    let mut e_drift = 0.0f64;
+    let mut site_drift = 0.0f64;
+    for tstp in 0..=run.contour.nt {
+        let k = tstp as usize;
+        n_drift = n_drift.max((s.n[k] - s.n_m).abs() / s.n_m);
+        e_drift = e_drift.max((s.etot[k] - s.etot[0]).abs() / s.n_m);
+        for i in 0..2 {
+            for sigma in 0..2 {
+                let a = 2 * i + sigma;
+                let x = site_density(g, tstp, i, sigma);
+                site_drift = site_drift.max((x - rho.get(a, a).re).abs());
+            }
+        }
+    }
+    (n_drift, e_drift, site_drift)
+}
+
+/// Case S: a dimer with `U = 0`, `V = 0.5`, hopping `t = 1` at `mu = 1`
+/// and no drive is stationary under Hartree-Fock, the second Born and
+/// GW: the Matsubara self-energy and the real-time one describe the same
+/// state, so `N`, `E_tot` and the site densities stay at their Matsubara
+/// values up to the truncation error of the propagation.
+#[test]
+fn s_only_v_undriven_is_stationary() {
+    let cluster = dimer(Coupling::constant(0.0), Some(Coupling::constant(0.5)), 1.0);
+    let mut worst = (0.0f64, 0.0f64, 0.0f64);
+    for order in [2, 4] {
+        let run = Run::new(&cluster, order, 0.5);
+        let (g, s) = solve_hf(&run, &cluster);
+        let (dn, de, ds) = stationarity(&run, &g, &s);
+        eprintln!("S: HF order {order} |dN|/N {dn:.3e} |dE|/N {de:.3e} |dn_i| {ds:.3e}");
+        let (g, sigma, born) = solve_2b(&run, &cluster);
+        let s = series_2b(&run, &g, &sigma, &born);
+        let (dn, de, ds) = stationarity(&run, &g, &s);
+        eprintln!("S: 2B order {order} |dN|/N {dn:.3e} |dE|/N {de:.3e} |dn_i| {ds:.3e}");
+        worst = (worst.0.max(dn), worst.1.max(de), worst.2.max(ds));
+        let (g, sigma, gw) = solve_gw(&run, &cluster);
+        let s = series_gw(&run, &g, &sigma, &gw);
+        let (dn, de, ds) = stationarity(&run, &g, &s);
+        eprintln!("S: GW order {order} |dN|/N {dn:.3e} |dE|/N {de:.3e} |dn_i| {ds:.3e}");
+        worst = (worst.0.max(dn), worst.1.max(de), worst.2.max(ds));
+    }
+    eprintln!("S: worst {worst:?}");
+    let tol = if is_release() { 1e-4 } else { 5e-2 };
+    assert!(
+        worst.0 <= tol && worst.1 <= tol && worst.2 <= tol,
+        "worst {worst:?}"
+    );
+}
+
+/// Case C: with `U = 0` and `V: 0.2 -> 1.0` at `t = 0` (hopping `t = 1`,
+/// `mu = 1`: `rho` has inter-site elements, so the Fock term and the
+/// second-order exchange are active), the particle number and the total
+/// energy are conserved after the quench by Hartree-Fock, the second Born
+/// and GW.
+#[test]
+fn c_only_v_quench_conserves() {
+    let cluster = dimer(
+        Coupling::constant(0.0),
+        Some(Coupling::driven(0.2, 1.0, Drive::step(0.0))),
+        1.0,
+    );
+    let mut worst = (0.0f64, 0.0f64);
+    for order in [2, 4] {
+        let run = Run::new(&cluster, order, 0.5);
+        let (_, s) = solve_hf(&run, &cluster);
+        let (dn, de) = s.conservation(run.contour.dt(), 0.0);
+        eprintln!("C: HF order {order} |dN|/N {dn:.3e} |dE|/N {de:.3e}");
+        let (g, sigma, born) = solve_2b(&run, &cluster);
+        let s = series_2b(&run, &g, &sigma, &born);
+        let (dn, de) = s.conservation(run.contour.dt(), 0.0);
+        eprintln!("C: 2B order {order} |dN|/N {dn:.3e} |dE|/N {de:.3e}");
+        worst = (worst.0.max(dn), worst.1.max(de));
+        let (g, sigma, gw) = solve_gw(&run, &cluster);
+        let s = series_gw(&run, &g, &sigma, &gw);
+        let (dn, de) = s.conservation(run.contour.dt(), 0.0);
+        eprintln!("C: GW order {order} |dN|/N {dn:.3e} |dE|/N {de:.3e}");
+        worst = (worst.0.max(dn), worst.1.max(de));
+    }
+    eprintln!("C: worst {worst:?}");
+    assert!(worst.0 <= 5e-2 && worst.1 <= 5e-2, "worst {worst:?}");
+}
+
+/// Case C': as case C with both couplings, `U = 1` and `V: 0 -> 0.6`.
+#[test]
+fn c_prime_u_and_v_quench_conserves() {
+    let cluster = dimer(
+        Coupling::constant(1.0),
+        Some(Coupling::driven(0.0, 0.6, Drive::step(0.0))),
+        1.0,
+    );
+    for order in [2, 4] {
+        let run = Run::new(&cluster, order, 0.5);
+        let (g, sigma, born) = solve_2b(&run, &cluster);
+        let s = series_2b(&run, &g, &sigma, &born);
+        let (dn, de) = s.conservation(run.contour.dt(), 0.0);
+        eprintln!("C': 2B order {order} |dN|/N {dn:.3e} |dE|/N {de:.3e}");
+        assert!(
+            dn <= 5e-3 && de <= 5e-3,
+            "2B order {order}: {dn:.3e} {de:.3e}"
+        );
+        let (g, sigma, gw) = solve_gw(&run, &cluster);
+        let s = series_gw(&run, &g, &sigma, &gw);
+        let (dn, de) = s.conservation(run.contour.dt(), 0.0);
+        eprintln!("C': GW order {order} |dN|/N {dn:.3e} |dE|/N {de:.3e}");
+        assert!(
+            dn <= 5e-3 && de <= 5e-3,
+            "GW order {order}: {dn:.3e} {de:.3e}"
+        );
+    }
+}
+
+/// Case W: with `U = 0` and a constant `V`, the correlated density
+/// correction of the second Born, the difference to the
+/// self-consistent Hartree-Fock density, scales as `V^2` at weak coupling.
+#[test]
+fn w_weak_coupling_with_v() {
+    let mut correction = Vec::new();
+    for v in [0.05, 0.1] {
+        let cluster = dimer(Coupling::constant(0.0), Some(Coupling::constant(v)), 1.3);
+        let run = Run::new(&cluster, 2, 0.5);
+        let (g, sigma, born) = solve_2b(&run, &cluster);
+        let n_born = series_2b(&run, &g, &sigma, &born).n_m;
+        let (_, s) = solve_hf(&run, &cluster);
+        let n_hf = s.n_m;
+        correction.push((n_born - n_hf) / (v * v));
+    }
+    let (c1, c2) = (correction[1], correction[0]);
+    eprintln!("W: (n_2B - n_HF)/V^2 at V = 0.1: {c1:.6}, at V = 0.05: {c2:.6}");
+    assert!(((c1 - c2) / c2).abs() < 0.1, "{c1} vs {c2}");
+}
+
+/// Case G: the golden standard of the quick profile, the dimer quench
+/// `U: 0 -> 0.5`, `V: 0 -> 0.5` at `mu = 1` with the second Born, is
+/// reproduced.
+#[test]
+fn g_golden_with_v() {
+    if is_release() {
+        return;
+    }
+    let cluster = quench(0.5, 0.5, 1.0);
+    let run = Run::with_grid(&cluster, 4, 0.5, 20, 24, 5.0, HSTEP);
+    let (g, sigma, born) = solve_2b(&run, &cluster);
+    let s = series_2b(&run, &g, &sigma, &born);
+    let worst = golden_difference(GOLDEN_V, &golden_rows(&run, &g, &s));
+    eprintln!("G: golden standard with V reproduced to {worst:.3e}");
+    assert!(worst <= 1e-12, "golden standard: {worst:.3e}");
+}
+
+/// Writes the golden standard of the quick profile (ignored; the file is
+/// updated only with the consent of the user).
+#[test]
+#[ignore]
+fn write_golden_with_v() {
+    let cluster = quench(0.5, 0.5, 1.0);
+    let run = Run::with_grid(&cluster, 4, 0.5, 20, 24, 5.0, HSTEP);
+    let (g, sigma, born) = solve_2b(&run, &cluster);
+    let s = series_2b(&run, &g, &sigma, &born);
+    let path = PathBuf::from(GOLDEN_V);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    write_table(
+        &path,
+        &["t", "n", "ekin", "epot", "etot", "gret_00", "gless_00"],
+        &golden_rows(&run, &g, &s),
+    )
+    .unwrap();
+}
+
+/// The run of the golden case with `V` converges in the release profile
+/// too.
+#[test]
+fn golden_with_v_converges() {
+    let cluster = quench(0.5, 0.5, 1.0);
+    let run = Run::new(&cluster, 4, 0.5);
+    let _ = solve_2b(&run, &cluster);
+}

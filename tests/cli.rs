@@ -547,3 +547,108 @@ fn missing_config_path() {
     let out = run(&["cluster"]);
     assert_usage_error(&out, "expected a subcommand and a configuration file");
 }
+
+// --- P7: the typed [cluster] table ---
+
+#[test]
+fn cluster_table_is_accepted() {
+    let path = scratch(
+        "cluster-full",
+        &format!(
+            "[cluster]\nsites = 2\norbitals = 1\nonsite = [-0.5, 0.0]\n\
+             hopping = [{{ i = 0, j = 1, t = 1.0 }}]\nu = [2.0, 2.0]\n\
+             v = [{{ i = 0, j = 1, v = 0.5 }}]\nmu = 1.0\n\
+             [[cluster.drive]]\ntarget = \"u.0\"\nv1 = 0.0\nt0 = 0.0\n\
+             [[cluster.drive]]\ntarget = \"v.0\"\nv1 = 1.0\nt0 = 0.0\nt1 = 0.5\n\
+             shape = \"sin2\"\n{SOLVER}"
+        ),
+    );
+    let out = run(&["cluster", path.as_str(), "--threads", "2"]);
+    assert_eq!(exit_code(&out), 0, "{}", text(&out));
+    assert_eq!(stdout(&out), expected_summary("cluster", "base", 2, "out"));
+}
+
+#[test]
+fn cluster_bond_and_length_errors() {
+    let path = scratch(
+        "cluster-bond",
+        &format!("[cluster]\nsites = 2\nv = [{{ i = 1, j = 0, v = 0.5 }}]\n{SOLVER}"),
+    );
+    let out = run(&["cluster", path.as_str()]);
+    assert_config_error(&out, &["cluster.v.0: expected i < j, found 1, 0"]);
+
+    let path = scratch(
+        "cluster-length",
+        &format!("[cluster]\nsites = 1\nu = [1.0, 2.0]\n{SOLVER}"),
+    );
+    let out = run(&["cluster", path.as_str()]);
+    assert_config_error(&out, &["cluster.u (line 3): expected 1 entries, found 2"]);
+
+    let path = scratch(
+        "cluster-range",
+        &format!("[cluster]\nsites = 2\nhopping = [{{ i = 0, j = 3, t = 1.0 }}]\n{SOLVER}"),
+    );
+    let out = run(&["cluster", path.as_str()]);
+    assert_config_error(
+        &out,
+        &["cluster.hopping.0: site-orbital 3 out of range: the cluster has 2 site-orbitals"],
+    );
+}
+
+#[test]
+fn cluster_drive_errors() {
+    let path = scratch(
+        "cluster-target",
+        &format!(
+            "[cluster]\nsites = 1\nu = [1.0]\n[[cluster.drive]]\ntarget = \"x.0\"\n\
+             v1 = 0.0\nt0 = 0.0\n{SOLVER}"
+        ),
+    );
+    let out = run(&["cluster", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "cluster.drive.0.target (line 5): expected onsite.i | hopping.k | u.i | v.k | mu, found \"x.0\"",
+        ],
+    );
+
+    let path = scratch(
+        "cluster-step",
+        &format!(
+            "[cluster]\nsites = 1\nu = [1.0]\n[[cluster.drive]]\ntarget = \"u.0\"\n\
+             v1 = 0.0\nt0 = 0.0\nt1 = 1.0\n{SOLVER}"
+        ),
+    );
+    let out = run(&["cluster", path.as_str()]);
+    assert_config_error(
+        &out,
+        &["cluster.drive.0.t1 (line 8): a step has no end time"],
+    );
+
+    let path = scratch(
+        "cluster-ramp",
+        &format!(
+            "[cluster]\nsites = 1\nu = [1.0]\n[[cluster.drive]]\ntarget = \"u.0\"\n\
+             v1 = 0.0\nt0 = 1.0\nt1 = 1.0\nshape = \"sin2\"\n{SOLVER}"
+        ),
+    );
+    let out = run(&["cluster", path.as_str()]);
+    assert_config_error(&out, &["cluster.drive.0.t1: a sin2 ramp needs t1 > t0"]);
+}
+
+#[test]
+fn profile_may_override_the_cluster_table() {
+    let path = scratch(
+        "cluster-profile",
+        &format!(
+            "[cluster]\nsites = 2\nu = [2.0, 2.0]\nmu = 1.0\n{SOLVER}\n\
+             [profile.quick.cluster]\nu = [1.0, 1.0]\n"
+        ),
+    );
+    let out = run(&["cluster", path.as_str()]);
+    assert_eq!(exit_code(&out), 0, "{}", text(&out));
+    assert_eq!(
+        stdout(&out),
+        expected_summary("cluster", "quick", default_threads(), "out")
+    );
+}

@@ -24,7 +24,7 @@ use feynman::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
 use feynman::model::Cluster;
 use feynman::sigma::SelfEnergy;
 
-use super::input::{HSTEP, is_release};
+use super::input::{is_release, HSTEP};
 
 use feynman::driver::solve_with_sigma;
 use feynman::observables::{drift, energy, particle_number};

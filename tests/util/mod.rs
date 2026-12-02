@@ -20,9 +20,9 @@ pub use sigma::{AuxiliarySelfEnergy, GivenSelfEnergy, NonConvergingSelfEnergy, Z
 
 // each test binary uses a subset of the helpers
 #[allow(unused_imports)]
-pub use cluster::{K, grid};
+pub use cluster::{grid, K};
 #[allow(unused_imports)]
 pub use input::{
-    HSTEP, MU, ham_a, is_release, max_abs_difference, test_grid, test_sigma,
-    time_dependent_hamiltonian,
+    ham_a, is_release, max_abs_difference, test_grid, test_sigma, time_dependent_hamiltonian,
+    HSTEP, MU,
 };

@@ -150,12 +150,12 @@ impl SelfEnergy for HartreeFock {
 mod tests {
     use super::*;
 
-    use kadanoffbaym::complex::Complex;
-    use kadanoffbaym::types::{Contour, Sign};
-    use kadanoffbaym::weights::Integrator;
     use crate::config::{MatsubaraSolver, Solver};
     use crate::greens::{KPointIdx, SpinLayout};
     use crate::model::Coupling;
+    use kadanoffbaym::complex::Complex;
+    use kadanoffbaym::types::{Contour, Sign};
+    use kadanoffbaym::weights::Integrator;
 
     /// A dimer with `U = 1.3` on both sites and `V = 0.4` between them.
     fn dimer() -> Cluster {

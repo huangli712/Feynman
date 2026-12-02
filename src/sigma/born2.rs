@@ -291,7 +291,14 @@ fn second_order_step(
     screen(tstp, p, vertex, w);
     clear_step(tstp, sigma);
     bubble2_step(tstp, sigma, g, g, w, w, sigma_pairs, Complex::new(1.0, 0.0));
-    exchange_step(tstp, sigma, g, exchange_pairs, vertex, Complex::new(-1.0, 0.0));
+    exchange_step(
+        tstp,
+        sigma,
+        g,
+        exchange_pairs,
+        vertex,
+        Complex::new(if tstp == MATSUBARA { 1.0 } else { -1.0 }, 0.0),
+    );
 }
 
 #[cfg(test)]
@@ -580,9 +587,7 @@ mod tests {
         if tstp == MATSUBARA {
             approx.matsubara(ctx, g, &mut sigma, &mut h_eff).unwrap();
         } else {
-            approx
-                .step(ctx, tstp, g, &mut sigma, &mut h_eff)
-                .unwrap();
+            approx.step(ctx, tstp, g, &mut sigma, &mut h_eff).unwrap();
         }
         (sigma, approx.sigma_hartree_at(tstp).clone())
     }
@@ -758,10 +763,7 @@ mod tests {
             }
         }
         // the exchange term is active with a finite V on the random input
-        let cluster = dimer_with_v(
-            Coupling::constant(1.2),
-            Coupling::constant(0.7),
-        );
+        let cluster = dimer_with_v(Coupling::constant(1.2), Coupling::constant(0.7));
         let vertex = Vertex::new(&cluster, 3, 0.1);
         let d = 4;
         let (mut p, mut w) = (
@@ -799,7 +801,10 @@ mod tests {
         }
         let exchange = distance(&with, &without);
         eprintln!("exchange term on the random input: {exchange:.3e}");
-        assert!(exchange > 1e-3, "the exchange term is missing: {exchange:.3e}");
+        assert!(
+            exchange > 1e-3,
+            "the exchange term is missing: {exchange:.3e}"
+        );
         // the pairs of the exchange: every spin-orbital is bonded to its
         // on-site partner and to both spins of the other site, 4 x 3 = 12
         // bonded entries, 12 x 12 pairs

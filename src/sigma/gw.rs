@@ -189,9 +189,9 @@ mod tests {
 
     use crate::greens::SPIN;
 
-    use kadanoffbaym::types::MATSUBARA;
     use crate::driver::residual::vie2_residual;
     use crate::sigma::ladder::vertex_spin_flip;
+    use kadanoffbaym::types::MATSUBARA;
 
     /// A dimer with hopping `t = 1` and the on-site `u` on both sites.
     fn dimer(u: Coupling) -> Cluster {

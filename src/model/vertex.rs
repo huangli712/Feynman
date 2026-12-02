@@ -275,8 +275,8 @@ mod tests {
         for i in 0..2 {
             for sp in 0..2 {
                 let a = 2 * i + sp;
-                let want = Complex::new(u, 0.0) * rho.get(a ^ 1, a ^ 1)
-                    + Complex::new(x * n(1 - i), 0.0);
+                let want =
+                    Complex::new(u, 0.0) * rho.get(a ^ 1, a ^ 1) + Complex::new(x * n(1 - i), 0.0);
                 assert!((s.get(a, a) - want).abs() < 1e-14, "({a},{a})");
             }
         }
@@ -291,13 +291,17 @@ mod tests {
         }
         // the Hartree-Fock energy: 1/2 Tr[Sigma rho] against the Wick form
         let w = cluster.interaction(0.25);
-        let tr: Complex = (0..4).map(|a| (0..4).map(|b| s2.get(a, b) * rho.get(b, a)).sum()).sum();
+        let tr: Complex = (0..4)
+            .map(|a| (0..4).map(|b| s2.get(a, b) * rho.get(b, a)).sum())
+            .sum();
         let site_density = |p: usize| n(p);
         let mut e = 0.0;
         for p in 0..2 {
             for q in 0..2 {
                 let exchange: f64 = (0..SPIN)
-                    .map(|sp| (rho.get(2 * p + sp, 2 * q + sp) * rho.get(2 * q + sp, 2 * p + sp)).re)
+                    .map(|sp| {
+                        (rho.get(2 * p + sp, 2 * q + sp) * rho.get(2 * q + sp, 2 * p + sp)).re
+                    })
                     .sum();
                 e += 0.5 * w.get(p, q).re * (site_density(p) * site_density(q) - exchange);
             }

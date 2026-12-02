@@ -118,13 +118,7 @@ impl LadderCore {
 
     /// The core of the per-step channel `vertex` and the Hartree-Fock
     /// vertex `hf`: the records of `nt + 2` steps.
-    fn assemble(
-        nt: i64,
-        name: &str,
-        d: usize,
-        vertex: Vec<DenseMat>,
-        hf: Vertex,
-    ) -> LadderCore {
+    fn assemble(nt: i64, name: &str, d: usize, vertex: Vec<DenseMat>, hf: Vertex) -> LadderCore {
         assert!(
             vertex.len() == nt as usize + 2,
             "{name}: the channel vertex needs {} steps, got {}",

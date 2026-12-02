@@ -443,6 +443,28 @@ residual_tol = 1e-8      # 可选，> 0；缺省 1e-8
 dir = "out"       # 字符串，缺省 "out"
 ```
 
+`[cluster]` 表（P7 登记；每个键都可选，空表等价于 `mu = 0` 的单个自由格点，所以 C.5 的最小输入仍有效）：
+
+```toml
+[cluster]
+sites = 2                              # 可选，整数 >= 1；缺省 1
+orbitals = 1                           # 可选，整数 >= 1；缺省 1
+onsite = [0.0, 0.0]                    # 可选，每个 site-orbital 一个浮点；缺省全 0
+hopping = [{ i = 0, j = 1, t = 1.0 }]  # 可选，行内表数组 { i, j, t }，i < j
+u = [2.0, 2.0]                         # 可选，每个 site-orbital 一个浮点；缺省全 0
+v = [{ i = 0, j = 1, v = 0.5 }]        # 可选，行内表数组 { i, j, v }，i < j
+mu = 1.0                               # 可选，浮点；缺省 0
+
+[[cluster.drive]]                      # 可选，表数组，每个驱动一个表
+target = "u.0"                         # 必填：onsite.i | hopping.k | u.i | v.k | mu
+v1 = 0.0                                # 必填，浮点，驱动后的值
+t0 = 0.0                                # 必填，浮点，驱动起点
+t1 = 0.5                                # 斜坡必填；step 不允许
+shape = "linear"                        # 可选：step（缺省）| linear | sin2
+```
+
+site-orbital 指标为 `site * orbitals + orbital`；`hopping.k`、`v.k` 按文件顺序计数。`onsite`、`u` 的长度与键的指标范围在同一张表内对照 `sites * orbitals` 校验；行内表里不允许混入其它键。其余子命令的模型表仍由负责阶段补齐。
+
 - 每个子命令必须带自己的模型表，不允许出现别的子命令的模型表：`cluster` 用 `[cluster]`，`lattice` 用 `[lattice]`，`holstein` 用 `[holstein]`，`hubbard-holstein` 用 `[hubbard-holstein]`，`kanamori` 用 `[kanamori]`。P0 阶段模型表可以为空。
 - 联合校验（P1，在合并后的有效配置上做）：`nt >= order`（启动块需要 `order` 个实时间步）；`ntau` 为偶数且 `ntau >= max(4, order)`（Matsubara 种子、启动块、时间步进与三种 Matsubara 求解方法共同的下界）。诊断指向合并后取值所在的行。
 - 求解默认值由 P1 定稿并登记在上面的 `[solver]` 中：三个收敛阈值 `mats_tol`、`start_tol`、`step_tol` 缺省 1e-10；最大迭代次数 `mats_max_iter` 缺省 200，`start_max_iter` 与 `step_max_iter` 缺省 100；Matsubara 求解方法 `method` 缺省 `fixpoint`；混合参数 `mix`（Matsubara 段）缺省 0.5，`step_mix`（传播段的校正迭代）缺省 1.0，即不混合；残差阈值 `residual_tol` 缺省 1e-8。求解阶数没有缺省值，必须显式填写。
