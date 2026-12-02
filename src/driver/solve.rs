@@ -20,11 +20,14 @@ use kadanoffbaym::dyson::{dyson_mat, dyson_start, dyson_timestep_ws};
 use kadanoffbaym::equilibrium::from_mat_k;
 use kadanoffbaym::math::extrapolate_timestep;
 
+use crate::driver::anderson::Anderson;
 use crate::driver::{DriverError, LogEvent, Phase, SolverContext, Stage};
 use crate::greens::{GreenSet, HamiltonianSet};
 use crate::sigma::{SelfEnergy, SolveError};
 
-use crate::driver::{KB_MATSUBARA, library_step};
+use crate::driver::KB_MATSUBARA;
+
+use crate::driver::library_step;
 
 /// Tolerance of the conjugate-gradient Matsubara solver of the library
 /// (the fixpoint and Fourier methods take no tolerance).
@@ -66,6 +69,30 @@ fn mix(g: &mut GreenSet, old: &mut GreenSet, tstp: i64, alpha: f64) {
 fn copy_at(dst: &mut GreenSet, src: &GreenSet, tstp: i64) {
     for (d, s) in dst.iter_mut().zip(src.iter()) {
         d.memcpy_from_at(tstp, s);
+    }
+}
+
+/// The Matsubara component of `g` as a flat vector, block after block
+/// and point after point.
+fn matsubara_vector(g: &GreenSet) -> Vec<Complex> {
+    let mut v = Vec::new();
+    for gb in g.iter() {
+        for r in 0..=gb.ntau as usize {
+            v.extend_from_slice(gb.mat.block(r));
+        }
+    }
+    v
+}
+
+/// Writes the flat vector `v` into the Matsubara component of `g`.
+fn set_matsubara_vector(g: &mut GreenSet, v: &[Complex]) {
+    let mut i = 0;
+    for gb in g.iter_mut() {
+        for r in 0..=gb.ntau as usize {
+            let n = gb.size1 * gb.size2;
+            gb.mat.block_mut(r).copy_from_slice(&v[i..i + n]);
+            i += n;
+        }
     }
 }
 
@@ -142,7 +169,8 @@ pub fn solve_with_sigma(
     let mut residual;
     let mut converged;
 
-    // --- 1. the Matsubara loop, with mixing ---
+    // --- 1. the Matsubara loop: the linear mixing, accelerated ---
+    let mut accelerator = Anderson::new(s.anderson.max(0) as usize);
     converged = false;
     for iter in 0..s.mats_max_iter {
         copy_hamiltonian_at(&mut h_eff, ctx.h, MATSUBARA..=MATSUBARA);
@@ -176,8 +204,20 @@ pub fn solve_with_sigma(
             converged = true;
             break;
         }
-        mix(g, &mut g_old, MATSUBARA, s.mix);
-        copy_at(&mut g_old, g, MATSUBARA);
+        if s.anderson > 0 {
+            // the residual of the input iterate and the accelerated step
+            let x = matsubara_vector(&g_old);
+            let f: Vec<Complex> = matsubara_vector(g)
+                .iter()
+                .zip(&x)
+                .map(|(a, b)| *a - *b)
+                .collect();
+            set_matsubara_vector(g, &accelerator.next(&x, &f, s.mix));
+            copy_at(&mut g_old, g, MATSUBARA);
+        } else {
+            mix(g, &mut g_old, MATSUBARA, s.mix);
+            copy_at(&mut g_old, g, MATSUBARA);
+        }
     }
     if !converged {
         return Err(DriverError::NotConverged {

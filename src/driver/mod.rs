@@ -6,6 +6,7 @@
 //           block and the predictor-corrector propagation
 //
 
+//!
 //! The self-consistent driver of any `SelfEnergy` implementation, in the
 //! three stages of PLAN.md section 4.2, and the equation residuals of the
 //! library solvers.
@@ -13,7 +14,9 @@
 //! *Remarks* : *Stages*
 //!
 //! 1. The Matsubara loop: `Sigma^M[G^M]` and `dyson_mat` alternate, with
-//!    linear mixing, until the change of `G^M` is below `mats_tol`.
+//!    the Anderson acceleration on the base of the linear mixing `mix`
+//!    (`anderson.rs`; `anderson = 0` keeps the linear mixing alone),
+//!    until the change of `G^M` is below `mats_tol`.
 //! 2. The start-up block, the KB steps `1..=k+1` (library steps
 //!    `0..=k`): the block is initialized from the Matsubara result with
 //!    `from_mat_k`, then `dyson_start` is iterated until the change of
@@ -43,7 +46,9 @@
 //!
 //! One `DysonWorkspace` per block serves the whole propagation; the
 //! library caches no input blocks in it, so it needs no reset.
+//!
 
+mod anderson;
 mod context;
 mod error;
 mod event;
