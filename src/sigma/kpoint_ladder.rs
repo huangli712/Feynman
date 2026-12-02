@@ -1,0 +1,511 @@
+//
+// Project : QuYuan (曲院)
+// File    : src/sigma/kpoint_ladder.rs
+// Author  : Li Huang (email: huangli at caep.cn)
+// Purpose : the shared core of the momentum-space T-matrix approximations
+//
+
+//!
+//! The shared core of the T-matrix approximations in momentum space
+//! (`docs/theory/kpoint_ladder.md`): the particle-particle and the
+//! particle-hole ladders of the on-site interaction, written in terms of
+//! one channel (the bubble, the sign of the ladder equation and the
+//! self-energy contraction). With the momentum-space Green's function
+//! in the cell-periodic gauge, the bubbles at the momentum `q` of spin
+//! `sigma` are
+//!
+//! ```math
+//! Phi_{q sigma} = -i sum_k w_k G_{k sigma}(1, 2) G_{q - k, -sigma}(1, 2),  (pp)
+//! Psi_{q sigma} = -i sum_k w_k G_{k sigma}(1, 2) G_{k - q, -sigma}(2, 1),  (ph)
+//! ```
+//!
+//! the ladder `T = Q + s Q U T` of the sign `s` solved by the VIE2 of the
+//! library through the kernels and the screening of `ladder.rs` (the same
+//! functions as the cluster ladders), `W = U T U`, and the self-energy
+//!
+//! ```math
+//! Sigma_{k sigma} = i sum_q w_q W_{q sigma}(1, 2) G_{q - k, -sigma}(2, 1),  (pp)
+//! Sigma_{k sigma} = i sum_q w_q W_{q sigma}(1, 2) G_{k - q, -sigma}(1, 2),  (ph)
+//! ```
+//!
+//! elementwise in the site-orbitals of the cell. The instantaneous part
+//! is the Hartree-Fock block of the momentum-space Hartree-Fock.
+//!
+//! *Remarks* : *Workspace*
+//!
+//! Five bosonic sets, one block per `(q, spin)`: the bubble, the kernel,
+//! its partner, the solution and the screened ladder, and the
+//! cell-periodic copy of the step. The time stepping of a `(q, spin)`
+//! needs the whole history of its own kernel and solution, so nothing is
+//! shared between the channels: the k points run in parallel, one chunk
+//! per thread with its own VIE2 workspace of the library
+//! (`threading.rs`), reset before every propagation solve.
+//!
+
+use std::ops::RangeInclusive;
+
+use kadanoffbaym::complex::Complex;
+use kadanoffbaym::linalg::DenseMat;
+use kadanoffbaym::types::{ContourGreen, Sign};
+use kadanoffbaym::vie2::Vie2Workspace;
+
+use kadanoffbaym::types::MATSUBARA;
+
+use kadanoffbaym::vie2::{vie2_mat, vie2_start, vie2_timestep_ws};
+
+use crate::driver::SolverContext;
+use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
+use crate::kernels::Pair;
+use crate::model::Lattice;
+use crate::sigma::SolveError;
+use crate::sigma::kpoint_hf::Core;
+
+use crate::greens::SPIN;
+
+use crate::driver::{for_chunks, for_chunks_with, n_chunks};
+use crate::kernels::{bubble1_step, bubble2_lines_step, clear_step};
+use crate::model::index;
+use crate::sigma::kpoint_hf::{check_layout, instantaneous};
+use crate::sigma::ladder::{kernels, screen};
+
+/// The number of preconditioned residual corrections of `vie2_mat`: the
+/// Matsubara residual of the ladder is at the rounding level.
+const NFIXPOINT: i64 = 12;
+
+/// The stage of the VIE2 solve.
+#[derive(Clone, Copy)]
+enum Solve {
+    /// The Matsubara component.
+    Matsubara,
+
+    /// The start-up block `0..=k`.
+    Start,
+
+    /// A propagation step.
+    Step,
+}
+
+/// The ladder channel of an approximation.
+#[derive(Clone, Copy)]
+pub(crate) enum Channel {
+    /// The particle-particle channel: the pair bubble, the sign `+1`.
+    Pair,
+
+    /// The particle-hole channel: the particle-hole bubble, the sign `-1`.
+    Hole,
+}
+
+impl Channel {
+    /// The sign of the ladder kernel `F = s Q U`: `+1` for the
+    /// particle-particle channel, `-1` for the particle-hole channel.
+    fn sign(self) -> f64 {
+        match self {
+            Channel::Pair => 1.0,
+            Channel::Hole => -1.0,
+        }
+    }
+}
+
+/// The bosonic sets of every `(q, spin)` and the cell-periodic copy of
+/// the step.
+struct Workspace {
+    /// The bubble `Q`, the source of the ladder equation.
+    source: GreenSet,
+
+    /// The kernel `F = s Q U`.
+    kernel: GreenSet,
+
+    /// The partner `F^cc = s U Q` of the kernel.
+    kernel_cc: GreenSet,
+
+    /// The solution `T` of the ladder equation.
+    solution: GreenSet,
+
+    /// The screened ladder `W = U T U`.
+    screened: GreenSet,
+
+    /// The VIE2 workspaces of the library, one per chunk of k points.
+    vie2: Vec<Vie2Workspace>,
+
+    /// The step blocks of `g` in the cell-periodic gauge.
+    cell: GreenSet,
+}
+
+impl Workspace {
+    /// The sets on a block contour of the site-orbitals of the lattice.
+    fn new(ctx: &SolverContext, core: &Core) -> Workspace {
+        let build = || {
+            GreenSet::from_fn(
+                ctx.contour,
+                SpinLayout::Diagonal {
+                    n_orb: core.lattice().n_site_orbitals(),
+                },
+                core.nk(),
+                |c, _, _| ContourGreen::new(c, Sign::Bose, Complex::ZERO),
+            )
+        };
+        Workspace {
+            source: build(),
+            kernel: build(),
+            kernel_cc: build(),
+            solution: build(),
+            screened: build(),
+            vie2: (0..n_chunks(ctx.solver.threads, SPIN * core.nk()))
+                .map(|_| {
+                    Vie2Workspace::new(
+                        ctx.order(),
+                        core.lattice().n_site_orbitals(),
+                        ctx.contour.ntau as usize,
+                    )
+                })
+                .collect(),
+            cell: core.cell_set(ctx.contour),
+        }
+    }
+
+    /// The bubble and the kernel of the steps `tstps` and the solve of
+    /// the stage, then the screened ladder of the steps, for every
+    /// `(q, spin)` in parallel (the start-up block builds `0..=k` and
+    /// screens all of them; a propagation step does both for its step
+    /// alone).
+    #[allow(clippy::too_many_arguments)]
+    fn channels(
+        &mut self,
+        tstps: RangeInclusive<i64>,
+        stage: Solve,
+        ctx: &SolverContext,
+        core: &Core,
+        channel: Channel,
+        pairs: &[Pair],
+        vertex: &[DenseMat],
+    ) {
+        let Workspace {
+            source,
+            kernel,
+            kernel_cc,
+            solution,
+            screened,
+            vie2,
+            cell,
+        } = self;
+        let (cell, threads) = (&*cell, ctx.solver.threads);
+        // the five bosonic blocks of every `(q, spin)`, channel by channel
+        let mut blocks: Vec<_> = source
+            .as_mut_slice()
+            .iter_mut()
+            .zip(kernel.as_mut_slice())
+            .zip(kernel_cc.as_mut_slice())
+            .zip(solution.as_mut_slice())
+            .zip(screened.as_mut_slice())
+            .collect();
+        for_chunks_with(threads, &mut blocks, vie2, |q0, chunk, vie2| {
+            for (offset, ((((b, f), fcc), t), w)) in chunk.iter_mut().enumerate() {
+                let i = q0 + offset;
+                let (q, spin) = (i / SPIN, i % SPIN);
+                for tstp in tstps.clone() {
+                    bubble(tstp, core, channel, pairs, cell, b, q, spin);
+                    kernels(tstp, b, vertex, channel.sign(), f, fcc);
+                }
+                solve(*tstps.end(), ctx, stage, t, f, fcc, b, vie2);
+                for tstp in tstps.clone() {
+                    screen(tstp, t, vertex, w);
+                }
+            }
+        });
+    }
+}
+
+/// The T-matrix approximation of the channel `channel` in momentum
+/// space; the approximations `kpoint_tpp.rs` and `kpoint_tph.rs` wrap
+/// it.
+pub(crate) struct Ladder {
+    /// The shared core.
+    core: Core,
+
+    /// The ladder channel.
+    channel: Channel,
+
+    /// The name of the approximation in the messages.
+    name: &'static str,
+
+    /// The on-site vertex `U(t)`, a diagonal block per step record (the
+    /// library steps `0..=nt`, then the initial values).
+    vertex: Vec<DenseMat>,
+
+    /// The elementwise pairs of the site-orbitals of the bubbles and of
+    /// the self-energy contraction.
+    pairs: Vec<Pair>,
+
+    /// The bosonic sets; allocated at the first entry.
+    workspace: Option<Workspace>,
+
+    /// `Sigma^HF` of the library steps `0..=nt`, then the Matsubara
+    /// slot, per `(k, spin)`; recorded for the energy observables.
+    sigma_h: Vec<Vec<DenseMat>>,
+}
+
+impl Ladder {
+    /// The core for `lattice` on a grid with `nt` real-time steps of
+    /// `hstep`; panics when the lattice has a non-local `V` term, whose
+    /// ladder channel is not delivered.
+    pub(crate) fn new(
+        lattice: &Lattice,
+        nt: i64,
+        hstep: f64,
+        channel: Channel,
+        name: &'static str,
+    ) -> Ladder {
+        assert!(nt >= 1, "{name}: at least one real-time step");
+        assert!(
+            !lattice.has_v(),
+            "{name}: the lattice has a non-local V term, whose ladder channel is not delivered (docs/theory/kpoint_ladder.md)"
+        );
+        let core = Core::new(lattice);
+        let s = lattice.n_site_orbitals();
+        let vertex = (0..=nt)
+            .chain([MATSUBARA])
+            .map(|tstp| {
+                let mut d = DenseMat::zeros(s);
+                for a in 0..s {
+                    let ua = if tstp == MATSUBARA {
+                        lattice.u_initial(a)
+                    } else {
+                        lattice.u_at(a, tstp as f64 * hstep)
+                    };
+                    d.set(a, a, Complex::new(ua, 0.0));
+                }
+                d
+            })
+            .collect();
+        let mut pairs = Vec::with_capacity(s * s);
+        for a in 0..s {
+            for b in 0..s {
+                pairs.push(Pair {
+                    c1: a,
+                    c2: b,
+                    a1: a,
+                    a2: b,
+                    b1: a,
+                    b2: b,
+                });
+            }
+        }
+        Ladder {
+            core,
+            channel,
+            name,
+            vertex,
+            pairs,
+            workspace: None,
+            sigma_h: vec![vec![DenseMat::zeros(s); SPIN * lattice.nk()]; nt as usize + 2],
+        }
+    }
+
+    /// The block of `Sigma^HF` of the k point `k` and the spin `spin`
+    /// written for the library step `tstp` (`MATSUBARA` for the
+    /// Matsubara slot) by the latest entry.
+    pub(crate) fn sigma_at(&self, tstp: i64, k: usize, spin: usize) -> &DenseMat {
+        &self.sigma_h[index(tstp, self.sigma_h.len())][k * SPIN + spin]
+    }
+
+    /// Allocates the workspace at the first entry.
+    fn prepare(&mut self, ctx: &SolverContext, g: &GreenSet) {
+        check_layout(&self.core, g, self.name);
+        if self.workspace.is_none() {
+            self.workspace = Some(Workspace::new(ctx, &self.core));
+        }
+    }
+
+    /// The entries of a run in terms of the steps whose cell-periodic
+    /// copy is made before the solve (`tstps`) and the stage: the
+    /// channels, then the self-energy contraction of every step, the
+    /// restoration of the gauge and the instantaneous part.
+    fn write(
+        &mut self,
+        ctx: &SolverContext,
+        tstps: RangeInclusive<i64>,
+        stage: Solve,
+        g: &GreenSet,
+        sigma: &mut GreenSet,
+        h_eff: &mut HamiltonianSet,
+    ) -> Result<(), SolveError> {
+        self.prepare(ctx, g);
+        let Ladder {
+            core,
+            channel,
+            vertex,
+            pairs,
+            workspace,
+            sigma_h,
+            ..
+        } = self;
+        let ws = workspace.as_mut().expect("the workspace is allocated");
+        let threads = ctx.solver.threads;
+        for tstp in tstps.clone() {
+            core.cell_periodic_step(tstp, threads, g, &mut ws.cell);
+        }
+        ws.channels(tstps.clone(), stage, ctx, core, *channel, pairs, vertex);
+        for tstp in tstps {
+            contract(
+                tstp,
+                core,
+                threads,
+                *channel,
+                pairs,
+                &ws.cell,
+                sigma,
+                &ws.screened,
+            );
+            core.restore_step(tstp, threads, sigma);
+            instantaneous(core, ctx, tstp, g, h_eff, sigma_h);
+        }
+        Ok(())
+    }
+
+    /// The Matsubara entry.
+    pub(crate) fn matsubara(
+        &mut self,
+        ctx: &SolverContext,
+        g: &GreenSet,
+        sigma: &mut GreenSet,
+        h_eff: &mut HamiltonianSet,
+    ) -> Result<(), SolveError> {
+        self.write(
+            ctx,
+            MATSUBARA..=MATSUBARA,
+            Solve::Matsubara,
+            g,
+            sigma,
+            h_eff,
+        )
+    }
+
+    /// The start-up steps `0..=k`.
+    pub(crate) fn start(
+        &mut self,
+        ctx: &SolverContext,
+        g: &GreenSet,
+        sigma: &mut GreenSet,
+        h_eff: &mut HamiltonianSet,
+    ) -> Result<(), SolveError> {
+        self.write(ctx, 0..=ctx.order(), Solve::Start, g, sigma, h_eff)
+    }
+
+    /// A propagation step.
+    pub(crate) fn step(
+        &mut self,
+        ctx: &SolverContext,
+        tstp: i64,
+        g: &GreenSet,
+        sigma: &mut GreenSet,
+        h_eff: &mut HamiltonianSet,
+    ) -> Result<(), SolveError> {
+        self.write(ctx, tstp..=tstp, Solve::Step, g, sigma, h_eff)
+    }
+}
+
+/// The bubble of the channel at the k point `q` and the spin `spin` on
+/// the step `tstp`: `-i sum_k w_k G_{k spin}(1, 2)` times the
+/// opposite-spin line at `(q - k, (1, 2))` (particle-particle) or at
+/// `(k - q, (2, 1))` (particle-hole), into `b`.
+#[allow(clippy::too_many_arguments)]
+fn bubble(
+    tstp: i64,
+    core: &Core,
+    channel: Channel,
+    pairs: &[Pair],
+    cell: &GreenSet,
+    b: &mut ContourGreen,
+    q: usize,
+    spin: usize,
+) {
+    clear_step(tstp, b);
+    let alpha = Complex::new(-core.weight(), 0.0);
+    for k in 0..core.nk() {
+        let other = match channel {
+            Channel::Pair => core.difference(q, k),
+            Channel::Hole => core.difference(k, q),
+        };
+        let a = cell.get(KPointIdx(k), spin);
+        let c = cell.get(KPointIdx(other), SPIN - 1 - spin);
+        match channel {
+            Channel::Pair => bubble2_lines_step(tstp, b, a, a, c, c, pairs, alpha),
+            Channel::Hole => bubble1_step(tstp, b, a, a, c, c, pairs, alpha),
+        }
+    }
+}
+
+/// The solution `T` of the step: one VIE2 of the library.
+#[allow(clippy::too_many_arguments)]
+fn solve(
+    tstp: i64,
+    ctx: &SolverContext,
+    stage: Solve,
+    t: &mut ContourGreen,
+    f: &ContourGreen,
+    fcc: &ContourGreen,
+    b: &ContourGreen,
+    vie2: &mut Vie2Workspace,
+) {
+    let (beta, h) = (ctx.solver.beta, ctx.hstep());
+    match stage {
+        Solve::Matsubara => {
+            vie2_mat(
+                t,
+                f,
+                fcc,
+                b,
+                beta,
+                ctx.integ,
+                ctx.method(),
+                NFIXPOINT,
+                ctx.solver.mats_max_iter,
+                ctx.solver.mats_tol,
+            );
+        }
+        Solve::Start => vie2_start(t, f, fcc, b, tstp, beta, h),
+        Solve::Step => {
+            vie2.reset();
+            vie2_timestep_ws(tstp, t, f, fcc, b, ctx.integ, beta, h, vie2);
+        }
+    }
+}
+
+/// The two-time self-energy of every `(k, spin)` on the step `tstp`:
+/// `i sum_q w_q W_{q sigma}(1, 2)` times the opposite-spin line at
+/// `(q - k, (2, 1))` (particle-particle) or at `(k - q, (1, 2))`
+/// (particle-hole), elementwise in the site-orbitals; the `(k, spin)`
+/// in parallel.
+#[allow(clippy::too_many_arguments)]
+fn contract(
+    tstp: i64,
+    core: &Core,
+    threads: usize,
+    channel: Channel,
+    pairs: &[Pair],
+    cell: &GreenSet,
+    sigma: &mut GreenSet,
+    screened: &GreenSet,
+) {
+    let (nk, weight) = (core.nk(), core.weight());
+    let gs = cell.as_slice();
+    let alpha = Complex::new(weight, 0.0);
+    for_chunks(threads, sigma.as_mut_slice(), |start, chunk| {
+        for (i, sb) in chunk.iter_mut().enumerate() {
+            let (k, spin) = ((start + i) / SPIN, (start + i) % SPIN);
+            clear_step(tstp, sb);
+            for q in 0..nk {
+                let other = match channel {
+                    Channel::Pair => core.difference(q, k),
+                    Channel::Hole => core.difference(k, q),
+                };
+                let gb = &gs[other * SPIN + (SPIN - 1 - spin)];
+                let wq = screened.get(KPointIdx(q), spin);
+                match channel {
+                    Channel::Pair => bubble1_step(tstp, sb, wq, wq, gb, gb, pairs, alpha),
+                    Channel::Hole => bubble2_lines_step(tstp, sb, gb, gb, wq, wq, pairs, alpha),
+                }
+            }
+        }
+    });
+}
