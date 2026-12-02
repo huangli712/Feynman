@@ -1,0 +1,836 @@
+//
+// Project : QuYuan (曲院)
+// File    : src/model/lattice.rs
+// Author  : Li Huang (email: huangli at caep.cn)
+// Purpose : the k-space lattice model
+//
+
+//!
+//! The translation-invariant lattice in momentum space
+//! (`docs/theory/lattice.md`): a Bravais lattice with a basis and
+//! orbitals, the uniform Gamma-centered k grid, the Bloch Hamiltonian with
+//! the Peierls phase of a pulse, the momentum-space interactions and the
+//! Gregory integral of the pulse.
+//!
+//! *Remarks* : *Index*
+//!
+//! The site-orbital index of a cell is `site * orbitals + orbital`, the
+//! block of one spin channel at a k point. A hopping term or a bond is
+//! listed once with the lattice vector `r` (in units of the lattice
+//! vectors) from the cell of its first end to the cell of its second end;
+//! the hermitian-conjugate term is implied. The phases carry the whole
+//! displacement `R + tau_b - tau_a` (the periodic gauge), so the basis
+//! positions enter `h_k`.
+//!
+
+use std::error::Error;
+use std::fmt::{Display, Formatter, Result as FmtResult};
+
+use std::f64::consts::PI;
+
+use kadanoffbaym::complex::Complex;
+use kadanoffbaym::linalg::DenseMat;
+use kadanoffbaym::types::{Contour, TimeFunction};
+use kadanoffbaym::weights::Integrator;
+
+use kadanoffbaym::types::MATSUBARA;
+
+use crate::greens::{KPointIdx, MomentumGrid};
+use crate::model::Coupling;
+
+/// One hopping term or one non-local density-density bond: the
+/// site-orbital `a` of the cell `0`, the site-orbital `b` of the cell
+/// `r` and the amplitude.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Term {
+    /// The site-orbital of the first end, `site * orbitals + orbital`.
+    pub a: usize,
+
+    /// The site-orbital of the second end.
+    pub b: usize,
+
+    /// The lattice vector to the cell of the second end, in units of the
+    /// lattice vectors.
+    pub r: Vec<i64>,
+
+    /// The amplitude `t(t)` of a hopping or `v(t)` of a bond.
+    pub c: Coupling,
+}
+
+/// The Peierls pulse along the first Cartesian axis (`docs/theory/lattice.md`,
+/// section 2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pulse {
+    /// The field amplitude `E0`.
+    pub e0: f64,
+
+    /// The frequency `omega`.
+    pub omega: f64,
+
+    /// The center `t0` of the envelope.
+    pub t0: f64,
+
+    /// The width `w` of the envelope.
+    pub width: f64,
+}
+
+impl Pulse {
+    /// The field `E(t) = E0 exp(-((t - t0) / w)^2) sin(omega (t - t0))`.
+    pub fn field(&self, t: f64) -> f64 {
+        let x = (t - self.t0) / self.width;
+        self.e0 * (-x * x).exp() * (self.omega * (t - self.t0)).sin()
+    }
+}
+
+/// A problem of the definition of a lattice.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LatticeError {
+    /// The grid has no axis.
+    EmptyGrid,
+
+    /// The number of lattice vectors is not the dimension.
+    VectorsCount {
+        /// The dimension.
+        dim: usize,
+
+        /// The number of vectors.
+        len: usize,
+    },
+
+    /// A lattice vector has the wrong length.
+    VectorShape {
+        /// The vector.
+        i: usize,
+
+        /// Its length.
+        len: usize,
+
+        /// The dimension.
+        dim: usize,
+    },
+
+    /// The lattice vectors are (numerically) singular.
+    SingularVectors,
+
+    /// The basis has no site.
+    EmptyBasis,
+
+    /// A basis position has the wrong length.
+    BasisShape {
+        /// The site.
+        alpha: usize,
+
+        /// The length.
+        len: usize,
+
+        /// The dimension.
+        dim: usize,
+    },
+
+    /// A lattice vector of a term has the wrong length.
+    TermShape {
+        /// The term.
+        i: usize,
+
+        /// The length.
+        len: usize,
+
+        /// The dimension.
+        dim: usize,
+    },
+
+    /// A list has the wrong number of entries.
+    LengthMismatch {
+        /// The list.
+        name: &'static str,
+
+        /// Its length.
+        len: usize,
+
+        /// The expected number.
+        n: usize,
+    },
+
+    /// A term reaches a site-orbital out of range.
+    TermOutOfRange {
+        /// The term.
+        i: usize,
+    },
+
+    /// A term joins a site-orbital to itself in the same cell.
+    DegenerateTerm {
+        /// The term.
+        i: usize,
+    },
+}
+
+impl Display for LatticeError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        match self {
+            LatticeError::EmptyGrid => write!(f, "the k grid has no axis"),
+            LatticeError::VectorsCount { dim, len } => {
+                write!(f, "expected {dim} lattice vectors, found {len}")
+            }
+            LatticeError::VectorShape { i, len, dim } => {
+                write!(f, "lattice vector {i} has {len} components, expected {dim}")
+            }
+            LatticeError::SingularVectors => write!(f, "the lattice vectors are singular"),
+            LatticeError::EmptyBasis => write!(f, "the basis has no site"),
+            LatticeError::BasisShape { alpha, len, dim } => {
+                write!(
+                    f,
+                    "basis position {alpha} has {len} components, expected {dim}"
+                )
+            }
+            LatticeError::TermShape { i, len, dim } => {
+                write!(
+                    f,
+                    "term {i} has a lattice vector of {len} components, expected {dim}"
+                )
+            }
+            LatticeError::LengthMismatch { name, len, n } => {
+                write!(f, "{name} has {len} entries, expected {n}")
+            }
+            LatticeError::TermOutOfRange { i } => {
+                write!(f, "term {i} reaches a site-orbital out of range")
+            }
+            LatticeError::DegenerateTerm { i } => {
+                write!(
+                    f,
+                    "term {i} joins a site-orbital to itself in the same cell"
+                )
+            }
+        }
+    }
+}
+
+impl Error for LatticeError {}
+
+/// The translation-invariant lattice.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lattice {
+    /// Points per axis of the k grid.
+    dims: Vec<usize>,
+
+    /// The lattice vectors `a_i`.
+    vectors: Vec<Vec<f64>>,
+
+    /// The reciprocal vectors `b_j`, `a_i . b_j = 2 pi delta_ij`.
+    reciprocal: Vec<Vec<f64>>,
+
+    /// The positions `tau_alpha` of the basis sites.
+    basis: Vec<Vec<f64>>,
+
+    /// Orbitals per site.
+    n_orb: usize,
+
+    /// The on-site energies `eps_i(t)`, per site-orbital.
+    eps: Vec<Coupling>,
+
+    /// The hopping terms.
+    hopping: Vec<Term>,
+
+    /// The on-site interactions `U_i(t)`, per site-orbital.
+    u: Vec<Coupling>,
+
+    /// The non-local density-density bonds.
+    v: Vec<Term>,
+
+    /// The chemical potential `mu(t)`; `v0` is the `mu0` of the solvers.
+    mu: Coupling,
+
+    /// The Peierls pulse.
+    pulse: Option<Pulse>,
+}
+
+impl Lattice {
+    /// Assembles a lattice; `eps` and `u` have one entry per
+    /// site-orbital, every term joins two site-orbitals in range and
+    /// never a site-orbital to itself in the same cell.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        dims: Vec<usize>,
+        vectors: Vec<Vec<f64>>,
+        basis: Vec<Vec<f64>>,
+        n_orb: usize,
+        eps: Vec<Coupling>,
+        hopping: Vec<Term>,
+        u: Vec<Coupling>,
+        v: Vec<Term>,
+        mu: Coupling,
+    ) -> Result<Lattice, LatticeError> {
+        if dims.is_empty() {
+            return Err(LatticeError::EmptyGrid);
+        }
+        let dim = dims.len();
+        if vectors.len() != dim {
+            return Err(LatticeError::VectorsCount {
+                dim,
+                len: vectors.len(),
+            });
+        }
+        for (i, a) in vectors.iter().enumerate() {
+            if a.len() != dim {
+                return Err(LatticeError::VectorShape {
+                    i,
+                    len: a.len(),
+                    dim,
+                });
+            }
+        }
+        let inverse = inverse(&vectors).ok_or(LatticeError::SingularVectors)?;
+        let reciprocal = (0..dim)
+            .map(|j| (0..dim).map(|x| 2.0 * PI * inverse[x][j]).collect())
+            .collect();
+        if basis.is_empty() {
+            return Err(LatticeError::EmptyBasis);
+        }
+        for (alpha, tau) in basis.iter().enumerate() {
+            if tau.len() != dim {
+                return Err(LatticeError::BasisShape {
+                    alpha,
+                    len: tau.len(),
+                    dim,
+                });
+            }
+        }
+        assert!(n_orb >= 1, "Lattice: at least one orbital, got {n_orb}");
+        let n = basis.len() * n_orb;
+        for (name, len) in [("eps", eps.len()), ("u", u.len())] {
+            if len != n {
+                return Err(LatticeError::LengthMismatch { name, len, n });
+            }
+        }
+        for (i, term) in hopping.iter().chain(v.iter()).enumerate() {
+            if term.r.len() != dim {
+                return Err(LatticeError::TermShape {
+                    i,
+                    len: term.r.len(),
+                    dim,
+                });
+            }
+            if term.a >= n || term.b >= n {
+                return Err(LatticeError::TermOutOfRange { i });
+            }
+            if term.a == term.b && term.r.iter().all(|&x| x == 0) {
+                return Err(LatticeError::DegenerateTerm { i });
+            }
+        }
+        Ok(Lattice {
+            dims,
+            vectors,
+            reciprocal,
+            basis,
+            n_orb,
+            eps,
+            hopping,
+            u,
+            v,
+            mu,
+            pulse: None,
+        })
+    }
+
+    /// The lattice under the Peierls pulse `pulse`.
+    pub fn with_pulse(mut self, pulse: Pulse) -> Lattice {
+        self.pulse = Some(pulse);
+        self
+    }
+
+    /// Points per axis of the k grid.
+    pub fn dims(&self) -> &[usize] {
+        &self.dims
+    }
+
+    /// The dimension.
+    pub fn dim(&self) -> usize {
+        self.dims.len()
+    }
+
+    /// The momentum grid.
+    pub fn grid(&self) -> MomentumGrid {
+        MomentumGrid::new(self.dims.clone())
+    }
+
+    /// Number of k points.
+    pub fn nk(&self) -> usize {
+        self.dims.iter().product()
+    }
+
+    /// The weight `1 / N_k` of a k point.
+    pub fn weight(&self) -> f64 {
+        1.0 / self.nk() as f64
+    }
+
+    /// Number of basis sites.
+    pub fn n_sites(&self) -> usize {
+        self.basis.len()
+    }
+
+    /// Orbitals per site.
+    pub fn n_orb(&self) -> usize {
+        self.n_orb
+    }
+
+    /// Number of site-orbitals of a cell, the block size of a spin channel.
+    pub fn n_site_orbitals(&self) -> usize {
+        self.basis.len() * self.n_orb
+    }
+
+    /// The k vector of the k point: `sum_i m_i b_i / N_i`, the `Gamma`
+    /// point at the index `0` (the points `m_i >= N_i / 2` are the
+    /// negative momenta); a difference of multi-indices wraps modulo
+    /// `N_i`, which folds `k - q` into the grid (`greens::MomentumGrid`).
+    pub fn k_point(&self, k: KPointIdx) -> Vec<f64> {
+        let mut out = vec![0.0; self.dim()];
+        for (m, (n, b)) in self
+            .grid()
+            .multi(k)
+            .iter()
+            .zip(self.dims.iter().zip(&self.reciprocal))
+        {
+            let c = *m as f64 / *n as f64;
+            for (o, bi) in out.iter_mut().zip(b) {
+                *o += c * bi;
+            }
+        }
+        out
+    }
+
+    /// The lattice vector `R = sum_i r_i a_i`.
+    pub fn cartesian(&self, r: &[i64]) -> Vec<f64> {
+        let mut out = vec![0.0; self.dim()];
+        for (ri, a) in r.iter().zip(&self.vectors) {
+            for (o, ai) in out.iter_mut().zip(a) {
+                *o += *ri as f64 * ai;
+            }
+        }
+        out
+    }
+
+    /// The displacement `R + tau_b - tau_a` of a term.
+    pub fn displacement(&self, term: &Term) -> Vec<f64> {
+        let mut d = self.cartesian(&term.r);
+        let (ta, tb) = (
+            &self.basis[term.a / self.n_orb],
+            &self.basis[term.b / self.n_orb],
+        );
+        for ((o, xb), xa) in d.iter_mut().zip(tb).zip(ta) {
+            *o += xb - xa;
+        }
+        d
+    }
+
+    /// The reciprocal vectors `b_j`.
+    pub fn reciprocal(&self) -> &[Vec<f64>] {
+        &self.reciprocal
+    }
+
+    /// The positions `tau_alpha` of the basis sites.
+    pub fn basis(&self) -> &[Vec<f64>] {
+        &self.basis
+    }
+
+    /// The hopping terms.
+    pub fn hopping(&self) -> &[Term] {
+        &self.hopping
+    }
+
+    /// The chemical potential `mu(t)`.
+    pub fn mu(&self, t: f64) -> f64 {
+        self.mu.value(t)
+    }
+
+    /// Whether the lattice has a non-local bond.
+    pub fn has_v(&self) -> bool {
+        !self.v.is_empty()
+    }
+
+    /// The on-site interaction `U_i(t)` of the site-orbital `i`.
+    pub fn u_at(&self, i: usize, t: f64) -> f64 {
+        self.u[i].value(t)
+    }
+
+    /// The on-site interaction `U_i` of the initial state (`t <= 0`).
+    pub fn u_initial(&self, i: usize) -> f64 {
+        self.u[i].initial()
+    }
+
+    /// The instantaneous interaction when it is a uniform, nonzero
+    /// Hubbard `U` without any bond: `Some(U(t))`, otherwise `None` (the
+    /// rule of the cluster, `Cluster::uniform_hubbard_u`).
+    pub fn uniform_hubbard_u(&self, t: f64) -> Option<f64> {
+        let u0 = self.u.first()?.value(t);
+        let uniform = self.u.iter().all(|c| c.value(t) == u0);
+        (uniform && u0 != 0.0 && !self.has_v()).then_some(u0)
+    }
+
+    /// The Peierls pulse.
+    pub fn pulse(&self) -> Option<&Pulse> {
+        self.pulse.as_ref()
+    }
+
+    /// The field `E(t)` on the KB steps (`nt + 2` entries; zero in the
+    /// Matsubara slot and without a pulse), `t_n = n h`.
+    pub fn electric_field(&self, nt: i64, h: f64) -> Vec<f64> {
+        let mut e = vec![0.0; nt as usize + 2];
+        if let Some(pulse) = &self.pulse {
+            for n in 0..=nt {
+                e[n as usize + 1] = pulse.field(n as f64 * h);
+            }
+        }
+        e
+    }
+
+    /// The vector potential `A(t) = -int E dt` on the KB steps by the
+    /// Gregory weights of the solver order (`gregory_integral`).
+    pub fn vector_potential(&self, order: i64, nt: i64, h: f64) -> Vec<f64> {
+        let a = gregory_integral(&self.electric_field(nt, h), h, nt, order);
+        a.iter().map(|x| -x).collect()
+    }
+
+    /// The Bloch Hamiltonian of the k point at time `t` with the vector
+    /// potential `a` and the diagonal shift `-shift`, the couplings by
+    /// `at`: one `n_so x n_so` block of a spin channel.
+    pub fn block(&self, k: &[f64], a: f64, shift: f64, at: impl Fn(&Coupling) -> f64) -> DenseMat {
+        let s = self.n_site_orbitals();
+        let mut h = DenseMat::zeros(s);
+        for i in 0..s {
+            h.set(i, i, Complex::new(at(&self.eps[i]) - shift, 0.0));
+        }
+        for term in &self.hopping {
+            let x = self
+                .phase(k, a, &self.displacement(term))
+                .scale(at(&term.c));
+            h.set(term.a, term.b, h.get(term.a, term.b) + x);
+            h.set(term.b, term.a, h.get(term.b, term.a) + x.conj());
+        }
+        h
+    }
+
+    /// The velocity block `dh_k / dk_1` of the k point at time `t` with
+    /// the vector potential `a`: the band velocity at `k - a e_1`, the
+    /// current matrix of the spin channel.
+    pub fn velocity(&self, k: &[f64], a: f64, at: impl Fn(&Coupling) -> f64) -> DenseMat {
+        let s = self.n_site_orbitals();
+        let mut v = DenseMat::zeros(s);
+        for term in &self.hopping {
+            let d = self.displacement(term);
+            let x = Complex::new(0.0, d[0]) * self.phase(k, a, &d).scale(at(&term.c));
+            v.set(term.a, term.b, v.get(term.a, term.b) + x);
+            v.set(term.b, term.a, v.get(term.b, term.a) + x.conj());
+        }
+        v
+    }
+
+    /// The physical one-particle Hamiltonian `h_k(t)` on the time grid of
+    /// `contour` (no chemical-potential shift, no field); the Matsubara
+    /// slot carries the initial values.
+    pub fn one_particle(&self, k: KPointIdx, contour: &Contour) -> TimeFunction {
+        let s = self.n_site_orbitals();
+        let kv = self.k_point(k);
+        let dt = contour.tmax() / contour.nt as f64;
+        let mut h = TimeFunction::zeros(contour.nt as usize, s, s);
+        for tstp in 0..=contour.nt {
+            let b = self.block(&kv, 0.0, 0.0, |c| c.value(tstp as f64 * dt));
+            h.block_mut(tstp).copy_from_slice(b.raw());
+        }
+        let b = self.block(&kv, 0.0, 0.0, Coupling::initial);
+        h.block_mut(MATSUBARA).copy_from_slice(b.raw());
+        h
+    }
+
+    /// The Bloch Hamiltonian as the solvers receive it: `one_particle`
+    /// with the Peierls phase (`a_field` on the KB steps, see
+    /// `vector_potential`) and the `-(mu(t) - mu0)` shift on the diagonal;
+    /// `mu0` must be the initial value of `mu(t)`.
+    pub fn hamiltonian(
+        &self,
+        k: KPointIdx,
+        contour: &Contour,
+        mu0: f64,
+        a_field: &[f64],
+    ) -> TimeFunction {
+        assert_eq!(
+            self.mu.v0, mu0,
+            "Lattice::hamiltonian: mu(t) must start at the solver mu {mu0}"
+        );
+        assert!(
+            a_field.len() as i64 >= contour.nt + 2,
+            "Lattice::hamiltonian: a_field needs the KB steps 0..=nt + 1"
+        );
+        let s = self.n_site_orbitals();
+        let kv = self.k_point(k);
+        let dt = contour.tmax() / contour.nt as f64;
+        let mut h = TimeFunction::zeros(contour.nt as usize, s, s);
+        for tstp in 0..=contour.nt {
+            let t = tstp as f64 * dt;
+            let shift = self.mu.value(t) - mu0;
+            let b = self.block(&kv, a_field[tstp as usize + 1], shift, |c| c.value(t));
+            h.block_mut(tstp).copy_from_slice(b.raw());
+        }
+        let b = self.block(&kv, 0.0, 0.0, Coupling::initial);
+        h.block_mut(MATSUBARA).copy_from_slice(b.raw());
+        h
+    }
+
+    /// The non-local vertex `V(q, t)` of the bonds (the on-site `U` is
+    /// not included), a real symmetric block.
+    pub fn v_q(&self, q: &[f64], at: impl Fn(&Coupling) -> f64) -> DenseMat {
+        let s = self.n_site_orbitals();
+        let mut v = DenseMat::zeros(s);
+        for term in &self.v {
+            let d = self.displacement(term);
+            let theta: f64 = q.iter().zip(&d).map(|(qi, di)| qi * di).sum();
+            let x = Complex::new(2.0 * at(&term.c) * theta.cos(), 0.0);
+            // the bond and its reverse are both in `x`: a bond between a
+            // site-orbital and itself over `R` adds once
+            v.set(term.a, term.b, v.get(term.a, term.b) + x);
+            if term.a != term.b {
+                v.set(term.b, term.a, v.get(term.b, term.a) + x);
+            }
+        }
+        v
+    }
+
+    /// The phase `exp(i (k - a e_1) . d)` of a displacement.
+    fn phase(&self, k: &[f64], a: f64, d: &[f64]) -> Complex {
+        let theta = k.iter().zip(d).map(|(ki, di)| ki * di).sum::<f64>() - a * d[0];
+        Complex::new(theta.cos(), theta.sin())
+    }
+}
+
+/// `F(t_n) = int_0^{t_n} e(t) dt` by the Gregory weights of the order
+/// `order` on the start-up rows: `F` on the KB steps (`nt + 2` entries,
+/// zero in the Matsubara slot), `e` on the KB steps.
+pub fn gregory_integral(e: &[f64], h: f64, nt: i64, order: i64) -> Vec<f64> {
+    assert!(
+        e.len() as i64 >= nt + 2,
+        "gregory_integral: e needs the KB steps"
+    );
+    let k = order.min(nt);
+    let integ = Integrator::new(k);
+    let mut f = vec![0.0; nt as usize + 2];
+    for tstp in 0..=nt {
+        let n1 = tstp.max(k);
+        let mut acc = 0.0;
+        for n in 0..=n1 {
+            acc += integ.giw.at(tstp as usize, n as usize) * e[n as usize + 1];
+        }
+        f[tstp as usize + 1] = h * acc;
+    }
+    f
+}
+
+/// The inverse of a small square matrix by Gauss-Jordan elimination;
+/// `None` when the matrix is singular.
+fn inverse(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
+    let n = a.len();
+    let mut m: Vec<Vec<f64>> = a
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let mut r = row.clone();
+            r.extend((0..n).map(|j| if i == j { 1.0 } else { 0.0 }));
+            r
+        })
+        .collect();
+    for col in 0..n {
+        let pivot = (col..n)
+            .max_by(|&i, &j| m[i][col].abs().total_cmp(&m[j][col].abs()).then(j.cmp(&i)))?;
+        if m[pivot][col].abs() <= 1e-14 {
+            return None;
+        }
+        m.swap(col, pivot);
+        let p = m[col][col];
+        for x in &mut m[col] {
+            *x /= p;
+        }
+        for row in 0..n {
+            if row != col {
+                let f = m[row][col];
+                let pivot_row = m[col].clone();
+                for (x, p) in m[row].iter_mut().zip(pivot_row.iter()) {
+                    *x -= f * p;
+                }
+            }
+        }
+    }
+    Some(m.into_iter().map(|mut r| r.split_off(n)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The ring of `n` sites: the term `R = a` with the hopping `t`.
+    fn ring(n: usize, t: f64, u: f64, mu: f64) -> Lattice {
+        Lattice::new(
+            vec![n],
+            vec![vec![1.0]],
+            vec![vec![0.0]],
+            1,
+            vec![Coupling::constant(0.0)],
+            vec![Term {
+                a: 0,
+                b: 0,
+                r: vec![1],
+                c: Coupling::constant(t),
+            }],
+            vec![Coupling::constant(u)],
+            vec![],
+            Coupling::constant(mu),
+        )
+        .unwrap()
+    }
+
+    /// Case L1: `h_k` of the ring and the Peierls phase.
+    #[test]
+    fn ring_dispersion_and_phase() {
+        let lattice = ring(4, -1.0, 0.0, 1.0);
+        let at = |c: &Coupling| c.value(0.0);
+        for (j, k) in [0.0, PI / 2.0, PI, 3.0 * PI / 2.0].iter().enumerate() {
+            let kv = lattice.k_point(KPointIdx(j));
+            assert!((kv[0] - k).abs() < 1e-14, "{kv:?}");
+            let h = lattice.block(&kv, 0.0, 0.0, at).get(0, 0).re;
+            assert!((h + 2.0 * k.cos()).abs() < 1e-14, "{h}");
+            let a = 0.3;
+            let h = lattice.block(&kv, a, 0.0, at).get(0, 0).re;
+            assert!((h + 2.0 * (k - a).cos()).abs() < 1e-14, "{h}");
+            let v = lattice.velocity(&kv, a, at).get(0, 0).re;
+            // d(2 t cos(k - a)) / dk = -2 t sin(k - a)
+            assert!((v - 2.0 * (k - a).sin()).abs() < 1e-14, "{v}");
+        }
+        assert_eq!(lattice.nk(), 4);
+        assert_eq!(lattice.weight(), 0.25);
+    }
+
+    /// Case L1: the basis positions enter the phases of a two-site cell.
+    #[test]
+    fn two_site_cell_carries_the_basis_positions() {
+        let lattice = Lattice::new(
+            vec![2],
+            vec![vec![2.0]],
+            vec![vec![0.0], vec![0.5]],
+            1,
+            vec![Coupling::constant(0.0); 2],
+            vec![Term {
+                a: 0,
+                b: 1,
+                r: vec![0],
+                c: Coupling::constant(-1.0),
+            }],
+            vec![Coupling::constant(0.0); 2],
+            vec![],
+            Coupling::constant(0.0),
+        )
+        .unwrap();
+        let k = PI / 2.0;
+        let h = lattice.block(&[k], 0.0, 0.0, Coupling::initial);
+        // D = tau_b - tau_a = 0.5: t e^{i k . D} with t = -1
+        let theta = k * 0.5;
+        let want = Complex::new(-theta.cos(), -theta.sin());
+        assert!((h.get(0, 1) - want).abs() < 1e-14, "{:?}", h.get(0, 1));
+        assert!((h.get(1, 0) - want.conj()).abs() < 1e-14);
+    }
+
+    /// Case L1: the reciprocal vectors of a non-orthogonal lattice.
+    #[test]
+    fn reciprocal_vectors_of_an_oblique_lattice() {
+        let lattice = Lattice::new(
+            vec![2, 2],
+            vec![vec![1.0, 0.0], vec![0.5, 0.75f64.sqrt()]],
+            vec![vec![0.0, 0.0]],
+            1,
+            vec![Coupling::constant(0.0)],
+            vec![],
+            vec![Coupling::constant(0.0)],
+            vec![],
+            Coupling::constant(0.0),
+        )
+        .unwrap();
+        for a in &lattice.vectors {
+            for b in &lattice.reciprocal {
+                let x = a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>() / (2.0 * PI);
+                let y = (x - x.round()).abs();
+                assert!(y < 1e-14, "{x}");
+            }
+        }
+        assert_eq!(lattice.dim(), 2);
+        assert_eq!(lattice.nk(), 4);
+    }
+
+    /// Case L1: the vector potential of `E = sin(omega t)` converges
+    /// with the order of the Gregory weights.
+    #[test]
+    fn vector_potential_of_a_sine() {
+        let (omega, order) = (1.0, 4);
+        let error = |h: f64, nt: i64| {
+            let e: Vec<f64> = (0..=nt + 1)
+                .map(|n| {
+                    if n == 0 {
+                        0.0
+                    } else {
+                        (omega * (n - 1) as f64 * h).sin()
+                    }
+                })
+                .collect();
+            let a: Vec<f64> = gregory_integral(&e, h, nt, order)
+                .iter()
+                .map(|x| -x)
+                .collect();
+            (1..=nt as usize + 1)
+                .map(|n| {
+                    let t = (n - 1) as f64 * h;
+                    (a[n] - ((omega * t).cos() - 1.0) / omega).abs()
+                })
+                .fold(0.0, f64::max)
+        };
+        let (e1, e2) = (error(0.1, 10), error(0.05, 20));
+        eprintln!("A(t) of sin(omega t): error {e1:.3e} at h = 0.1, {e2:.3e} at h = 0.05");
+        assert!(e2 < e1 / 10.0, "{e1:.3e} {e2:.3e}");
+    }
+
+    /// Case L1: `V(q) = 2 v cos q` of the nearest-neighbour chain, and
+    /// the pulse field and potential vanish without a pulse.
+    #[test]
+    fn vertex_of_the_chain_and_no_pulse() {
+        let lattice = Lattice::new(
+            vec![4],
+            vec![vec![1.0]],
+            vec![vec![0.0]],
+            1,
+            vec![Coupling::constant(0.0)],
+            vec![Term {
+                a: 0,
+                b: 0,
+                r: vec![1],
+                c: Coupling::constant(-1.0),
+            }],
+            vec![Coupling::constant(2.0)],
+            vec![Term {
+                a: 0,
+                b: 0,
+                r: vec![1],
+                c: Coupling::constant(0.5),
+            }],
+            Coupling::constant(1.0),
+        )
+        .unwrap();
+        for q in [0.0, 0.7, PI] {
+            let got = lattice.v_q(&[q], Coupling::initial).get(0, 0).re;
+            assert!((got - 2.0 * 0.5 * q.cos()).abs() < 1e-14, "{got}");
+        }
+        let a = lattice.vector_potential(4, 10, 0.05);
+        assert!(a.iter().all(|&x| x == 0.0));
+        let lattice = lattice.with_pulse(Pulse {
+            e0: 1.0,
+            omega: 6.0,
+            t0: 1.0,
+            width: 0.5,
+        });
+        let a = lattice.vector_potential(4, 40, 0.05);
+        assert!(a.iter().any(|&x| x != 0.0));
+        assert_eq!(a.len(), 42);
+    }
+}

@@ -7,21 +7,24 @@
 
 //! The models: the real-space cluster (`cluster`), the density-density
 //! vertex matrix of a cluster (`vertex`), the antisymmetrized bare vertex
-//! of the Kanamori interaction (`kanamori`) and the time-dependent drives
-//! shared by every model (`drive`). The k-space lattice model is added by
-//! a later stage.
+//! of the Kanamori interaction (`kanamori`), the k-space lattice
+//! (`lattice`) and the time-dependent drives shared by every model
+//! (`drive`).
 
 mod cluster;
 mod drive;
 mod kanamori;
+mod lattice;
 mod vertex;
 
 pub use cluster::{Cluster, ClusterError};
 pub use drive::{Coupling, Drive, DriveShape};
 pub use kanamori::{BareVertex, Tuple};
+pub use lattice::{Lattice, LatticeError, Pulse, Term};
 pub use vertex::Vertex;
 
 pub use cluster::MAX_SPIN_ORBITALS;
 
 pub use cluster::check_spin_orbital_count;
+pub use lattice::gregory_integral;
 pub use vertex::{from_interaction, hartree_fock, index};
