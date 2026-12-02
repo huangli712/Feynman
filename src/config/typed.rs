@@ -16,8 +16,10 @@ use std::thread::available_parallelism;
 
 use kadanoffbaym::io::fmt_g17;
 
+use crate::config::cluster::ClusterSpec;
 use crate::config::value::{Diag, Entry, Table, Value};
 
+use crate::config::cluster::read_cluster;
 use crate::config::merge::merge;
 use crate::config::value::join_path;
 
@@ -214,6 +216,9 @@ pub struct Config {
 
     /// Effective output settings.
     pub output: Output,
+
+    /// The typed model table of the `cluster` subcommand.
+    pub cluster: Option<ClusterSpec>,
 }
 
 impl Display for Config {
@@ -275,7 +280,7 @@ pub fn resolve(
         merge(&mut merged, overlay);
     }
     let instance = read_instance(&merged, "", model, true, &mut diags);
-    let (Some(mut solver), output) = (instance.solver, instance.output) else {
+    let (Some(mut solver), output, cluster) = (instance.solver, instance.output, instance.cluster) else {
         return Err(diags);
     };
     if let Some(threads) = threads {
@@ -295,6 +300,7 @@ pub fn resolve(
         preset: name,
         solver,
         output: Output { dir },
+        cluster,
     })
 }
 
@@ -387,6 +393,8 @@ struct Instance {
     solver: Option<Solver>,
 
     output: Option<Output>,
+
+    cluster: Option<ClusterSpec>,
 }
 
 /// Reads the instance under `prefix` against the schema of `model`; when
@@ -402,6 +410,7 @@ fn read_instance(
     let mut instance = Instance {
         solver: None,
         output: None,
+        cluster: None,
     };
     let mut model_seen = false;
     for entry in &table.entries {
@@ -424,8 +433,12 @@ fn read_instance(
                     dir: dir.unwrap_or_else(|| "out".to_string()),
                 });
             }
-            (_, Some(_)) if name == model.name() => {
-                check_model_table(&entry.value, &path, diags);
+            (_, Some(table)) if name == model.name() => {
+                if model == Model::Cluster {
+                    instance.cluster = read_cluster(table, &path, required, diags);
+                } else {
+                    check_model_table(&entry.value, &path, diags);
+                }
                 model_seen = true;
             }
             (_, Some(_)) => {
@@ -974,11 +987,11 @@ mod tests {
 
     #[test]
     fn unknown_keys_in_schema_tables() {
-        let text = "[cluster]\nsites = 2\n\n[solver]\nnt = 1\nntau = 4\ntmax = 1.0\nbeta = 1.0\norder = 1\nextra = 1\n\n[output]\nfile = \"x\"\n";
+        let text = "[cluster]\nbogus = 2\n\n[solver]\nnt = 1\nntau = 4\ntmax = 1.0\nbeta = 1.0\norder = 1\nextra = 1\n\n[output]\nfile = \"x\"\n";
         assert_eq!(
             errs(text),
             vec![
-                Diag::at("cluster.sites", 2, "unknown key"),
+                Diag::at("cluster.bogus", 2, "unknown key"),
                 Diag::at("solver.extra", 10, "unknown key"),
                 Diag::at("output.file", 13, "unknown key"),
             ]

@@ -1,0 +1,791 @@
+//
+// Project : QuYuan (曲院)
+// File    : src/config/cluster.rs
+// Author  : Li Huang (email: huangli at caep.cn)
+// Purpose : the typed [cluster] table
+//
+
+//! The typed `[cluster]` table of the `cluster` subcommand (PLAN.md,
+//! appendix C.2): a real-space cluster of `sites` sites with `orbitals`
+//! orbitals each, the on-site energies, the hoppings, the on-site `U`,
+//! the non-local `V_ij` and the chemical potential, with the drives of
+//! the couplings as a table array:
+//!
+//! ```toml
+//! [cluster]
+//! sites = 2                          # optional, integer >= 1, default 1
+//! orbitals = 1                       # optional, integer >= 1, default 1
+//! onsite = [0.0, 0.0]                # optional, per site-orbital, default 0
+//! hopping = [{ i = 0, j = 1, t = 1.0 }]   # optional, bonds with i < j
+//! u = [2.0, 2.0]                     # optional, per site-orbital, default 0
+//! v = [{ i = 0, j = 1, v = 0.5 }]        # optional, bonds with i < j
+//! mu = 1.0                           # optional, default 0
+//!
+//! [[cluster.drive]]                  # optional, one table per drive
+//! target = "u.0"                     # required: onsite.i | hopping.k | u.i | v.k | mu
+//! v1 = 0.0                           # required, the value after the drive
+//! t0 = 0.0                           # required, the start of the drive
+//! t1 = 0.5                           # required for a ramp, absent for a step
+//! shape = "linear"                   # optional: step (default) | linear | sin2
+//! ```
+//!
+//! Every key of `[cluster]` is optional, so that the empty table of the
+//! P0 minimal input stays valid: it is one free site at `mu = 0`. The
+//! site-orbital index is `site * orbitals + orbital`; a drive of the `k`-th
+//! entry of `hopping` or `v` counts the entries of the file in order. Every
+//! key carries its full path in the diagnostics; the lengths of `onsite`
+//! and `u` and the ranges of the bonds are checked against
+//! `sites * orbitals` of the same table.
+//!
+//! *Remarks* : *Profiles*
+//!
+//! A profile is validated as a partial instance: the keys it carries are
+//! checked on their own, the lengths and ranges against the `sites` and
+//! `orbitals` it carries itself; the effective instance is validated in
+//! full after the merge.
+
+use crate::config::value::{Diag, Entry, Table, Value, join_path};
+
+use crate::model::{Cluster, ClusterError, Coupling, Drive, DriveShape};
+
+/// The coupling a drive acts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// `onsite.i`: the on-site energy of the site-orbital `i`.
+    Onsite(usize),
+
+    /// `hopping.k`: the `k`-th hopping of `hopping`, in file order.
+    Hopping(usize),
+
+    /// `u.i`: the on-site interaction of the site-orbital `i`.
+    U(usize),
+
+    /// `v.k`: the `k`-th bond of `v`, in file order.
+    V(usize),
+
+    /// `mu`: the chemical potential.
+    Mu,
+}
+
+impl Target {
+    /// The target named `name`, if it is well-formed.
+    pub fn parse(name: &str) -> Option<Target> {
+        if name == "mu" {
+            return Some(Target::Mu);
+        }
+        let (kind, index) = name.split_once('.')?;
+        let index = index.parse::<usize>().ok()?;
+        match kind {
+            "onsite" => Some(Target::Onsite(index)),
+            "hopping" => Some(Target::Hopping(index)),
+            "u" => Some(Target::U(index)),
+            "v" => Some(Target::V(index)),
+            _ => None,
+        }
+    }
+
+    /// The name of the target.
+    pub fn name(self) -> String {
+        match self {
+            Target::Onsite(i) => format!("onsite.{i}"),
+            Target::Hopping(k) => format!("hopping.{k}"),
+            Target::U(i) => format!("u.{i}"),
+            Target::V(k) => format!("v.{k}"),
+            Target::Mu => "mu".to_string(),
+        }
+    }
+}
+
+/// One drive of the table array `[cluster.drive]`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DriveSpec {
+    /// The driven coupling.
+    pub target: Target,
+
+    /// The value after the drive.
+    pub v1: f64,
+
+    /// The shape of the envelope.
+    pub shape: DriveShape,
+
+    /// The start of the drive (the jump of a step).
+    pub t0: f64,
+
+    /// The end of a ramp.
+    pub t1: f64,
+}
+
+impl DriveSpec {
+    /// The `Drive` of the spec.
+    pub fn drive(&self) -> Drive {
+        match self.shape {
+            DriveShape::Step => Drive::step(self.t0),
+            shape => Drive::ramp(shape, self.t0, self.t1),
+        }
+    }
+}
+
+/// The typed `[cluster]` table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClusterSpec {
+    /// Number of sites.
+    pub sites: usize,
+
+    /// Orbitals per site.
+    pub orbitals: usize,
+
+    /// On-site energies per site-orbital.
+    pub onsite: Vec<f64>,
+
+    /// Hoppings `(i, j, t)` with `i < j`, in file order.
+    pub hopping: Vec<(usize, usize, f64)>,
+
+    /// On-site interactions per site-orbital.
+    pub u: Vec<f64>,
+
+    /// Non-local bonds `(i, j, v)` with `i < j`, in file order.
+    pub v: Vec<(usize, usize, f64)>,
+
+    /// The chemical potential.
+    pub mu: f64,
+
+    /// The drives, in file order.
+    pub drives: Vec<DriveSpec>,
+}
+
+impl ClusterSpec {
+    /// Number of site-orbitals.
+    pub fn n_site_orbitals(&self) -> usize {
+        self.sites * self.orbitals
+    }
+
+    /// Builds the cluster with every drive applied to its coupling; a
+    /// coupling without a drive is constant. The bond checks of
+    /// `Cluster::new` apply.
+    pub fn cluster(&self) -> Result<Cluster, ClusterError> {
+        let driven = |base: f64, target: Target| {
+            match self.drives.iter().find(|d| d.target == target) {
+                Some(d) => Coupling::driven(base, d.v1, d.drive()),
+                None => Coupling::constant(base),
+            }
+        };
+        let n = self.n_site_orbitals();
+        let onsite = (0..n)
+            .map(|i| driven(self.onsite[i], Target::Onsite(i)))
+            .collect();
+        let hopping = self
+            .hopping
+            .iter()
+            .enumerate()
+            .map(|(k, (i, j, t))| (*i, *j, driven(*t, Target::Hopping(k))))
+            .collect();
+        let u = (0..n).map(|i| driven(self.u[i], Target::U(i))).collect();
+        let v = self
+            .v
+            .iter()
+            .enumerate()
+            .map(|(k, (i, j, x))| (*i, *j, driven(*x, Target::V(k))))
+            .collect();
+        Cluster::new(self.sites, self.orbitals, onsite, hopping, u, v, driven(self.mu, Target::Mu))
+    }
+}
+
+/// Reads the `[cluster]` table at `path`: the spec when `required`, otherwise `None` after the validation; every problem is reported with its key path and line. Every key is optional: `sites` and `orbitals` default to 1, `onsite` and `u` to zeros, `mu` to 0.
+pub fn read_cluster(
+    table: &Table,
+    path: &str,
+    required: bool,
+    diags: &mut Vec<Diag>,
+) -> Option<ClusterSpec> {
+    let mut sites = None;
+    let mut orbitals = None;
+    let mut onsite = None;
+    let mut u = None;
+    let mut mu = None;
+    let mut drives = None;
+    // the bonds are read once the sizes are known
+    let mut hopping_entry = None;
+    let mut v_entry = None;
+    for entry in &table.entries {
+        let key_path = join_path(path, &entry.key);
+        match entry.key.as_str() {
+            "sites" => sites = integer_at_least(entry, &key_path, 1, diags),
+            "orbitals" => orbitals = integer_at_least(entry, &key_path, 1, diags),
+            "onsite" => onsite = float_array(entry, &key_path, diags),
+            "hopping" => hopping_entry = Some(entry),
+            "u" => u = float_array(entry, &key_path, diags),
+            "v" => v_entry = Some(entry),
+            "mu" => mu = float_value(entry, &key_path, diags),
+            "drive" => drives = drive_array(entry, &key_path, diags),
+            _ => diags.push(Diag::at(&key_path, entry.line, "unknown key")),
+        }
+    }
+    // the lengths and ranges against the sizes of this table
+    let n = sites.map(|s| s * orbitals.unwrap_or(1));
+    let hopping =
+        hopping_entry.and_then(|e| bond_array(e, &join_path(path, "hopping"), "t", n, diags));
+    let v = v_entry.and_then(|e| bond_array(e, &join_path(path, "v"), "v", n, diags));
+    if let (Some(n), Some(len)) = (n, onsite.as_ref().map(Vec::len)) {
+        if len != n {
+            diags.push(Diag::at(
+                &join_path(path, "onsite"),
+                table.line_of("onsite"),
+                format!("expected {n} entries, found {len}"),
+            ));
+        }
+    }
+    if let (Some(n), Some(len)) = (n, u.as_ref().map(Vec::len)) {
+        if len != n {
+            diags.push(Diag::at(
+                &join_path(path, "u"),
+                table.line_of("u"),
+                format!("expected {n} entries, found {len}"),
+            ));
+        }
+    }
+    if let Some(drives) = &drives {
+        check_targets(
+            drives,
+            path,
+            onsite.as_deref(),
+            u.as_deref(),
+            hopping.as_deref(),
+            v.as_deref(),
+            diags,
+        );
+    }
+    if !required {
+        return None;
+    }
+    let (sites, orbitals) = (sites.unwrap_or(1), orbitals.unwrap_or(1));
+    let n = sites * orbitals;
+    let u = u.filter(|u| u.len() == n).unwrap_or_else(|| vec![0.0; n]);
+    let onsite = onsite.filter(|x| x.len() == n).unwrap_or_else(|| vec![0.0; n]);
+    Some(ClusterSpec {
+        sites,
+        orbitals,
+        onsite,
+        hopping: hopping.filter(|h| h.iter().all(|(_, j, _)| *j < n)).unwrap_or_default(),
+        u,
+        v: v.filter(|h| h.iter().all(|(_, j, _)| *j < n)).unwrap_or_default(),
+        mu: mu.unwrap_or(0.0),
+        drives: drives.unwrap_or_default(),
+    })
+}
+
+/// Checks the targets of the drives against the arrays of the table.
+#[allow(clippy::too_many_arguments)]
+fn check_targets(
+    drives: &[DriveSpec],
+    path: &str,
+    onsite: Option<&[f64]>,
+    u: Option<&[f64]>,
+    hopping: Option<&[(usize, usize, f64)]>,
+    v: Option<&[(usize, usize, f64)]>,
+    diags: &mut Vec<Diag>,
+) {
+    for (k, drive) in drives.iter().enumerate() {
+        let key_path = join_path(&join_path(path, "drive"), &k.to_string());
+        let out = match drive.target {
+            Target::Onsite(i) => onsite.is_some_and(|x| i >= x.len()),
+            Target::U(i) => u.is_some_and(|x| i >= x.len()),
+            Target::Hopping(k) => hopping.is_some_and(|x| k >= x.len()),
+            Target::V(k) => v.is_some_and(|x| k >= x.len()),
+            Target::Mu => false,
+        };
+        if out {
+            diags.push(Diag::nowhere(
+                &key_path,
+                format!(
+                    "drive of {} beyond the entries of the table",
+                    drive.target.name()
+                ),
+            ));
+        }
+    }
+}
+
+/// The value of a float field; an integer literal is accepted.
+fn float_value(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<f64> {
+    match entry.value {
+        Value::Float(x) => Some(x),
+        Value::Integer(n) => Some(n as f64),
+        _ => {
+            diags.push(Diag::at(
+                path,
+                entry.line,
+                format!("expected float, found {}", entry.value.type_name()),
+            ));
+            None
+        }
+    }
+}
+
+/// An integer of at least `min`.
+fn integer_at_least(entry: &Entry, path: &str, min: i64, diags: &mut Vec<Diag>) -> Option<usize> {
+    let Value::Integer(n) = entry.value else {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected integer, found {}", entry.value.type_name()),
+        ));
+        return None;
+    };
+    if n < min {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected an integer >= {min}, found {n}"),
+        ));
+        return None;
+    }
+    usize::try_from(n).ok()
+}
+
+/// An array of floats (integers accepted); `None` when not an array or an
+/// element is invalid.
+fn float_array(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Vec<f64>> {
+    let Value::Array(items) = &entry.value else {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected array, found {}", entry.value.type_name()),
+        ));
+        return None;
+    };
+    let mut out = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for (k, item) in items.iter().enumerate() {
+        match item {
+            Value::Float(x) => out.push(*x),
+            Value::Integer(n) => out.push(*n as f64),
+            other => {
+                diags.push(Diag::nowhere(
+                    &join_path(path, &k.to_string()),
+                    format!("expected float, found {}", other.type_name()),
+                ));
+                ok = false;
+            }
+        }
+    }
+    ok.then_some(out)
+}
+
+/// An array of bonds, each an inline table `{ i, j, x }` with the two
+/// site-orbital indices `i < j` and the value under `value_key`; `None`
+/// when not an array or an element is invalid.
+fn bond_array(
+    entry: &Entry,
+    path: &str,
+    value_key: &str,
+    n: Option<usize>,
+    diags: &mut Vec<Diag>,
+) -> Option<Vec<(usize, usize, f64)>> {
+    let Value::Array(items) = &entry.value else {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected array, found {}", entry.value.type_name()),
+        ));
+        return None;
+    };
+    let mut out = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for (k, item) in items.iter().enumerate() {
+        let item_path = join_path(path, &k.to_string());
+        let Value::Table(table) = item else {
+            diags.push(Diag::nowhere(
+                &item_path,
+                format!(
+                    "expected an inline table {{ i, j, {value_key} }}, found {}",
+                    item.type_name()
+                ),
+            ));
+            ok = false;
+            continue;
+        };
+        for sub in &table.entries {
+            let known = sub.key == "i" || sub.key == "j" || sub.key == value_key;
+            if !known {
+                diags.push(Diag::nowhere(
+                    &join_path(&item_path, &sub.key),
+                    "unknown key",
+                ));
+                ok = false;
+            }
+        }
+        let i = table_index(table, "i", &item_path, diags);
+        let j = table_index(table, "j", &item_path, diags);
+        let value_path = join_path(&item_path, value_key);
+        let x = table
+            .entry(value_key)
+            .map(|e| float_value(e, &value_path, diags));
+        if x.is_none() {
+            diags.push(Diag::nowhere(&value_path, "missing required key"));
+        }
+        match (i, j, x.flatten()) {
+            (Some(i), Some(j), Some(x)) if i < j && n.is_none_or(|n| j < n) => out.push((i, j, x)),
+            (Some(_), Some(j), Some(_)) if n.is_some_and(|n| j >= n) => {
+                diags.push(Diag::nowhere(
+                    &item_path,
+                    format!(
+                        "site-orbital {j} out of range: the cluster has {} site-orbitals",
+                        n.unwrap_or(0)
+                    ),
+                ));
+                ok = false;
+            }
+            (Some(i), Some(j), Some(_)) => {
+                diags.push(Diag::nowhere(
+                    &item_path,
+                    format!("expected i < j, found {i}, {j}"),
+                ));
+                ok = false;
+            }
+            _ => ok = false,
+        }
+    }
+    ok.then_some(out)
+}
+
+/// The non-negative integer `key` of an inline table; a missing or
+/// invalid key is reported under `item_path`.
+fn table_index(
+    table: &Table,
+    key: &str,
+    item_path: &str,
+    diags: &mut Vec<Diag>,
+) -> Option<usize> {
+    match table.get(key) {
+        Some(Value::Integer(n)) if *n >= 0 => Some(*n as usize),
+        Some(other) => {
+            diags.push(Diag::nowhere(
+                &join_path(item_path, key),
+                format!("expected integer, found {}", other.type_name()),
+            ));
+            None
+        }
+        None => {
+            diags.push(Diag::nowhere(
+                &join_path(item_path, key),
+                "missing required key",
+            ));
+            None
+        }
+    }
+}
+
+/// The table array `[cluster.drive]`; `None` when not a table array or an
+/// element is invalid.
+fn drive_array(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Vec<DriveSpec>> {
+    let Value::TableArray(tables) = &entry.value else {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected an array of tables, found {}", entry.value.type_name()),
+        ));
+        return None;
+    };
+    let mut out = Vec::with_capacity(tables.len());
+    let mut ok = true;
+    for (k, table) in tables.iter().enumerate() {
+        let table_path = join_path(path, &k.to_string());
+        let mut target = None;
+        let mut v1 = None;
+        let mut t0 = None;
+        let mut t1 = None;
+        let mut shape = Some(DriveShape::Step);
+        for entry in &table.entries {
+            let key_path = join_path(&table_path, &entry.key);
+            match entry.key.as_str() {
+                "target" => match &entry.value {
+                    Value::String(name) => match Target::parse(name) {
+                        Some(target_name) => target = Some(target_name),
+                        None => {
+                            diags.push(Diag::at(
+                                &key_path,
+                                entry.line,
+                                format!(
+                                    "expected onsite.i | hopping.k | u.i | v.k | mu, found \"{name}\""
+                                ),
+                            ));
+                        }
+                    },
+                    other => diags.push(Diag::at(
+                        &key_path,
+                        entry.line,
+                        format!("expected string, found {}", other.type_name()),
+                    )),
+                },
+                "v1" => v1 = float_value(entry, &key_path, diags),
+                "t0" => t0 = float_value(entry, &key_path, diags),
+                "t1" => t1 = float_value(entry, &key_path, diags),
+                "shape" => shape = shape_value(entry, &key_path, diags),
+                _ => diags.push(Diag::at(&key_path, entry.line, "unknown key")),
+            }
+        }
+        let (Some(target), Some(v1), Some(t0), Some(shape)) = (target, v1, t0, shape) else {
+            for key in ["target", "v1", "t0"] {
+                if table.entry(key).is_none() {
+                    diags.push(Diag::nowhere(
+                        &join_path(&table_path, key),
+                        "missing required key",
+                    ));
+                }
+            }
+            ok = false;
+            continue;
+        };
+        match (shape, t1) {
+            (DriveShape::Step, None) => out.push(DriveSpec {
+                target,
+                v1,
+                shape,
+                t0,
+                t1: t0,
+            }),
+            (DriveShape::Step, Some(_)) => {
+                diags.push(Diag::at(
+                    &join_path(&table_path, "t1"),
+                    table.line_of("t1"),
+                    "a step has no end time; use shape = \"linear\" or \"sin2\"",
+                ));
+                ok = false;
+            }
+            (_, Some(t1)) if t1 > t0 => out.push(DriveSpec {
+                target,
+                v1,
+                shape,
+                t0,
+                t1,
+            }),
+            (shape, _) => {
+                diags.push(Diag::nowhere(
+                    &join_path(&table_path, "t1"),
+                    format!(
+                        "a {} ramp needs t1 > t0, found t0 = {t0}, t1 = {}",
+                        shape.name(),
+                        t1.map(|x| x.to_string()).unwrap_or_default()
+                    ),
+                ));
+                ok = false;
+            }
+        }
+    }
+    ok.then_some(out)
+}
+
+/// The value of `shape`: one of the three shape names.
+fn shape_value(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<DriveShape> {
+    let Value::String(name) = &entry.value else {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected string, found {}", entry.value.type_name()),
+        ));
+        return None;
+    };
+    DriveShape::from_name(name).or_else(|| {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected one of step, linear, sin2, found \"{name}\""),
+        ));
+        None
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::config::toml::parse;
+
+    use crate::config::value::Origin;
+
+    /// A parse of `text`; panics on a syntax error.
+    fn root(text: &str) -> Table {
+        parse(text).unwrap()
+    }
+
+    /// The spec of a `[cluster]` table of `text`, read in full.
+    fn read_spec(text: &str) -> (Option<ClusterSpec>, Vec<Diag>) {
+        let root = root(text);
+        let table = root.entry("cluster").unwrap().value.as_table().unwrap();
+        let mut diags = Vec::new();
+        let spec = read_cluster(table, "cluster", true, &mut diags);
+        (spec, diags)
+    }
+
+    /// The full table: every key, a bond, a step and a ramp; the cluster
+    /// carries the drives on their couplings.
+    #[test]
+    fn full_table() {
+        let text = "
+            [cluster]
+            sites = 2
+            orbitals = 1
+            onsite = [-0.5, 0.0]
+            hopping = [{ i = 0, j = 1, t = 1.0 }]
+            u = [2.0, 2.0]
+            v = [{ i = 0, j = 1, v = 0.5 }]
+            mu = 1
+            [[cluster.drive]]
+            target = \"u.0\"
+            v1 = 0.0
+            t0 = 0.0
+            [[cluster.drive]]
+            target = \"v.0\"
+            v1 = 1.0
+            t0 = 0.0
+            t1 = 0.5
+            shape = \"sin2\"
+        ";
+        let (spec, diags) = read_spec(text);
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = spec.unwrap();
+        assert_eq!(spec.n_site_orbitals(), 2);
+        assert_eq!(spec.u, vec![2.0, 2.0]);
+        assert_eq!(spec.drives.len(), 2);
+        assert_eq!(spec.drives[1].shape, DriveShape::Sin2);
+        let cluster = spec.cluster().unwrap();
+        assert_eq!(cluster.u_at(0, 0.0), 0.0);
+        assert_eq!(cluster.u_at(0, -1.0), 2.0);
+        assert_eq!(cluster.u_at(1, 0.3), 2.0);
+        assert_eq!(cluster.mu(0.7), 1.0);
+        let w = cluster.interaction(0.25);
+        // the sin^2 ramp of V is at s = 1/2 at t = 0.25: V = 0.75
+        assert!((w.get(0, 1).re - 0.75).abs() < 1e-15);
+        assert!((cluster.interaction(0.5).get(0, 1).re - 1.0).abs() < 1e-15);
+        assert_eq!(cluster.n_sites(), 2);
+    }
+
+    /// The defaults: `orbitals = 1`, `onsite` zeros, no `hopping`, no
+    /// `v`, no drive; an empty `[cluster]` is complete with `sites`, `u`
+    /// and `mu`.
+    #[test]
+    fn defaults() {
+        let (spec, diags) = read_spec("[cluster]\nsites = 1\nu = [1.0]\nmu = 0.5\n");
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = spec.unwrap();
+        assert_eq!(spec.orbitals, 1);
+        assert_eq!(spec.onsite, vec![0.0]);
+        assert!(spec.hopping.is_empty() && spec.v.is_empty() && spec.drives.is_empty());
+        let cluster = spec.cluster().unwrap();
+        assert_eq!(cluster.n_spin_orbitals(), 2);
+        assert_eq!(cluster.u_initial(0), 1.0);
+    }
+
+    /// Two orbitals: the site-orbital index is `site * orbitals + orb`.
+    #[test]
+    fn two_orbitals() {
+        let text = "
+            [cluster]
+            sites = 2
+            orbitals = 2
+            onsite = [0.0, 0.1, 0.2, 0.3]
+            hopping = [{ i = 0, j = 2, t = 1.0 }, { i = 1, j = 3, t = 0.5 }]
+            u = [1.0, 1.0, 1.0, 1.0]
+            mu = 0.0
+        ";
+        let (spec, diags) = read_spec(text);
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = spec.unwrap();
+        assert_eq!(spec.n_site_orbitals(), 4);
+        assert_eq!(spec.hopping, vec![(0, 2, 1.0), (1, 3, 0.5)]);
+        let cluster = spec.cluster().unwrap();
+        assert_eq!(cluster.n_spin_orbitals(), 8);
+        assert_eq!(cluster.index(1, 1, 1), 7);
+    }
+    /// Every error carries its key path: a wrong length, a bad bond, an
+    /// unknown key, a bad size; the problems are reported whether or not
+    /// the spec can be completed from the defaults.
+    #[test]
+    fn errors() {
+        let text = "
+            [cluster]
+            sites = 2
+            u = [1.0]
+            mu = 0.0
+            hopping = [{ i = 1, j = 0, t = 1.0 }, { i = 0, j = 3, t = 1.0 }]
+            v = [{ i = 0 }]
+            bogus = 1
+        ";
+        let (_, diags) = read_spec(text);
+        let paths: Vec<&str> = diags.iter().map(|d| d.path.as_str()).collect();
+        assert!(paths.contains(&"cluster.u"), "{diags:?}");
+        assert!(paths.contains(&"cluster.hopping.0"), "{diags:?}");
+        assert!(paths.contains(&"cluster.hopping.1"), "{diags:?}");
+        assert!(paths.contains(&"cluster.v.0.j") && paths.contains(&"cluster.v.0.v"), "{diags:?}");
+        assert!(paths.contains(&"cluster.bogus"), "{diags:?}");
+        let (_, diags) = read_spec("[cluster]\nsites = 2\nu = [1.0, 2.0]\nmu = 0\norbitals = 0\n");
+        assert!(diags.iter().any(|d| d.path == "cluster.orbitals"), "{diags:?}");
+        let (_, diags) = read_spec("[cluster]\nsites = 2\nu = [1.0, 2.0]\nmu = 0\nonsite = [0.0]\n");
+        assert!(diags.iter().any(|d| d.path == "cluster.onsite"), "{diags:?}");
+    }
+
+    /// The drives: the target names, a step without `t1`, a ramp with
+    /// `t1 > t0`; a malformed target, a step with `t1`, a ramp without
+    /// `t1` or with `t1 <= t0`, a drive beyond the entries and a missing
+    /// key are reported.
+    #[test]
+    fn drives() {
+        let head = "[cluster]\nsites = 2\nu = [1.0, 2.0]\nmu = 0\nhopping = [{ i = 0, j = 1, t = 1.0 }]\n";
+        let (spec, diags) = read_spec(&format!(
+            "{head}[[cluster.drive]]\ntarget = \"mu\"\nv1 = 1.0\nt0 = 0.0\n"
+        ));
+        assert!(diags.is_empty(), "{diags:?}");
+        let drives = spec.unwrap().drives;
+        assert_eq!(drives[0].target, Target::Mu);
+        let (spec, diags) = read_spec(&format!(
+            "{head}[[cluster.drive]]\ntarget = \"hopping.0\"\nv1 = 0.5\nt0 = 0.0\nt1 = 1.0\nshape = \"linear\"\n"
+        ));
+        assert!(diags.is_empty(), "{diags:?}");
+        let drives = spec.unwrap().drives;
+        assert_eq!(drives[0].shape, DriveShape::Linear);
+        assert_eq!(drives[0].drive(), Drive::ramp(DriveShape::Linear, 0.0, 1.0));
+        let (_, diags) = read_spec(&format!(
+            "{head}[[cluster.drive]]\ntarget = \"x.0\"\nv1 = 0.0\nt0 = 0.0\n"
+        ));
+        assert!(diags.iter().any(|d| d.path == "cluster.drive.0.target"), "{diags:?}");
+        let (_, diags) = read_spec(&format!(
+            "{head}[[cluster.drive]]\ntarget = \"u.0\"\nv1 = 0.0\nt0 = 0.0\nt1 = 1.0\n"
+        ));
+        assert!(diags.iter().any(|d| d.path == "cluster.drive.0.t1"), "{diags:?}");
+        let (_, diags) = read_spec(&format!(
+            "{head}[[cluster.drive]]\ntarget = \"u.0\"\nv1 = 0.0\nt0 = 1.0\nt1 = 1.0\nshape = \"sin2\"\n"
+        ));
+        assert!(diags.iter().any(|d| d.path == "cluster.drive.0.t1"), "{diags:?}");
+        let (_, diags) = read_spec(&format!(
+            "{head}[[cluster.drive]]\ntarget = \"u.2\"\nv1 = 0.0\nt0 = 0.0\n"
+        ));
+        assert!(
+            diags.iter().any(|d| d.path == "cluster.drive.0" && d.message.contains("beyond")),
+            "{diags:?}"
+        );
+        let (_, diags) = read_spec(&format!(
+            "{head}[[cluster.drive]]\ntarget = \"u.0\"\nv1 = 0.0\n"
+        ));
+        assert!(diags.iter().any(|d| d.path == "cluster.drive.0.t0"), "{diags:?}");
+        assert!(Target::parse("onsite.1") == Some(Target::Onsite(1)));
+        assert_eq!(Target::V(3).name(), "v.3");
+    }
+
+    /// A partial instance (a profile) is validated on its own keys and
+    /// yields no spec.
+    #[test]
+    fn partial_instance() {
+        let root = root("[cluster]\nsites = 2\nu = [1.0, 2.0]\n");
+        let table = root.entry("cluster").unwrap().value.as_table().unwrap();
+        let mut diags = Vec::new();
+        let partial = read_cluster(table, "cluster", false, &mut diags);
+        assert!(partial.is_none());
+        assert!(diags.is_empty(), "{diags:?}");
+        let mut bad = Table::new(Origin::Header);
+        bad.push("bogus".to_string(), 3, Value::Integer(1));
+        let mut diags = Vec::new();
+        let _ = read_cluster(&bad, "cluster", false, &mut diags);
+        assert_eq!(diags[0].path, "cluster.bogus");
+        assert_eq!(diags[0].line, Some(3));
+    }
+}
