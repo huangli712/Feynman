@@ -9,12 +9,14 @@
 //! The modules are private; the public surface is re-exported here.
 
 mod cluster;
+mod lattice;
 mod merge;
 mod toml;
 mod typed;
 mod value;
 
 pub use cluster::{ClusterSpec, DriveSpec, Target};
+pub use lattice::{LatticeSpec, LatticeTerm, PulseSpec};
 
 pub use typed::{Config, MatsubaraSolver, Model, Output, Overrides, Preset, Solver};
 pub use value::Diag;
