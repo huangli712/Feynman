@@ -38,13 +38,30 @@ use crate::driver::SolverContext;
 use crate::greens::{GreenSet, HamiltonianSet};
 use crate::model::Cluster;
 use crate::sigma::SolveError;
-use crate::sigma::born2::hartree;
 
 use crate::greens::SPIN;
+
+use crate::sigma::born2::hartree;
 
 /// The number of preconditioned residual corrections of `vie2_mat`: the
 /// Matsubara residual of the susceptibility is at the rounding level.
 const NFIXPOINT: i64 = 12;
+
+/// A stored component of a contour function.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Component {
+    /// The Matsubara component.
+    Mat,
+
+    /// The retarded component.
+    Ret,
+
+    /// The lesser component.
+    Less,
+
+    /// The left-mixing component.
+    Lmix,
+}
 
 /// The core of a ladder-type approximation: the per-step records and the
 /// workspace; an approximation adds its bubble and its self-energy
@@ -64,28 +81,6 @@ pub(crate) struct LadderCore {
 
     /// The bosonic workspace; allocated at the first entry.
     pub workspace: Option<Workspace>,
-}
-
-/// The bosonic blocks of the block size and the VIE2 workspace of the
-/// library.
-pub(crate) struct Workspace {
-    /// The source `Q` of the ladder equation (the bubble).
-    pub source: ContourGreen,
-
-    /// The kernel `F` and its hermitian-conjugate partner `F^cc`.
-    pub kernel: ContourGreen,
-
-    /// The hermitian-conjugate partner `F^cc` of the kernel.
-    pub kernel_cc: ContourGreen,
-
-    /// The solution `X` of the ladder equation.
-    pub solution: ContourGreen,
-
-    /// The screened object `W = V X V`.
-    pub screened: ContourGreen,
-
-    /// The VIE2 workspace of the library.
-    pub vie2: Vie2Workspace,
 }
 
 impl LadderCore {
@@ -297,6 +292,28 @@ impl LadderCore {
     }
 }
 
+/// The bosonic blocks of the block size and the VIE2 workspace of the
+/// library.
+pub(crate) struct Workspace {
+    /// The source `Q` of the ladder equation (the bubble).
+    pub source: ContourGreen,
+
+    /// The kernel `F` and its hermitian-conjugate partner `F^cc`.
+    pub kernel: ContourGreen,
+
+    /// The hermitian-conjugate partner `F^cc` of the kernel.
+    pub kernel_cc: ContourGreen,
+
+    /// The solution `X` of the ladder equation.
+    pub solution: ContourGreen,
+
+    /// The screened object `W = V X V`.
+    pub screened: ContourGreen,
+
+    /// The VIE2 workspace of the library.
+    pub vie2: Vie2Workspace,
+}
+
 impl Workspace {
     /// The bosonic blocks on a block contour of the block size `d` (the
     /// grid of `ctx.contour`), zero, with the VIE2 workspace of the
@@ -312,22 +329,6 @@ impl Workspace {
             vie2: Vie2Workspace::new(ctx.order(), d, ctx.contour.ntau as usize),
         }
     }
-}
-
-/// A stored component of a contour function.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum Component {
-    /// The Matsubara component.
-    Mat,
-
-    /// The retarded component.
-    Ret,
-
-    /// The lesser component.
-    Less,
-
-    /// The left-mixing component.
-    Lmix,
 }
 
 /// The position of the step `tstp` in the per-step records; the last
@@ -494,9 +495,9 @@ pub(crate) fn add_hartree(
 mod tests {
     use super::*;
 
-    use kadanoffbaym::linalg::scale_c;
-
     use kadanoffbaym::types::{Contour, Sign};
+
+    use kadanoffbaym::linalg::scale_c;
 
     use crate::greens::SPIN;
 

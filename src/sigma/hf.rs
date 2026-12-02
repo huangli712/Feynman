@@ -33,9 +33,11 @@ use kadanoffbaym::observables::density_matrix;
 use kadanoffbaym::types::MATSUBARA;
 
 use crate::driver::SolverContext;
-use crate::greens::{GreenSet, HamiltonianSet, SPIN};
+use crate::greens::{GreenSet, HamiltonianSet};
 use crate::model::Cluster;
 use crate::sigma::{SelfEnergy, SolveError};
+
+use crate::greens::SPIN;
 
 /// The Hartree-Fock approximation of `cluster`.
 #[derive(Clone, Debug)]
@@ -205,9 +207,7 @@ impl SelfEnergy for HartreeFock {
 mod tests {
     use super::*;
 
-    use kadanoffbaym::complex::Complex;
     use kadanoffbaym::types::{Contour, Sign};
-
     use kadanoffbaym::weights::Integrator;
 
     use crate::config::typed::{MatsubaraSolver, Solver};
