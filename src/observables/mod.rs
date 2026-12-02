@@ -18,7 +18,6 @@ mod lattice;
 
 pub use density::{double_occupancy, double_occupancy_total, particle_number, spin_density};
 pub use energy::{drift, energy, hf_potential_energy, kinetic_energy};
-pub use lattice::{
-    cell_particle_number, current, current_peierls, current_plain, momentum_density_matrices,
-};
+pub use lattice::{cell_particle_number, momentum_density_matrices};
+pub use lattice::{current, current_peierls, current_plain};
 pub use lattice::{occupation, one_particle_block, potential_energy, total_kinetic_energy};
