@@ -25,9 +25,16 @@
 mod born2;
 mod energy;
 mod error;
+mod gw;
 mod hf;
+mod ladder;
+mod tph;
+mod tpp;
 
 pub use born2::SecondBorn;
 pub use energy::SelfEnergy;
 pub use error::SolveError;
+pub use gw::GW;
 pub use hf::HartreeFock;
+pub use tph::TMatrixPH;
+pub use tpp::TMatrixPP;

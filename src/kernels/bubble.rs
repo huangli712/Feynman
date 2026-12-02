@@ -151,13 +151,49 @@ pub fn bubble2_step(
     pairs: &[Pair],
     weight: Complex,
 ) {
+    bubble2_with(tstp, c, a, acc, b, bcc, pairs, weight, |p| (p.c1, p.c2));
+}
+
+/// `C[c1, c2] += weight * i A[a1, a2] B[b1, b2]` for every pair at the
+/// step `tstp`: `bubble2` with the lines `b1 b2` of `B` read as they
+/// are, for a bubble of two different lines (the particle-particle bubble
+/// of two spins).
+#[allow(clippy::too_many_arguments)]
+pub fn bubble2_lines_step(
+    tstp: i64,
+    c: &mut ContourGreen,
+    a: &ContourGreen,
+    acc: &ContourGreen,
+    b: &ContourGreen,
+    bcc: &ContourGreen,
+    pairs: &[Pair],
+    weight: Complex,
+) {
+    bubble2_with(tstp, c, a, acc, b, bcc, pairs, weight, |p| (p.b1, p.b2));
+}
+
+/// The contraction of `bubble2`: the element of `B` is `lines(p)`, the
+/// output element `(c1, c2)`.
+#[allow(clippy::too_many_arguments)]
+fn bubble2_with(
+    tstp: i64,
+    c: &mut ContourGreen,
+    a: &ContourGreen,
+    acc: &ContourGreen,
+    b: &ContourGreen,
+    bcc: &ContourGreen,
+    pairs: &[Pair],
+    weight: Complex,
+    lines: impl Fn(&Pair) -> (usize, usize),
+) {
     let i_c = Complex::new(0.0, 1.0);
     if tstp == MATSUBARA {
         let ntau = c.ntau as i64;
         for p in pairs {
+            let (b1, b2) = lines(p);
             for m in 0..=ntau {
                 let am = at(a.mat.block(m as usize), a.size2, p.a1, p.a2);
-                let bm = at(b.mat.block(m as usize), b.size2, p.c1, p.c2);
+                let bm = at(b.mat.block(m as usize), b.size2, b1, b2);
                 let blk = c.mat.block_mut(m as usize);
                 blk[p.c1 * c.size2 + p.c2] -= weight * am * bm;
             }
@@ -175,15 +211,16 @@ pub fn bubble2_step(
         let c_ret = c.ret.block_mut(c.ret.idx(tstp, m));
         let c_les = c.less.block_mut(c.less.idx(m, tstp));
         for p in pairs {
+            let (b1, b2) = lines(p);
             let accles21 = at(acc_les, acc.size2, p.a2, p.a1);
-            let bccles21 = at(bcc_les, bcc.size2, p.c2, p.c1);
-            let bgtr12_tt1 = at(b_ret, b.size2, p.c1, p.c2) - bccles21.conj();
+            let bccles21 = at(bcc_les, bcc.size2, b2, b1);
+            let bgtr12_tt1 = at(b_ret, b.size2, b1, b2) - bccles21.conj();
             let agtr12_tt1 = at(a_ret, a.size2, p.a1, p.a2) - accles21.conj();
             let cgtr_tt1 = i_c * agtr12_tt1 * bgtr12_tt1;
             let cles_tt1 = i_c * accles21.conj() * bccles21.conj();
             c_ret[p.c1 * c.size2 + p.c2] += weight * (cgtr_tt1 - cles_tt1);
             c_les[p.c1 * c.size2 + p.c2] +=
-                weight * i_c * at(a_les, a.size2, p.a1, p.a2) * at(b_les, b.size2, p.c1, p.c2);
+                weight * i_c * at(a_les, a.size2, p.a1, p.a2) * at(b_les, b.size2, b1, b2);
         }
     }
     for m in 0..=ntau {
@@ -191,8 +228,9 @@ pub fn bubble2_step(
         let b_lmix = b.lmix.block(b.lmix.idx(tstp, m));
         let c_lmix = c.lmix.block_mut(c.lmix.idx(tstp, m));
         for p in pairs {
+            let (b1, b2) = lines(p);
             let avt = at(a_lmix, a.size2, p.a1, p.a2);
-            let bvt = at(b_lmix, b.size2, p.c1, p.c2);
+            let bvt = at(b_lmix, b.size2, b1, b2);
             c_lmix[p.c1 * c.size2 + p.c2] += weight * i_c * avt * bvt;
         }
     }
@@ -490,6 +528,27 @@ mod tests {
                 let diff = distance(&got, &want);
                 worst = worst.max(diff);
                 assert!(diff <= 1e-14, "bubble2 d {d} tstp {tstp}: {diff:.3e}");
+                // bubble2 with the lines `b1 b2` of `B` read as they are
+                let mut got = ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO);
+                bubble2_lines_step(
+                    tstp,
+                    &mut got,
+                    &a,
+                    &a,
+                    &w,
+                    &w,
+                    &pairs,
+                    Complex::new(1.0, 0.0),
+                );
+                let mut want = ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO);
+                for p in &pairs {
+                    bubble2(
+                        tstp, &mut want, p.c1, p.c2, &a, &a, p.a1, p.a2, &w, &w, p.b1, p.b2,
+                    );
+                }
+                let diff = distance(&got, &want);
+                worst = worst.max(diff);
+                assert!(diff <= 1e-14, "bubble2 lines d {d} tstp {tstp}: {diff:.3e}");
                 // a weight scales the kernel
                 let weight = Complex::new(-0.7, 1.3);
                 let mut got = ContourGreen::new(&contour, Sign::Bose, Complex::ZERO);

@@ -39,88 +39,72 @@ n_{i, -sigma}(t) = rho_{(i, -sigma)(i, -sigma)}(t),
 ```
 
 There is no exchange term: the Hubbard interaction couples opposite spins
-only. The second-order term is the two-line diagram with one
-opposite-spin line,
+only. The second-order term is the line `(a, b)` of spin `sigma` closed
+by the particle-hole bubble of the opposite spin,
 
 ```
-Sigma^{(2)}_{a b}(t, t') = U_i(t) U_j(t') G_{a b}(t, t') G_{a b}(t, t') G_{b' a'}(t', t),
+Sigma^{(2)}_{a b}(t, t') = U_i(t) U_j(t') G_{a b}(t, t') G_{a' b'}(t, t') G_{b' a'}(t', t),
 a = (i, sigma), b = (j, sigma), a' = (i, -sigma), b' = (j, -sigma).          (2B)
 ```
 
-Both same-spin lines run from `b` to `a`, the opposite-spin line from `a'`
-to `b'` with the reversed arguments. For a spin-symmetric `G`
+The opposite-spin lines run forward (`a'` to `b'`, from `t` to `t'`) and
+back (`b'` to `a'`, reversed arguments). For a spin-symmetric `G`
 (`G_{(i up)(j up)} = G_{(i down)(j down)}`) the element `(2B)` reads
 `U_i U_j G_{i j} G_{i j} G_{j i}` in the site indices, the form of the
 `chain_2b` example of KadanoffBaym (`P = -i G G`, `W = U P U`,
 `Sigma = i G W`). `Sigma = Sigma^H + Sigma^{(2)}` is what the driver
 receives: `Sigma^H` in `h_eff`, `Sigma^{(2)}` as the two-time self-energy.
 
+*Correction (P6).* Until P6 the bubble lines carried mixed spins,
+`G_{a b} G_{b' a'}`; the two forms coincide for a spin-symmetric `G`,
+which is why the comparisons with `chain_2b` and the spin-symmetric
+exact diagonalization of P3 did not tell them apart, and the mixed form
+is wrong for a spin-asymmetric one. The standard second order of the
+Hubbard interaction is `(2B)`; `born2.rs` and a unit test on a
+spin-asymmetric input (the `U^2` coefficient against GW,
+`gw.rs`) pin it.
+
 *Weak coupling.* For a fixed input `G`, `Sigma^{(2)}` is homogeneous of
 degree two in the couplings: scaling `U_i(t)` by `s` scales it by `s^2`,
 and with a time-dependent `U_i(t)` every element carries the factor
 `U_i(t) U_j(t')` explicitly (case W of the case table).
 
-## 3. Components: the pointwise kernel
+## 3. Components: the kernels
 
 The driver writes, at a library step `tstp`, the Matsubara component at
 `MATSUBARA` and otherwise the retarded row `(tstp, m)`, `m = 0..=tstp`, the
 lesser column `(m, tstp)` and the left-mixing row `(tstp, tau)`; the
 library reconstructs the other elements from the adjoint relations. The
-components of `(2B)` below follow the composition of the library's
-`bubble1` (the polarization, with its `-1`) and `bubble2` (the self-energy)
-element by element, with the same `i` factors and the same adjoint
-relations; a unit test compares the kernel with that composition on a
-random `G`.
+components of `(2B)` are formed by the self-written kernels of
+`crate::kernels` (`p4-cases.md`), which transcribe the element reads of
+the library's `bubble1` and `bubble2` (the building blocks of
+`chain_2b`) and agree with them to every digit on random functions:
+
+* the bubble of the opposite spin, written at the element `(a, b)`,
+  `P_{a b} = -i G_{a' b'}(t, t') G_{b' a'}(t', t)`: `bubble1` over the
+  pairs `(a, b; a', b')` with the weight `-1`, the partner line read
+  swapped as `B[b2, b1]`;
+* the screened interaction `W_{a b} = S_{a b} \odot P_{a b}` with the
+  vertex function `S_{a b}(t_1, t_2) = U_i(t_1) U_j(t_2)` (`hadamard`);
+* the self-energy `Sigma^{(2)}_{a b} = i G_{a b} W_{a b}`: `bubble2` over
+  the pairs `(a, b; a, b)`.
 
 On the Matsubara axis, with `a = (i, sigma)`, `b = (j, sigma)` and the
 initial couplings `U_i`, `U_j` (the state `t <= 0`):
 
 ```
-Sigma^{(2)M}_{a b}(tau) = U_i U_j G^M_{a b}(tau)^2 G^M_{a' b'}(beta - tau).   (M)
+Sigma^{(2)M}_{a b}(tau) = U_i U_j G^M_{a b}(tau) G^M_{a' b'}(tau) G^M_{b' a'}(beta - tau).   (M)
 ```
 
-The second line enters with the reversed argument, `G^M(-tau) = -G^M(beta - tau)`,
-so `(M)` is `-U_i U_j G^M_{a b}(tau)^2 G^M_{a' b'}(-tau)`: the sign that
-gives the Hubbard atom at half filling `Sigma^{(2)}(i omega) = U^2 / (4 i omega)`.
-
-On the left-mixing row, with `t = t_tstp`, the couplings `U_i(t)` at the
-real-time end and `U_j` at the Matsubara end (`0 <= tau <= beta`):
-
-```
-Sigma^{(2) ceil}_{a b}(t, tau) = U_i(t) U_j G^{ceil}_{a b}(t, tau)^2 [ G^{ceil}_{b' a'}(t, beta - tau) ]^*.
-```
-
-In real time, `t = t_tstp` and `t' = t_m`, `m = 0..=tstp`, the kernel
-follows the composition of `bubble1`, the screening and `bubble2`
-element by element, and only the stored column elements of `G` enter.
-The same-spin line `A = G_{a b}` is taken at `(t, t')`, with
-`A^< = -[G^<_{b a}(t', t)]^*` and `A^> = G^R_{a b} + A^<`; the
-opposite-spin line `Y = G_{b' a'}` is taken at the reversed arguments
-`(t', t)` for the retarded row and at `(t, t')` for the lesser column:
-
-```
-P^R_{a b}(t, t') = -i [ A^>_{a b}(t, t') Y^<(t', t) - A^<_{a b}(t, t') Y^>(t', t) ],
-Y^<(t', t) = G^<_{b' a'}(t', t),   Y^>(t', t) = -[ G^R_{a' b'}(t, t') ]^* + Y^<(t', t),
-
-P^<_{a b}(t', t) = -i G^<_{a b}(t', t) Y^>(t, t'),
-Y^>(t, t') = G^R_{b' a'}(t, t') - [ G^<_{a' b'}(t', t) ]^*.
-```
-
-The screened interaction is `W = U_i(t) U_j(t') P`; the self-energy is
-the library's `bubble2`, `Sigma = i G W`, with the adjoint relation of
-the transposed pair for the retarded row:
-
-```
-Sigma^{(2)<}_{a b}(t', t) = i G^<_{a b}(t', t) W^<_{a b}(t', t),
-Sigma^{(2)R}_{a b}(t, t') = i [ A^>_{a b}(t, t') W^>_{a b}(t, t') - A^<_{a b}(t, t') W^<_{a b}(t, t') ],
-W^<_{a b}(t, t') = -[ W^<_{b a}(t', t) ]^*,   W^> = W^R + W^<.
-```
-
-At `t = t'` the retarded component carries `G^R(t, t) = -i`. The
-couplings sit at the two ends of the diagram, so a `U(t)` drive enters
-the lmix and Matsubara components through the initial value and the
-real-time rows through `U_i(t) U_j(t')` (`chain_2b` uses `U(t)` at both
-ends; the two agree for a constant `U`).
+the sign that gives the Hubbard atom at half filling
+`Sigma^{(2)}(i omega) = U^2 / (4 i omega)`, that is `Sigma^{(2)M}(tau) = -U^2 / 8`
+with `G^M = -1/2` (checked numerically on the free atom at `mu = U/2`).
+The lmix row and the real-time rows follow the kernels element by
+element; only the stored column elements of `G` enter. The couplings sit
+at the two ends of the diagram, so a `U(t)` drive enters the lmix and
+Matsubara components through the initial value and the real-time rows
+through `U_i(t) U_j(t')` (`chain_2b` uses `U(t)` at both ends; the two
+agree for a constant `U`).
 
 ## 4. Observables on a correlated trajectory
 

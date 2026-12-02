@@ -344,7 +344,10 @@ P13 依赖 P8–P12；P14 依赖 P12；P15 依赖全部。P11 还直接依赖 P6
 
 | 近似 | 表示 | 顶角 | 模型尺寸或 k 网格 | 标量轮廓套数 | `nt`/`ntau` | 阶数 | 线程 | 机器 | 命令 | 耗时 | 峰值内存 | 依赖提交 | 完成 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| （待 P5 起填写） | | | | | | | | | | | | | |
+| GW | 稠密自旋块（d = 4，二聚体） | 在位 `U`，显式自旋的 `d x d` 顶角矩阵 | 2 格点 | 驱动器 `G`、`Σ` 各 1 条 4×4 轮廓；GW 工作区 5 条玻色 4×4 轮廓（`P`、`F`、`F^cc`、`χ`、`δW`）加 VIE2 工作区 | 40/64 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `FEYNMAN_TEST_PROFILE=release cargo test --release --test gw golden_gw_chain_quench_converges`，峰值驻留由 `/usr/bin/time -v` 读出（含测试框架） | 2.1 s | 14.6 MB | KadanoffBaym `9ba596d` | 是（P5） |
+| TPP | 稠密自旋块（d = 4，二聚体） | 在位 `U`，自旋对角的 `d x d` 顶角矩阵 | 2 格点 | 驱动器 `G`、`Σ` 各 1 条 4×4 轮廓；梯子核心工作区 5 条玻色 4×4 轮廓（`Φ`、`F`、`F^cc`、`T`、`W`）加 VIE2 工作区 | 40/64 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `FEYNMAN_TEST_PROFILE=release cargo test --release --test tpp golden_tpp_chain_quench_converges`，峰值驻留由 `/usr/bin/time -v` 读出（含测试框架） | 2.3 s | 14.4 MB | KadanoffBaym `9ba596d` | 是（P6） |
+| TPH | 稠密自旋块（d = 4，二聚体） | 在位 `U`，自旋对角的 `d x d` 顶角矩阵 | 2 格点 | 同 TPP | 40/64 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `FEYNMAN_TEST_PROFILE=release cargo test --release --test tph golden_tph_chain_quench_converges`，同上 | 2.0 s | 14.3 MB | KadanoffBaym `9ba596d` | 是（P6） |
+| （待 P7 起继续填写） | | | | | | | | | | | | | | |
 
 - 测量用例与降档规则：P9、P10 用同一个明确命名的测量用例（16×16、`nt = 400`）。分配前先按含工作区的峰值内存预检；预检超过预算时记录预检结果，并改测双方约定的缩小配置；发生降档时 P9、P10 用同一个替代配置，若只有 P10 的线程预检超预算，就在 P10 的缩小配置上重跑单线程基线，再报加速比。实测表里稠密自旋块的行要记下块维度。24 自旋轨道只作为输入边界验收，逐近似的可跑规模另列。
 - 多线程只缩短时间，不减少内存；每个线程另有独立的工作区。

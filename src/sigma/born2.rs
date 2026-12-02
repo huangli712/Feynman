@@ -12,17 +12,18 @@
 //!
 //! ```math
 //! \Sigma^{(2)}_{a b}(t, t') = U_i(t) U_j(t')
-//!     G_{a b}(t, t') G_{a b}(t, t') G_{b' a'}(t', t),
+//!     G_{a b}(t, t') G_{a' b'}(t, t') G_{b' a'}(t', t),
 //! ```
 //!
 //! with `a = (i, sigma)`, `b = (j, sigma)`, `a' = (i, -sigma)` and
-//! `b' = (j, -sigma)`, written as the two-time self-energy by the
-//! self-written kernels of `crate::kernels`: the polarization
-//! `P = -i G G` as the pairwise contraction `bubble1` over the pairs
-//! `(a, b; a', b')`, the screened interaction `W = S \odot P` as the
-//! pointwise product with the vertex function
-//! `S_{a b}(t_1, t_2) = U_i(t_1) U_j(t_2)`, and the self-energy as the
-//! pairwise contraction `bubble2` of `G` with `W`.
+//! `b' = (j, -sigma)`: the line `(a, b)` of spin `sigma` and the
+//! particle-hole bubble of the opposite spin, written as the two-time
+//! self-energy by the self-written kernels of `crate::kernels`: the
+//! bubble `P = -i G G` of the opposite spin as the pairwise contraction
+//! `bubble1` over the pairs `(a, b; a', b')` written at `(a, b)`, the
+//! screened interaction `W = S \odot P` as the pointwise product with the
+//! vertex function `S_{a b}(t_1, t_2) = U_i(t_1) U_j(t_2)`, and the
+//! self-energy as the pairwise contraction `bubble2` of `G` with `W`.
 //!
 //! *Remarks* : *Index*
 //!
@@ -61,8 +62,13 @@ pub struct SecondBorn {
     /// the Matsubara slot (the initial values).
     u: Vec<Vec<f64>>,
 
-    /// The polarization pairs `(a, b; a', b')`.
-    pairs: Vec<Pair>,
+    /// The bubble pairs: the output element `(a, b)` and the lines
+    /// `(a', b')`, `(b', a')` of the opposite spin.
+    bubble_pairs: Vec<Pair>,
+
+    /// The self-energy pairs: the output element `(a, b)` and the line
+    /// `(a, b)`.
+    sigma_pairs: Vec<Pair>,
 
     /// The vertex function and the scratch blocks; allocated at the first
     /// entry.
@@ -103,7 +109,8 @@ impl SecondBorn {
         SecondBorn {
             sigma_h: vec![DenseMat::zeros(d); nt as usize + 2],
             u,
-            pairs: polarization_pairs(n),
+            bubble_pairs: bubble_pairs(n),
+            sigma_pairs: sigma_pairs(n),
             workspace: None,
         }
     }
@@ -143,20 +150,17 @@ impl SecondBorn {
     ) -> Result<(), SolveError> {
         let t_index = Self::index(tstp, self.sigma_h.len());
         let u = &self.u[Self::index(tstp, self.u.len())];
-        let ws = self.workspace.get_or_insert_with(|| {
-            let n = self.u[0].len();
-            Workspace {
-                vertex: vertex_function(ctx.contour, &self.u, n),
-                polarization: ContourGreen::new(ctx.contour, Sign::Bose, Complex::ZERO),
-                screened: ContourGreen::new(ctx.contour, Sign::Bose, Complex::ZERO),
-            }
-        });
+        let d = self.sigma_h[0].nrows();
+        let ws = self
+            .workspace
+            .get_or_insert_with(|| Workspace::new(ctx, &self.u, d));
         let mut last = None;
         for ((gb, sb), hb) in g.iter().zip(sigma.iter_mut()).zip(h_eff.iter_mut()) {
             second_order_step(
                 tstp,
                 gb,
-                &self.pairs,
+                &self.bubble_pairs,
+                &self.sigma_pairs,
                 &ws.vertex,
                 &mut ws.polarization,
                 &mut ws.screened,
@@ -218,9 +222,28 @@ impl SelfEnergy for SecondBorn {
     fn reset(&mut self) {}
 }
 
-/// The polarization pairs of `n` site-orbitals: `(a, b)` of the same
-/// spin with the opposite-spin partners `(a', b')`.
-fn polarization_pairs(n: usize) -> Vec<Pair> {
+/// The bubble pairs of `n` site-orbitals: the output element `(a, b)` of
+/// spin `s` and the lines `(a', b')`, `(b', a')` of the opposite spin.
+fn bubble_pairs(n: usize) -> Vec<Pair> {
+    (0..n)
+        .flat_map(|i| {
+            (0..n).flat_map(move |j| {
+                (0..SPIN).map(move |s| Pair {
+                    c1: SPIN * i + s,
+                    c2: SPIN * j + s,
+                    a1: SPIN * i + (1 - s),
+                    a2: SPIN * j + (1 - s),
+                    b1: SPIN * i + (1 - s),
+                    b2: SPIN * j + (1 - s),
+                })
+            })
+        })
+        .collect()
+}
+
+/// The self-energy pairs of `n` site-orbitals: the output element
+/// `(a, b)` and the line `(a, b)` of the same spin.
+fn sigma_pairs(n: usize) -> Vec<Pair> {
     (0..n)
         .flat_map(|i| {
             (0..n).flat_map(move |j| {
@@ -229,8 +252,8 @@ fn polarization_pairs(n: usize) -> Vec<Pair> {
                     c2: SPIN * j + s,
                     a1: SPIN * i + s,
                     a2: SPIN * j + s,
-                    b1: SPIN * i + (1 - s),
-                    b2: SPIN * j + (1 - s),
+                    b1: SPIN * i + s,
+                    b2: SPIN * j + s,
                 })
             })
         })
@@ -253,7 +276,16 @@ fn vertex_function(contour: &Contour, u: &[Vec<f64>], n: usize) -> ContourGreen 
             }
         }
     };
-    let mut s = ContourGreen::new(contour, Sign::Bose, Complex::ZERO);
+    // the blocks have the block size, not the sizes of the grid contour
+    let block_contour = Contour::new(
+        contour.nt,
+        contour.ntau,
+        d as i64,
+        d as i64,
+        contour.tmax(),
+        contour.beta,
+    );
+    let mut s = ContourGreen::new(&block_contour, Sign::Bose, Complex::ZERO);
     for m in 0..=contour.ntau {
         fill(s.mat.block_mut(m as usize), &u[initial], &u[initial]);
     }
@@ -273,7 +305,7 @@ fn vertex_function(contour: &Contour, u: &[Vec<f64>], n: usize) -> ContourGreen 
 
 /// The Hartree block of the on-site `U`: `U_i n_{i, -sigma}` on the
 /// diagonal, from the density matrix `rho`.
-fn hartree(u: &[f64], rho: &DenseMat) -> DenseMat {
+pub(crate) fn hartree(u: &[f64], rho: &DenseMat) -> DenseMat {
     let d = rho.nrows();
     let n = d / SPIN;
     let mut out = DenseMat::zeros(d);
@@ -288,25 +320,43 @@ fn hartree(u: &[f64], rho: &DenseMat) -> DenseMat {
 }
 
 /// Writes `Sigma^{(2)}` of the step `tstp` of `sigma` from `g` by the
-/// kernels (`docs/theory/born2.md`, section 3): the polarization
-/// `P = -bubble1(G, G)` over the pairs, the screened interaction
-/// `W = S \odot P`, and the self-energy `Sigma = bubble2(G, W)`; the
-/// step of every destination is cleared before the accumulation.
+/// kernels (`docs/theory/born2.md`, section 3): the bubble
+/// `P = -bubble1(G, G)` of the opposite spin over the bubble pairs, the
+/// screened interaction `W = S \odot P`, and the self-energy
+/// `Sigma = bubble2(G, W)` over the self-energy pairs; the step of every
+/// destination is cleared before the accumulation.
+#[allow(clippy::too_many_arguments)]
 fn second_order_step(
     tstp: i64,
     g: &ContourGreen,
-    pairs: &[Pair],
+    bubble_pairs: &[Pair],
+    sigma_pairs: &[Pair],
     s: &ContourGreen,
     p: &mut ContourGreen,
     w: &mut ContourGreen,
     sigma: &mut ContourGreen,
 ) {
     clear_step(tstp, p);
-    bubble1_step(tstp, p, g, g, g, g, pairs, Complex::new(-1.0, 0.0));
+    bubble1_step(tstp, p, g, g, g, g, bubble_pairs, Complex::new(-1.0, 0.0));
     clear_step(tstp, w);
     hadamard_step(tstp, w, p, s, Complex::ZERO, Complex::new(1.0, 0.0));
     clear_step(tstp, sigma);
-    bubble2_step(tstp, sigma, g, g, w, w, pairs, Complex::new(1.0, 0.0));
+    bubble2_step(tstp, sigma, g, g, w, w, sigma_pairs, Complex::new(1.0, 0.0));
+}
+
+impl Workspace {
+    /// The vertex function and the scratch blocks of the block size `d`
+    /// on the grid of `contour`.
+    fn new(ctx: &SolverContext, u: &[Vec<f64>], d: usize) -> Workspace {
+        let c = ctx.contour;
+        let block_contour = Contour::new(c.nt, c.ntau, d as i64, d as i64, c.tmax(), c.beta);
+        let zeros = || ContourGreen::new(&block_contour, Sign::Bose, Complex::ZERO);
+        Workspace {
+            vertex: vertex_function(c, u, d / SPIN),
+            polarization: zeros(),
+            screened: zeros(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -481,7 +531,7 @@ mod tests {
             ContourGreen::new(&contour, Sign::Bose, Complex::ZERO),
         );
         let steps_list = [MATSUBARA, 0, 1, 2, 3];
-        let pairs = polarization_pairs(2);
+        let pairs = bubble_pairs(2);
         for pair in &pairs {
             for &tstp in &steps_list {
                 bubble1(
@@ -512,8 +562,8 @@ mod tests {
                     pair.c2,
                     &g,
                     &g,
-                    pair.a1,
-                    pair.a2,
+                    pair.c1,
+                    pair.c2,
                     &w,
                     &w,
                     pair.c1,
@@ -532,6 +582,7 @@ mod tests {
                 tstp,
                 &g,
                 &pairs,
+                &sigma_pairs(2),
                 &vertex,
                 &mut scratch_p,
                 &mut scratch_w,
