@@ -23,6 +23,8 @@
 //! (`model::Vertex`): `U_i` between opposite spins on a site-orbital, the
 //! non-local `V_ij` between every spin pair of two bonded site-orbitals;
 //! the on-site Hubbard vertex is the spin-flip matrix of `gw.md`.
+//!
+
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::linalg::DenseMat;
 use kadanoffbaym::types::ContourGreen;
@@ -35,6 +37,7 @@ use crate::sigma::ladder::LadderCore;
 use crate::sigma::{SelfEnergy, SolveError};
 
 use crate::kernels::{bubble1_step, bubble2_step, clear_step};
+
 /// The sign of the density channel: `F = -P V`.
 /// The sign of the density channel: `F = -P V`.
 const SIGN: f64 = -1.0;
@@ -52,8 +55,13 @@ pub struct GW {
 
 impl GW {
     /// The approximation for `cluster` on a grid with `nt` real-time
-    /// steps of `hstep`.
+    /// steps of `hstep`; panics when the cluster carries a Kanamori `U'`
+    /// or `J`, whose GW channel is not delivered.
     pub fn new(cluster: &Cluster, nt: i64, hstep: f64) -> GW {
+        assert!(
+            !cluster.has_kanamori(),
+            "GW: the cluster carries a Kanamori U' or J, whose GW channel is not delivered (docs/theory/kanamori.md, section 6)"
+        );
         GW {
             core: LadderCore::from_vertex(cluster, nt, "GW", Vertex::new(cluster, nt, hstep)),
             pairs: polarization_pairs(cluster.n_spin_orbitals()),
@@ -179,6 +187,8 @@ mod tests {
     use kadanoffbaym::types::{Contour, Sign};
     use kadanoffbaym::weights::Integrator;
 
+    use kadanoffbaym::types::MATSUBARA;
+
     use kadanoffbaym::equilibrium::from_ham;
 
     use crate::config::{MatsubaraSolver, Solver};
@@ -191,7 +201,6 @@ mod tests {
 
     use crate::driver::residual::vie2_residual;
     use crate::sigma::ladder::vertex_spin_flip;
-    use kadanoffbaym::types::MATSUBARA;
 
     /// A dimer with hopping `t = 1` and the on-site `u` on both sites.
     fn dimer(u: Coupling) -> Cluster {
