@@ -1,0 +1,319 @@
+//
+// Project : QuYuan (曲院)
+// File    : src/observables/lattice.rs
+// Author  : Li Huang (email: huangli at caep.cn)
+// Purpose : the observables of the momentum-space run
+//
+
+//!
+//! The observables of the momentum-space run (`docs/theory/lattice.md`,
+//! section 7): the density matrices per k point, the occupation of a k
+//! point, the cell particle number, the kinetic energy, the potential
+//! energy (the Hartree-Fock part from the recorded `Sigma^HF` blocks
+//! plus the correlation energy of the library, summed over the k points)
+//! and the total current along the first Cartesian axis in its two
+//! estimators, the band velocity at `A = 0` (`plain`, a diagnostic of
+//! the occupation) and at `k - A(t)` (`peierls`, the physical current
+//! `- d<H> / dA`).
+//!
+//! *Remarks* : *Convention*
+//!
+//! Every sum over k points carries the grid weight `1 / N`; the energies
+//! are per cell and without `- mu N`, as in `energy.rs`. The step `tstp`
+//! is a library step, `MATSUBARA` for the Matsubara slot, where the
+//! couplings take their initial values and the vector potential is zero.
+//!
+
+use kadanoffbaym::linalg::DenseMat;
+use kadanoffbaym::weights::Integrator;
+
+use kadanoffbaym::types::MATSUBARA;
+
+use kadanoffbaym::observables::{correlation_energy, density_matrix};
+
+use crate::greens::{GreenSet, KPointIdx};
+use crate::model::{Coupling, Lattice};
+
+use crate::greens::SPIN;
+
+use crate::observables::{hf_potential_energy, kinetic_energy};
+
+/// The density matrices `rho_{k sigma}` of the step, per `(k, spin)`:
+/// the index `k * SPIN + spin`.
+pub fn momentum_density_matrices(tstp: i64, g: &GreenSet, nk: usize) -> Vec<DenseMat> {
+    (0..nk)
+        .flat_map(|k| (0..SPIN).map(move |spin| (k, spin)))
+        .map(|(k, spin)| density_matrix(g.get(KPointIdx(k), spin), tstp))
+        .collect()
+}
+
+/// The occupation of the k point `k` and the spin `spin`,
+/// `Re Tr rho_{k sigma}`.
+pub fn occupation(tstp: i64, g: &GreenSet, k: usize, spin: usize) -> f64 {
+    let rho = density_matrix(g.get(KPointIdx(k), spin), tstp);
+    (0..rho.nrows()).map(|a| rho.get(a, a).re).sum()
+}
+
+/// The cell particle number `N = sum_{k sigma} w_k Tr rho_{k sigma}`.
+pub fn cell_particle_number(tstp: i64, lattice: &Lattice, g: &GreenSet) -> f64 {
+    (0..lattice.nk())
+        .flat_map(|k| (0..SPIN).map(move |spin| (k, spin)))
+        .map(|(k, spin)| occupation(tstp, g, k, spin))
+        .sum::<f64>()
+        * lattice.weight()
+}
+
+/// The one-particle Hamiltonian `h_k(t)` of the k point at the step with
+/// the vector potential `a` (the Peierls phase `k - a`; no
+/// chemical-potential shift; the initial values, `a = 0`, in the
+/// Matsubara slot), a `n_so x n_so` block.
+pub fn one_particle_block(lattice: &Lattice, k: usize, tstp: i64, h: f64, a: f64) -> DenseMat {
+    let kv = lattice.k_point(KPointIdx(k));
+    if tstp == MATSUBARA {
+        lattice.block(&kv, 0.0, 0.0, Coupling::initial)
+    } else {
+        let t = tstp as f64 * h;
+        lattice.block(&kv, a, 0.0, |c| c.value(t))
+    }
+}
+
+/// The kinetic energy `E_kin = sum_{k sigma} w_k Re Tr[h_k(t) rho_{k sigma}(t)]`
+/// with the one-particle Hamiltonian of the step under the Peierls phase
+/// (the vector potential `a_field` on the KB steps, the Matsubara slot
+/// first), the one-particle part of `<H>`; without a pulse the phase is
+/// zero.
+pub fn total_kinetic_energy(
+    tstp: i64,
+    lattice: &Lattice,
+    g: &GreenSet,
+    a_field: &[f64],
+    h: f64,
+) -> f64 {
+    let a = if tstp == MATSUBARA {
+        0.0
+    } else {
+        a_field[tstp as usize + 1]
+    };
+    (0..lattice.nk())
+        .flat_map(|k| (0..SPIN).map(move |spin| (k, spin)))
+        .map(|(k, spin)| {
+            let hb = one_particle_block(lattice, k, tstp, h, a);
+            let rho = density_matrix(g.get(KPointIdx(k), spin), tstp);
+            kinetic_energy(hb.raw(), &rho)
+        })
+        .sum::<f64>()
+        * lattice.weight()
+}
+
+/// The potential energy of the step,
+/// `E_pot = sum_{k sigma} w_k ( 1/2 Re Tr[Sigma^HF_{k sigma} rho_{k sigma}] + correlation_energy(G_{k sigma}, Sigma_{k sigma}) )`;
+/// `sigma_h` holds the recorded `Sigma^HF` blocks per `(k, spin)`.
+#[allow(clippy::too_many_arguments)]
+pub fn potential_energy(
+    tstp: i64,
+    lattice: &Lattice,
+    g: &GreenSet,
+    sigma: &GreenSet,
+    sigma_h: &[DenseMat],
+    integ: &Integrator,
+    beta: f64,
+    dt: f64,
+) -> f64 {
+    let mut e = 0.0;
+    for k in 0..lattice.nk() {
+        for spin in 0..SPIN {
+            let rho = density_matrix(g.get(KPointIdx(k), spin), tstp);
+            e += hf_potential_energy(&sigma_h[k * SPIN + spin], &rho);
+            e += correlation_energy(
+                tstp,
+                g.get(KPointIdx(k), spin),
+                sigma.get(KPointIdx(k), spin),
+                integ,
+                beta,
+                dt,
+            );
+        }
+    }
+    e * lattice.weight()
+}
+
+/// The total current along the first Cartesian axis,
+/// `j = sum_{k sigma} w_k Re Tr[v_k rho_{k sigma}]`, with the velocity
+/// block at the vector potential `a` and the hopping of the step.
+pub fn current(tstp: i64, lattice: &Lattice, g: &GreenSet, a: f64, h: f64) -> f64 {
+    let mut j = 0.0;
+    for k in 0..lattice.nk() {
+        let kv = lattice.k_point(KPointIdx(k));
+        let v = if tstp == MATSUBARA {
+            lattice.velocity(&kv, a, Coupling::initial)
+        } else {
+            let t = tstp as f64 * h;
+            lattice.velocity(&kv, a, |c| c.value(t))
+        };
+        for spin in 0..SPIN {
+            let rho = density_matrix(g.get(KPointIdx(k), spin), tstp);
+            j += kinetic_energy(v.raw(), &rho);
+        }
+    }
+    j * lattice.weight()
+}
+
+/// The plain estimator of the current: the velocity at `A = 0`.
+pub fn current_plain(tstp: i64, lattice: &Lattice, g: &GreenSet, h: f64) -> f64 {
+    current(tstp, lattice, g, 0.0, h)
+}
+
+/// The Peierls estimator of the current: the velocity at `k - A(t)`,
+/// `a_field` on the KB steps (see `Lattice::vector_potential`).
+pub fn current_peierls(tstp: i64, lattice: &Lattice, g: &GreenSet, a_field: &[f64], h: f64) -> f64 {
+    let a = if tstp == MATSUBARA {
+        0.0
+    } else {
+        a_field[tstp as usize + 1]
+    };
+    current(tstp, lattice, g, a, h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use kadanoffbaym::types::Contour;
+
+    use crate::greens::SpinLayout;
+    use crate::model::{Lattice as L, Term};
+    use kadanoffbaym::equilibrium::from_ham;
+
+    /// The free ring of `n` sites with hopping `2 t cos k`: `n_k sigma =
+    /// f(2 t cos k - mu)` and `E_kin = sum_k w_k 2 f(2 t cos k - mu) 2 t cos k`.
+    #[test]
+    fn free_ring_occupation_and_kinetic_energy() {
+        let (n, t, mu, beta) = (4, -1.0, 0.5, 5.0);
+        let lattice = L::new(
+            vec![n],
+            vec![vec![1.0]],
+            vec![vec![0.0]],
+            1,
+            vec![Coupling::constant(0.0)],
+            vec![Term {
+                a: 0,
+                b: 0,
+                r: vec![1],
+                c: Coupling::constant(t),
+            }],
+            vec![Coupling::constant(0.0)],
+            vec![],
+            Coupling::constant(mu),
+        )
+        .unwrap();
+        let contour = Contour::new(2, 64, 4, 4, 0.1, beta);
+        let layout = SpinLayout::Diagonal { n_orb: 1 };
+        let mut g = GreenSet::zeros(&contour, layout, lattice.nk());
+        for k in 0..lattice.nk() {
+            let hb = one_particle_block(&lattice, k, MATSUBARA, 0.05, 0.0);
+            for spin in 0..SPIN {
+                from_ham(g.get_mut(KPointIdx(k), spin), mu, &hb, beta, 0.05);
+            }
+        }
+        let f = |eps: f64| 1.0 / (1.0 + (beta * eps).exp());
+        let mut want_n = 0.0;
+        let mut want_e = 0.0;
+        for k in 0..lattice.nk() {
+            let kv = lattice.k_point(KPointIdx(k));
+            let eps = 2.0 * t * kv[0].cos() - mu;
+            want_n += 2.0 * f(eps);
+            want_e += 2.0 * f(eps) * 2.0 * t * kv[0].cos();
+        }
+        want_n /= n as f64;
+        want_e /= n as f64;
+        assert!((cell_particle_number(MATSUBARA, &lattice, &g) - want_n).abs() < 1e-12);
+        assert!(
+            (total_kinetic_energy(MATSUBARA, &lattice, &g, &[0.0; 4], 0.05) - want_e).abs() < 1e-12
+        );
+        for k in 0..lattice.nk() {
+            let kv = lattice.k_point(KPointIdx(k));
+            let eps = 2.0 * t * kv[0].cos() - mu;
+            assert!((occupation(MATSUBARA, &g, k, 0) - f(eps)).abs() < 1e-12);
+        }
+        let _ = lattice.one_particle(KPointIdx(0), &contour);
+    }
+
+    /// The current of the inversion-symmetric equilibrium state vanishes;
+    /// with a vector potential the two estimators differ.
+    #[test]
+    fn free_ring_current() {
+        let (n, t, mu, beta) = (4, -1.0, 0.5, 5.0);
+        let lattice = L::new(
+            vec![n],
+            vec![vec![1.0]],
+            vec![vec![0.0]],
+            1,
+            vec![Coupling::constant(0.0)],
+            vec![Term {
+                a: 0,
+                b: 0,
+                r: vec![1],
+                c: Coupling::constant(t),
+            }],
+            vec![Coupling::constant(0.0)],
+            vec![],
+            Coupling::constant(mu),
+        )
+        .unwrap();
+        let contour = Contour::new(2, 64, 4, 4, 0.1, beta);
+        let layout = SpinLayout::Diagonal { n_orb: 1 };
+        let mut g = GreenSet::zeros(&contour, layout, lattice.nk());
+        for k in 0..lattice.nk() {
+            let hb = one_particle_block(&lattice, k, MATSUBARA, 0.05, 0.0);
+            for spin in 0..SPIN {
+                from_ham(g.get_mut(KPointIdx(k), spin), mu, &hb, beta, 0.05);
+            }
+        }
+        assert!(current_plain(MATSUBARA, &lattice, &g, 0.05).abs() < 1e-14);
+        // the Peierls estimator at A != 0 on a real-time step: the band
+        // velocity at k - A, nonzero for the symmetric occupation
+        let a_field = vec![0.0; 4];
+        let jp = current_peierls(1, &lattice, &g, &a_field, 0.05);
+        assert!(jp.abs() < 1e-14);
+        let a_field = vec![0.0, 0.0, 0.3, 0.0];
+        let jp = current_peierls(1, &lattice, &g, &a_field, 0.05);
+        let j_plain = current_plain(1, &lattice, &g, 0.05);
+        assert!(jp.abs() > 1e-3);
+        assert!(j_plain.abs() < 1e-14);
+    }
+
+    /// `momentum_density_matrices` orders the blocks by `(k, spin)`.
+    #[test]
+    fn density_matrices_order() {
+        let lattice = L::new(
+            vec![2],
+            vec![vec![1.0]],
+            vec![vec![0.0]],
+            1,
+            vec![Coupling::constant(0.0)],
+            vec![Term {
+                a: 0,
+                b: 0,
+                r: vec![1],
+                c: Coupling::constant(-1.0),
+            }],
+            vec![Coupling::constant(0.0)],
+            vec![],
+            Coupling::constant(0.5),
+        )
+        .unwrap();
+        let contour = Contour::new(2, 32, 4, 4, 0.1, 5.0);
+        let layout = SpinLayout::Diagonal { n_orb: 1 };
+        let mut g = GreenSet::zeros(&contour, layout, lattice.nk());
+        for k in 0..lattice.nk() {
+            let hb = one_particle_block(&lattice, k, MATSUBARA, 0.05, 0.0);
+            for spin in 0..SPIN {
+                from_ham(g.get_mut(KPointIdx(k), spin), 0.5, &hb, 5.0, 0.05);
+            }
+        }
+        let blocks = momentum_density_matrices(MATSUBARA, &g, lattice.nk());
+        assert_eq!(blocks.len(), 2 * SPIN);
+        assert_eq!(blocks[0].get(0, 0), blocks[1].get(0, 0));
+        assert_ne!(blocks[0].get(0, 0), blocks[2].get(0, 0));
+    }
+}
