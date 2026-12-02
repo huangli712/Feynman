@@ -6,7 +6,8 @@
 //
 
 //! The test approximations of the driver, written against the public
-//! trait: the vanishing self-energy, a given self-energy, a self-energy
+//! trait: the vanishing self-energy, a given self-energy, an
+//! instantaneous self-energy with a feedback above one, a self-energy
 //! whose loop never converges, and an approximation with an auxiliary
 //! quantity solved by a VIE2.
 
@@ -15,14 +16,16 @@ use kadanoffbaym::complex::Complex;
 use kadanoffbaym::types::{Contour, ContourGreen, MATSUBARA};
 use kadanoffbaym::vie2::Vie2Workspace;
 
+use kadanoffbaym::observables::density_matrix;
+
 use kadanoffbaym::vie2::{vie2_mat, vie2_start, vie2_timestep_ws};
 
-use feynman::driver::residual::Rows;
+use feynman::driver::Rows;
 use feynman::driver::{SolverContext, Stage};
 use feynman::greens::{GreenSet, HamiltonianSet, SpinLayout};
 use feynman::sigma::{SelfEnergy, SolveError};
 
-use feynman::driver::residual::vie2_residual;
+use feynman::driver::vie2_residual;
 
 /// `factor * g`, a new function.
 fn scaled(g: &ContourGreen, factor: f64) -> ContourGreen {
@@ -140,6 +143,82 @@ impl SelfEnergy for GivenSelfEnergy {
         _h_eff: &mut HamiltonianSet,
     ) -> Result<(), SolveError> {
         self.write(sigma)
+    }
+
+    fn reset(&mut self) {}
+}
+
+/// An instantaneous self-energy `Sigma_h[a, a] = c * rho[p(a), p(a)]`: the
+/// density of the partner spin-orbital `p(a)` of the block (the other
+/// spin of the same orbital, `a + 1` for an even `a` and `a - 1` for an
+/// odd one), added to `h_eff`; the two-time self-energy is zero. The
+/// Hartree-like feedback has the gain `c * f'(K)`, above one for a large
+/// `c`: the linear mixing of the Matsubara loop cannot reach the symmetric
+/// fixed point, the Anderson acceleration can.
+pub struct InstantaneousSelfEnergy {
+    /// The coupling of the partner density.
+    pub c: f64,
+}
+
+impl InstantaneousSelfEnergy {
+    fn write(
+        &self,
+        g: &GreenSet,
+        sigma: &mut GreenSet,
+        h_eff: &mut HamiltonianSet,
+        tstp: i64,
+    ) -> Result<(), SolveError> {
+        for ((gb, sb), hb) in g.iter().zip(sigma.iter_mut()).zip(h_eff.iter_mut()) {
+            let rho = density_matrix(gb, tstp);
+            let d = rho.nrows();
+            let blk = hb.block_mut(tstp);
+            for a in 0..d {
+                let p = if a % 2 == 0 { a + 1 } else { a - 1 };
+                blk[a * d + a] += Complex::new(self.c * rho.get(p, p).re, 0.0);
+            }
+            sb.set_zero();
+        }
+        Ok(())
+    }
+}
+
+impl SelfEnergy for InstantaneousSelfEnergy {
+    fn name(&self) -> &'static str {
+        "instantaneous"
+    }
+
+    fn matsubara(
+        &mut self,
+        _ctx: &SolverContext,
+        g: &GreenSet,
+        sigma: &mut GreenSet,
+        h_eff: &mut HamiltonianSet,
+    ) -> Result<(), SolveError> {
+        self.write(g, sigma, h_eff, MATSUBARA)
+    }
+
+    fn start(
+        &mut self,
+        ctx: &SolverContext,
+        g: &GreenSet,
+        sigma: &mut GreenSet,
+        h_eff: &mut HamiltonianSet,
+    ) -> Result<(), SolveError> {
+        for n in 0..=ctx.order() {
+            self.write(g, sigma, h_eff, n)?;
+        }
+        Ok(())
+    }
+
+    fn step(
+        &mut self,
+        _ctx: &SolverContext,
+        tstp: i64,
+        g: &GreenSet,
+        sigma: &mut GreenSet,
+        h_eff: &mut HamiltonianSet,
+    ) -> Result<(), SolveError> {
+        self.write(g, sigma, h_eff, tstp)
     }
 
     fn reset(&mut self) {}

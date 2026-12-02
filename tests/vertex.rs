@@ -212,6 +212,28 @@ fn stationarity(run: &Run, g: &GreenSet, s: &Solved) -> (f64, f64, f64) {
     (n_drift, e_drift, site_drift)
 }
 
+/// The frozen threshold of the stationarity drifts of case S, per solver
+/// order and test profile: the truncation error of the second-order
+/// propagation at `h = 0.05` at order 2, that of the fourth-order
+/// propagation at order 4 (PLAN.md 6.1, frozen per profile).
+fn stationarity_tolerance(order: i64) -> f64 {
+    match (order, is_release()) {
+        (2, false) => 1e-3,
+        (2, true) => 3e-3,
+        (_, _) => 1e-5,
+    }
+}
+
+/// The frozen threshold of the conservation drifts of cases C and C', per
+/// solver order and test profile, calibrated as `stationarity_tolerance`.
+fn conservation_tolerance(order: i64) -> f64 {
+    match (order, is_release()) {
+        (2, false) => 5e-4,
+        (2, true) => 1e-3,
+        (_, _) => 1e-4,
+    }
+}
+
 /// Case S: a dimer with `U = 0`, `V = 0.5`, hopping `t = 1` at `mu = 1`
 /// and no drive is stationary under Hartree-Fock, the second Born and
 /// GW: the Matsubara self-energy and the real-time one describe the same
@@ -220,29 +242,33 @@ fn stationarity(run: &Run, g: &GreenSet, s: &Solved) -> (f64, f64, f64) {
 #[test]
 fn s_only_v_undriven_is_stationary() {
     let cluster = dimer(Coupling::constant(0.0), Some(Coupling::constant(0.5)), 1.0);
-    let mut worst = (0.0f64, 0.0f64, 0.0f64);
     for order in [2, 4] {
         let run = Run::new(&cluster, order, 0.5);
+        let tol = stationarity_tolerance(order);
         let (g, s) = solve_hf(&run, &cluster);
         let (dn, de, ds) = stationarity(&run, &g, &s);
         eprintln!("S: HF order {order} |dN|/N {dn:.3e} |dE|/N {de:.3e} |dn_i| {ds:.3e}");
+        assert!(
+            dn <= tol && de <= tol && ds <= tol,
+            "HF order {order}: {dn:.3e} {de:.3e} {ds:.3e}"
+        );
         let (g, sigma, born) = solve_2b(&run, &cluster);
         let s = series_2b(&run, &g, &sigma, &born);
         let (dn, de, ds) = stationarity(&run, &g, &s);
         eprintln!("S: 2B order {order} |dN|/N {dn:.3e} |dE|/N {de:.3e} |dn_i| {ds:.3e}");
-        worst = (worst.0.max(dn), worst.1.max(de), worst.2.max(ds));
+        assert!(
+            dn <= tol && de <= tol && ds <= tol,
+            "2B order {order}: {dn:.3e} {de:.3e} {ds:.3e}"
+        );
         let (g, sigma, gw) = solve_gw(&run, &cluster);
         let s = series_gw(&run, &g, &sigma, &gw);
         let (dn, de, ds) = stationarity(&run, &g, &s);
         eprintln!("S: GW order {order} |dN|/N {dn:.3e} |dE|/N {de:.3e} |dn_i| {ds:.3e}");
-        worst = (worst.0.max(dn), worst.1.max(de), worst.2.max(ds));
+        assert!(
+            dn <= tol && de <= tol && ds <= tol,
+            "GW order {order}: {dn:.3e} {de:.3e} {ds:.3e}"
+        );
     }
-    eprintln!("S: worst {worst:?}");
-    let tol = if is_release() { 1e-4 } else { 5e-2 };
-    assert!(
-        worst.0 <= tol && worst.1 <= tol && worst.2 <= tol,
-        "worst {worst:?}"
-    );
 }
 
 /// Case C: with `U = 0` and `V: 0.2 -> 1.0` at `t = 0` (hopping `t = 1`,
@@ -257,25 +283,33 @@ fn c_only_v_quench_conserves() {
         Some(Coupling::driven(0.2, 1.0, Drive::step(0.0))),
         1.0,
     );
-    let mut worst = (0.0f64, 0.0f64);
     for order in [2, 4] {
         let run = Run::new(&cluster, order, 0.5);
+        let tol = conservation_tolerance(order);
         let (_, s) = solve_hf(&run, &cluster);
         let (dn, de) = s.conservation(run.contour.dt(), 0.0);
         eprintln!("C: HF order {order} |dN|/N {dn:.3e} |dE|/N {de:.3e}");
+        assert!(
+            dn <= tol && de <= tol,
+            "HF order {order}: {dn:.3e} {de:.3e}"
+        );
         let (g, sigma, born) = solve_2b(&run, &cluster);
         let s = series_2b(&run, &g, &sigma, &born);
         let (dn, de) = s.conservation(run.contour.dt(), 0.0);
         eprintln!("C: 2B order {order} |dN|/N {dn:.3e} |dE|/N {de:.3e}");
-        worst = (worst.0.max(dn), worst.1.max(de));
+        assert!(
+            dn <= tol && de <= tol,
+            "2B order {order}: {dn:.3e} {de:.3e}"
+        );
         let (g, sigma, gw) = solve_gw(&run, &cluster);
         let s = series_gw(&run, &g, &sigma, &gw);
         let (dn, de) = s.conservation(run.contour.dt(), 0.0);
         eprintln!("C: GW order {order} |dN|/N {dn:.3e} |dE|/N {de:.3e}");
-        worst = (worst.0.max(dn), worst.1.max(de));
+        assert!(
+            dn <= tol && de <= tol,
+            "GW order {order}: {dn:.3e} {de:.3e}"
+        );
     }
-    eprintln!("C: worst {worst:?}");
-    assert!(worst.0 <= 5e-2 && worst.1 <= 5e-2, "worst {worst:?}");
 }
 
 /// Case C': as case C with both couplings, `U = 1` and `V: 0 -> 0.6`.
@@ -288,12 +322,13 @@ fn c_prime_u_and_v_quench_conserves() {
     );
     for order in [2, 4] {
         let run = Run::new(&cluster, order, 0.5);
+        let tol = conservation_tolerance(order);
         let (g, sigma, born) = solve_2b(&run, &cluster);
         let s = series_2b(&run, &g, &sigma, &born);
         let (dn, de) = s.conservation(run.contour.dt(), 0.0);
         eprintln!("C': 2B order {order} |dN|/N {dn:.3e} |dE|/N {de:.3e}");
         assert!(
-            dn <= 5e-3 && de <= 5e-3,
+            dn <= tol && de <= tol,
             "2B order {order}: {dn:.3e} {de:.3e}"
         );
         let (g, sigma, gw) = solve_gw(&run, &cluster);
@@ -301,7 +336,7 @@ fn c_prime_u_and_v_quench_conserves() {
         let (dn, de) = s.conservation(run.contour.dt(), 0.0);
         eprintln!("C': GW order {order} |dN|/N {dn:.3e} |dE|/N {de:.3e}");
         assert!(
-            dn <= 5e-3 && de <= 5e-3,
+            dn <= tol && de <= tol,
             "GW order {order}: {dn:.3e} {de:.3e}"
         );
     }

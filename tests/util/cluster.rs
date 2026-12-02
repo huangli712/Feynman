@@ -24,7 +24,7 @@ use feynman::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
 use feynman::model::Cluster;
 use feynman::sigma::SelfEnergy;
 
-use super::input::{is_release, HSTEP};
+use super::input::{HSTEP, is_release};
 
 use feynman::driver::solve_with_sigma;
 use feynman::observables::{drift, energy, particle_number};
@@ -129,6 +129,7 @@ impl Run {
             mats_tol: 1e-13,
             mats_max_iter: 500,
             mix,
+            anderson: 5,
             start_tol: 1e-13,
             start_max_iter: 200,
             // the corrector of a long run stalls at the round-off of the

@@ -9,8 +9,9 @@
 //! run through the public API: the driver against the direct calls of the
 //! library, the start-up and propagation boundaries, the given
 //! self-energy, the reset, the convergence thresholds, the mixing
-//! invariants, the error exits and the inner residual, and the
-//! convergence towards the independent reference `from_ham_cf`.
+//! invariants, the Anderson acceleration of the Matsubara loop, the
+//! error exits and the inner residual, and the convergence towards the
+//! independent reference `from_ham_cf`.
 
 // the shared helpers of `util` are used in full by the other test binaries
 #![allow(dead_code, unused_imports)]
@@ -36,7 +37,10 @@ use feynman::sigma::{SelfEnergy, SolveError};
 use feynman::driver::{library_step, solve};
 
 use util::TestGrid;
-use util::{AuxiliarySelfEnergy, GivenSelfEnergy, NonConvergingSelfEnergy, ZeroSelfEnergy};
+use util::{
+    AuxiliarySelfEnergy, GivenSelfEnergy, InstantaneousSelfEnergy, NonConvergingSelfEnergy,
+    ZeroSelfEnergy,
+};
 
 use util::{
     HSTEP, MU, ham_a, max_abs_difference, test_grid, test_sigma, time_dependent_hamiltonian,
@@ -96,6 +100,7 @@ impl Fixture {
                 mats_tol: 1e-13,
                 mats_max_iter: 200,
                 mix: 1.0,
+                anderson: 5,
                 start_tol: 1e-13,
                 start_max_iter: 200,
                 step_tol: 1e-13,
@@ -449,8 +454,8 @@ fn convergence_threshold_stops_loop() {
 }
 
 /// Case G: a mixed row keeps the equal-time relations of a solver row,
-/// and the Matsubara mixing at `mix = 0.5` is the arithmetic mean of the
-/// two iterates.
+/// and the linear mixing of the Matsubara component (`anderson = 0`) at
+/// `mix = 0.5` is the arithmetic mean of the two iterates.
 #[test]
 fn mixing_preserves_equal_time_constraints() {
     let f = Fixture::new(3, Some(12));
@@ -490,6 +495,8 @@ fn mixing_preserves_equal_time_constraints() {
     let mut mats = Fixture::new(3, Some(12));
     mats.solver.mats_max_iter = 2;
     mats.solver.mix = 0.5;
+    // the linear mixing alone
+    mats.solver.anderson = 0;
     let mut approx = NonConvergingSelfEnergy::new(Stage::Matsubara, 1e-2, sigma.clone());
     let mut g = mats.greens();
     let error = run(&mats, &mut approx, &mut g).0.unwrap_err();
@@ -531,6 +538,50 @@ fn mixing_preserves_equal_time_constraints() {
             );
         }
     }
+}
+
+/// Case M: the Anderson acceleration of the Matsubara loop. On the
+/// instantaneous self-energy `Sigma_h = 4 rho` of the partner densities
+/// the linear mixing at `mix = 0.5` alone (`anderson = 0`) needs at least
+/// 40 iterations (its `1 - mix` tail, or no convergence at all), the
+/// acceleration (`anderson = 5`) reaches `mats_tol` in at most 25 (about
+/// one decade per iteration) and the residual of the accepted iterate
+/// passes. The runs are cut at the start-up block (`start_max_iter = 0`)
+/// to isolate the Matsubara stage.
+#[test]
+fn anderson_accelerates_the_matsubara_loop() {
+    let attempt = |anderson: i64| -> (Result<(), DriverError>, Vec<LogEvent>) {
+        let mut f = Fixture::new(3, Some(12));
+        f.solver.mix = 0.5;
+        f.solver.anderson = anderson;
+        f.solver.mats_max_iter = 100;
+        f.solver.start_max_iter = 0;
+        let mut approx = InstantaneousSelfEnergy { c: 4.0 };
+        let mut g = f.greens();
+        run(&f, &mut approx, &mut g)
+    };
+
+    let (_, plain_events) = attempt(0);
+    let plain_errs = iteration_errors(&plain_events, Stage::Matsubara, 0);
+    assert!(plain_errs.len() >= 40, "{:?}", &plain_errs[..4]);
+
+    let (accelerated, events) = attempt(5);
+    assert!(matches!(
+        accelerated,
+        Err(DriverError::NotConverged {
+            stage: Stage::Start,
+            iterations: 0,
+            ..
+        })
+    ));
+    let errs = iteration_errors(&events, Stage::Matsubara, 0);
+    assert!(errs.len() <= 25, "{errs:?}");
+    assert!(errs.last().unwrap() < &1e-13, "{errs:?}");
+    let residual = events
+        .iter()
+        .find(|e| e.stage == Stage::Matsubara && e.phase == Phase::Residual)
+        .unwrap();
+    assert!(residual.err <= 1e-10, "{residual:?}");
 }
 
 /// Case H: a loop that never converges is an error that names the stage,

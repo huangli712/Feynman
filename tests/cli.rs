@@ -652,3 +652,168 @@ fn profile_may_override_the_cluster_table() {
         expected_summary("cluster", "quick", default_threads(), "out")
     );
 }
+
+// --- P8: the typed [kanamori] table ---
+
+#[test]
+fn kanamori_table_is_accepted() {
+    let path = scratch(
+        "kanamori-full",
+        &format!(
+            "[kanamori]\nsites = 1\norbitals = 2\nu = [2.0, 2.0]\nup = [1.2, 1.2]\n\
+             j = [0.3, 0.3]\nmu = 1.0\n[[kanamori.drive]]\ntarget = \"j.0\"\n\
+             v1 = 0.5\nt0 = 0.0\n{SOLVER}"
+        ),
+    );
+    let out = run(&["kanamori", path.as_str(), "--threads", "2"]);
+    assert_eq!(exit_code(&out), 0, "{}", text(&out));
+    assert_eq!(stdout(&out), expected_summary("kanamori", "base", 2, "out"));
+}
+
+#[test]
+fn kanamori_table_errors() {
+    // the [cluster] table does not know the Kanamori lists
+    let path = scratch(
+        "kanamori-in-cluster",
+        &format!("[cluster]\nsites = 1\norbitals = 2\nj = [0.3, 0.3]\n{SOLVER}"),
+    );
+    let out = run(&["cluster", path.as_str()]);
+    assert_config_error(&out, &["cluster.j (line 4): unknown key"]);
+    // nor their drive targets
+    let path = scratch(
+        "kanamori-target-cluster",
+        &format!(
+            "[cluster]\nsites = 1\nu = [1.0]\n[[cluster.drive]]\ntarget = \"j.0\"\n\
+             v1 = 0.5\nt0 = 0.0\n{SOLVER}"
+        ),
+    );
+    let out = run(&["cluster", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "cluster.drive.0.target (line 5): expected onsite.i | hopping.k | u.i | v.k | mu, found \"j.0\"",
+        ],
+    );
+    // the length of up
+    let path = scratch(
+        "kanamori-length",
+        &format!("[kanamori]\nsites = 1\norbitals = 2\nup = [1.2]\n{SOLVER}"),
+    );
+    let out = run(&["kanamori", path.as_str()]);
+    assert_config_error(&out, &["kanamori.up (line 4): expected 2 entries, found 1"]);
+    // a drive beyond the entries of j
+    let path = scratch(
+        "kanamori-beyond",
+        &format!(
+            "[kanamori]\nsites = 1\norbitals = 2\nj = [0.3, 0.3]\n[[kanamori.drive]]\n\
+             target = \"j.2\"\nv1 = 0.5\nt0 = 0.0\n{SOLVER}"
+        ),
+    );
+    let out = run(&["kanamori", path.as_str()]);
+    assert_config_error(
+        &out,
+        &["kanamori.drive.0: drive of j.2 beyond the entries of the table"],
+    );
+}
+
+// --- P9: the typed [lattice] table ---
+
+#[test]
+fn lattice_table_is_accepted() {
+    let path = scratch(
+        "lattice-full",
+        &format!(
+            "[lattice]\nnk = [4, 4]\nlattice = [[1.0, 0.0], [0.0, 1.0]]\nbasis = [[0.0, 0.0]]\n\
+             onsite = [0.0]\nhopping = [{{ oi = 0, oj = 0, r = [1, 0], t = -1.0 }}, \
+             {{ oi = 0, oj = 0, r = [0, 1], t = -1.0 }}]\nu = [2.0]\n\
+             v = [{{ oi = 0, oj = 0, r = [1, 0], v = 0.5 }}]\nmu = 1.0\n\
+             [lattice.field]\ne0 = 1.0\nomega = 8.0\nt0 = 1.0\nwidth = 0.5\n\
+             [[lattice.drive]]\ntarget = \"u.0\"\nv1 = 0.0\nt0 = 0.0\n{SOLVER}"
+        ),
+    );
+    let out = run(&["lattice", path.as_str(), "--threads", "2"]);
+    assert_eq!(exit_code(&out), 0, "{}", text(&out));
+    assert_eq!(stdout(&out), expected_summary("lattice", "base", 2, "out"));
+}
+
+#[test]
+fn lattice_table_errors() {
+    // the [cluster] table does not know the k grid
+    let path = scratch(
+        "lattice-in-cluster",
+        &format!("[cluster]\nsites = 1\nnk = [2]\n{SOLVER}"),
+    );
+    let out = run(&["cluster", path.as_str()]);
+    assert_config_error(&out, &["cluster.nk (line 3): unknown key"]);
+    // the dimensions against nk
+    let path = scratch(
+        "lattice-dim",
+        &format!("[lattice]\nnk = [2, 2]\nlattice = [[1.0, 0.0]]\n{SOLVER}"),
+    );
+    let out = run(&["lattice", path.as_str()]);
+    assert_config_error(
+        &out,
+        &["lattice.lattice: expected 2 lattice vectors, found 1"],
+    );
+    // a singular lattice matrix
+    let path = scratch(
+        "lattice-singular",
+        &format!(
+            "[lattice]\nnk = [2, 2]\nlattice = [[1.0, 0.0], [1.0, 0.0]]\nbasis = [[0.0, 0.0]]\n{SOLVER}"
+        ),
+    );
+    let out = run(&["lattice", path.as_str()]);
+    assert_config_error(&out, &["lattice.lattice: the lattice vectors are singular"]);
+    // the length of u against sites * orbitals
+    let path = scratch(
+        "lattice-length",
+        &format!("[lattice]\nnk = [2]\nbasis = [[0.0], [0.5]]\nu = [1.0]\n{SOLVER}"),
+    );
+    let out = run(&["lattice", path.as_str()]);
+    assert_config_error(&out, &["lattice.u (line 4): expected 2 entries, found 1"]);
+    // a term out of range, one with a wrong lattice vector and one
+    // joining a site-orbital to itself over r = 0
+    let path = scratch(
+        "lattice-terms",
+        &format!(
+            "[lattice]\nnk = [2]\nhopping = [{{ oi = 0, oj = 1, r = [1], t = -1.0 }}, \
+             {{ oi = 0, oj = 0, r = [1, 1], t = -1.0 }}, \
+             {{ oi = 0, oj = 0, r = [0], t = -1.0 }}]\n{SOLVER}"
+        ),
+    );
+    let out = run(&["lattice", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "lattice.hopping.0.oj: site-orbital 1 out of range: the lattice has 1 site-orbitals",
+            "lattice.hopping.1.r: expected 1 components, found 2",
+            "lattice.hopping.2: the term joins a site-orbital to itself in the same cell",
+        ],
+    );
+    // a drive beyond the entries of hopping
+    let path = scratch(
+        "lattice-beyond",
+        &format!(
+            "[lattice]\nnk = [2]\nhopping = [{{ oi = 0, oj = 0, r = [1], t = -1.0 }}]\n\
+             [[lattice.drive]]\ntarget = \"hopping.1\"\nv1 = 0.0\nt0 = 0.0\n{SOLVER}"
+        ),
+    );
+    let out = run(&["lattice", path.as_str()]);
+    assert_config_error(
+        &out,
+        &["lattice.drive.0: drive of hopping.1 beyond the entries of the table"],
+    );
+    // the field table needs every key
+    let path = scratch(
+        "lattice-field",
+        &format!("[lattice]\nnk = [2]\n[lattice.field]\ne0 = 1.0\nomega = 8.0\n{SOLVER}"),
+    );
+    let out = run(&["lattice", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "lattice.field.t0: missing required key",
+            "lattice.field.width: missing required key",
+        ],
+    );
+}
