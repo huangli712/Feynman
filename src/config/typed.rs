@@ -17,9 +17,11 @@ use std::thread::available_parallelism;
 use kadanoffbaym::io::fmt_g17;
 
 use crate::config::cluster::ClusterSpec;
+use crate::config::lattice::LatticeSpec;
 use crate::config::value::{Diag, Entry, Table, Value};
 
 use crate::config::cluster::read_cluster;
+use crate::config::lattice::read_lattice;
 use crate::config::merge::merge;
 use crate::config::value::join_path;
 
@@ -302,6 +304,9 @@ pub struct Config {
 
     /// The typed model table of the `cluster` and `kanamori` subcommands.
     pub cluster: Option<ClusterSpec>,
+
+    /// The typed model table of the `lattice` subcommand.
+    pub lattice: Option<LatticeSpec>,
 }
 
 impl Display for Config {
@@ -337,6 +342,8 @@ struct Instance {
     output: Option<Output>,
 
     cluster: Option<ClusterSpec>,
+
+    lattice: Option<LatticeSpec>,
 }
 
 /// Number of threads when neither the file nor the command line says.
@@ -372,8 +379,13 @@ pub fn resolve(
         merge(&mut merged, overlay);
     }
     let instance = read_instance(&merged, "", model, true, &mut diags);
-    let (Some(mut solver), output, cluster) = (instance.solver, instance.output, instance.cluster)
-    else {
+    let Instance {
+        solver,
+        output,
+        cluster,
+        lattice,
+    } = instance;
+    let (Some(mut solver), output, cluster) = (solver, output, cluster) else {
         return Err(diags);
     };
     if let Some(threads) = threads {
@@ -394,6 +406,7 @@ pub fn resolve(
         solver,
         output: Output { dir },
         cluster,
+        lattice,
     })
 }
 
@@ -495,6 +508,7 @@ fn read_instance(
         solver: None,
         output: None,
         cluster: None,
+        lattice: None,
     };
     let mut model_seen = false;
     for entry in &table.entries {
@@ -518,11 +532,15 @@ fn read_instance(
                 });
             }
             (_, Some(table)) if name == model.name() => {
-                if matches!(model, Model::Cluster | Model::Kanamori) {
-                    instance.cluster =
-                        read_cluster(table, &path, required, model == Model::Kanamori, diags);
-                } else {
-                    check_model_table(&entry.value, &path, diags);
+                match model {
+                    Model::Cluster | Model::Kanamori => {
+                        instance.cluster =
+                            read_cluster(table, &path, required, model == Model::Kanamori, diags);
+                    }
+                    Model::Lattice => {
+                        instance.lattice = read_lattice(table, &path, required, diags);
+                    }
+                    _ => check_model_table(&entry.value, &path, diags),
                 }
                 model_seen = true;
             }
@@ -564,8 +582,8 @@ fn is_schema_table(name: &str, model: Model) -> bool {
     matches!(name, "solver" | "output") || name == model.name()
 }
 
-/// The lattice, Holstein and Hubbard-Holstein tables declare no fields
-/// yet: every key of the model table is unknown.
+/// The Holstein and Hubbard-Holstein tables declare no fields yet:
+/// every key of the model table is unknown.
 fn check_model_table(model: &Value, path: &str, diags: &mut Vec<Diag>) {
     let Some(table) = model.as_table() else {
         return;
@@ -792,6 +810,7 @@ fn check_grid(solver: &Solver, merged: &Table, diags: &mut Vec<Diag>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::config::toml::parse;
 
     /// Lines 1-8; `[solver]` is the open table afterwards.
@@ -896,6 +915,7 @@ mod tests {
             let root = parse(&text).unwrap();
             let config = resolve(&root, model, Preset::Default, &Overrides::default()).unwrap();
             assert_eq!(config.model, model);
+            assert_eq!(config.lattice.is_some(), model == Model::Lattice);
             assert_eq!(Model::from_name(model.name()), Some(model));
         }
         assert_eq!(Model::from_name("nope"), None);
@@ -1407,8 +1427,16 @@ mod tests {
                 "solver.anderson",
                 "expected an integer >= 0, found -1",
             ),
-            ("anderson = 2.5", "solver.anderson", "expected integer, found float"),
-            ("anderson = \"5\"", "solver.anderson", "expected integer, found string"),
+            (
+                "anderson = 2.5",
+                "solver.anderson",
+                "expected integer, found float",
+            ),
+            (
+                "anderson = \"5\"",
+                "solver.anderson",
+                "expected integer, found string",
+            ),
         ];
         for (line, path, message) in cases {
             let diags = errs(&format!("{MINIMAL}{line}\n"));
