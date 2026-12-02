@@ -7,7 +7,9 @@
 
 //! The driver loop: the Matsubara loop, the start-up block and the
 //! propagation, each closed by the nonlinear residual of the accepted
-//! iterate.
+//! iterate. The library solvers run block by block on the chunks of
+//! `threading.rs`: the blocks of a `BlockSet` are cut into contiguous
+//! chunks, one per thread, every thread with its own workspace.
 
 use std::ops::RangeInclusive;
 
@@ -27,7 +29,7 @@ use crate::sigma::{SelfEnergy, SolveError};
 
 use crate::driver::KB_MATSUBARA;
 
-use crate::driver::library_step;
+use crate::driver::{for_chunks, for_chunks_zip, library_step};
 
 /// Tolerance of the conjugate-gradient Matsubara solver of the library
 /// (the fixpoint and Fourier methods take no tolerance).
@@ -77,7 +79,7 @@ fn copy_at(dst: &mut GreenSet, src: &GreenSet, tstp: i64) {
 fn matsubara_vector(g: &GreenSet) -> Vec<Complex> {
     let mut v = Vec::new();
     for gb in g.iter() {
-        for r in 0..=gb.ntau as usize {
+        for r in 0..=gb.ntau {
             v.extend_from_slice(gb.mat.block(r));
         }
     }
@@ -88,7 +90,7 @@ fn matsubara_vector(g: &GreenSet) -> Vec<Complex> {
 fn set_matsubara_vector(g: &mut GreenSet, v: &[Complex]) {
     let mut i = 0;
     for gb in g.iter_mut() {
-        for r in 0..=gb.ntau as usize {
+        for r in 0..=gb.ntau {
             let n = gb.size1 * gb.size2;
             gb.mat.block_mut(r).copy_from_slice(&v[i..i + n]);
             i += n;
@@ -165,6 +167,7 @@ pub fn solve_with_sigma(
     let mut g_res = sigma.clone();
     let mut h_eff = HamiltonianSet::new(ctx.contour, layout, nk, Complex::ZERO);
     let method = ctx.method();
+    let (threads, n_blocks) = (s.threads, g.as_slice().len());
     let mut err = f64::NAN;
     let mut residual;
     let mut converged;
@@ -177,20 +180,23 @@ pub fn solve_with_sigma(
         approx
             .matsubara(ctx, g, sigma, &mut h_eff)
             .map_err(inner(Stage::Matsubara, KB_MATSUBARA))?;
-        for ((gb, sb), hb) in g.iter_mut().zip(sigma.iter()).zip(h_eff.iter()) {
-            dyson_mat(
-                gb,
-                sb,
-                mu,
-                hb,
-                beta,
-                k,
-                method,
-                true,
-                None,
-                MATSUBARA_CG_TOL,
-            );
-        }
+        let (ss, hs) = (sigma.as_slice(), h_eff.as_slice());
+        for_chunks(threads, g.as_mut_slice(), |start, chunk| {
+            for (i, gb) in chunk.iter_mut().enumerate() {
+                dyson_mat(
+                    gb,
+                    &ss[start + i],
+                    mu,
+                    &hs[start + i],
+                    beta,
+                    k,
+                    method,
+                    true,
+                    None,
+                    MATSUBARA_CG_TOL,
+                );
+            }
+        });
         err = distance_at(g, &g_old, MATSUBARA);
         log(&iteration(
             Stage::Matsubara,
@@ -232,26 +238,24 @@ pub fn solve_with_sigma(
     approx
         .matsubara(ctx, g, sigma, &mut h_eff)
         .map_err(inner(Stage::Matsubara, KB_MATSUBARA))?;
-    for (((gb, rb), sb), hb) in g
-        .iter()
-        .zip(g_res.iter_mut())
-        .zip(sigma.iter())
-        .zip(h_eff.iter())
-    {
-        rb.memcpy_from_at(MATSUBARA, gb);
-        dyson_mat(
-            rb,
-            sb,
-            mu,
-            hb,
-            beta,
-            k,
-            method,
-            true,
-            None,
-            MATSUBARA_CG_TOL,
-        );
-    }
+    let (gs, ss, hs) = (g.as_slice(), sigma.as_slice(), h_eff.as_slice());
+    for_chunks(threads, g_res.as_mut_slice(), |start, chunk| {
+        for (i, rb) in chunk.iter_mut().enumerate() {
+            rb.memcpy_from_at(MATSUBARA, &gs[start + i]);
+            dyson_mat(
+                rb,
+                &ss[start + i],
+                mu,
+                &hs[start + i],
+                beta,
+                k,
+                method,
+                true,
+                None,
+                MATSUBARA_CG_TOL,
+            );
+        }
+    });
     residual = distance_at(&g_res, g, MATSUBARA);
     log(&residual_event(
         Stage::Matsubara,
@@ -274,9 +278,11 @@ pub fn solve_with_sigma(
     let kb_start = k + 1;
     // from_mat_k needs nt larger than its argument
     let initialized = if nt > k { k } else { k - 1 };
-    for gb in g.iter_mut() {
-        from_mat_k(gb, initialized);
-    }
+    for_chunks(threads, g.as_mut_slice(), |_, chunk| {
+        for gb in chunk {
+            from_mat_k(gb, initialized);
+        }
+    });
     converged = false;
     for iter in 0..s.start_max_iter {
         for n in 0..=k {
@@ -286,9 +292,12 @@ pub fn solve_with_sigma(
         approx
             .start(ctx, g, sigma, &mut h_eff)
             .map_err(inner(Stage::Start, kb_start))?;
-        for ((gb, sb), hb) in g.iter_mut().zip(sigma.iter()).zip(h_eff.iter()) {
-            dyson_start(gb, mu, hb, sb, beta, hstep, k);
-        }
+        let (ss, hs) = (sigma.as_slice(), h_eff.as_slice());
+        for_chunks(threads, g.as_mut_slice(), |start, chunk| {
+            for (i, gb) in chunk.iter_mut().enumerate() {
+                dyson_start(gb, mu, &hs[start + i], &ss[start + i], beta, hstep, k);
+            }
+        });
         err = distance_up_to(g, &g_old, k);
         log(&iteration(
             Stage::Start,
@@ -315,15 +324,13 @@ pub fn solve_with_sigma(
     approx
         .start(ctx, g, sigma, &mut h_eff)
         .map_err(inner(Stage::Start, kb_start))?;
-    for (((gb, rb), sb), hb) in g
-        .iter()
-        .zip(g_res.iter_mut())
-        .zip(sigma.iter())
-        .zip(h_eff.iter())
-    {
-        rb.memcpy_from(gb);
-        dyson_start(rb, mu, hb, sb, beta, hstep, k);
-    }
+    let (gs, ss, hs) = (g.as_slice(), sigma.as_slice(), h_eff.as_slice());
+    for_chunks(threads, g_res.as_mut_slice(), |start, chunk| {
+        for (i, rb) in chunk.iter_mut().enumerate() {
+            rb.memcpy_from(&gs[start + i]);
+            dyson_start(rb, mu, &hs[start + i], &ss[start + i], beta, hstep, k);
+        }
+    });
     residual = distance_up_to(&g_res, g, k);
     log(&residual_event(
         Stage::Start,
@@ -342,16 +349,18 @@ pub fn solve_with_sigma(
     }
 
     // --- 3. the propagation: predictor and corrector ---
-    let mut workspaces: Vec<DysonWorkspace> = g
-        .iter()
-        .map(|gb| DysonWorkspace::new(k, gb.size1, gb.ntau))
+    let first = &g.as_slice()[0];
+    let mut workspaces: Vec<DysonWorkspace> = (0..n_blocks)
+        .map(|_| DysonWorkspace::new(k, first.size1, first.ntau))
         .collect();
     for kb in (k + 2)..=(nt + 1) {
         let tstp = library_step(kb);
         let t = ctx.contour.time(tstp);
-        for gb in g.iter_mut() {
-            extrapolate_timestep(tstp - 1, gb, ctx.integ);
-        }
+        for_chunks(threads, g.as_mut_slice(), |_, chunk| {
+            for gb in chunk {
+                extrapolate_timestep(tstp - 1, gb, ctx.integ);
+            }
+        });
         log(&LogEvent {
             stage: Stage::Propagate,
             phase: Phase::Predictor,
@@ -368,14 +377,27 @@ pub fn solve_with_sigma(
             approx
                 .step(ctx, tstp, g, sigma, &mut h_eff)
                 .map_err(inner(Stage::Propagate, kb))?;
-            for (((gb, sb), hb), ws) in g
-                .iter_mut()
-                .zip(sigma.iter())
-                .zip(h_eff.iter())
-                .zip(workspaces.iter_mut())
-            {
-                dyson_timestep_ws(tstp, gb, mu, hb, sb, beta, hstep, ctx.integ, ws);
-            }
+            let (ss, hs) = (sigma.as_slice(), h_eff.as_slice());
+            for_chunks_zip(
+                threads,
+                g.as_mut_slice(),
+                &mut workspaces,
+                |start, chunk, ws| {
+                    for (i, (gb, ws)) in chunk.iter_mut().zip(ws.iter_mut()).enumerate() {
+                        dyson_timestep_ws(
+                            tstp,
+                            gb,
+                            mu,
+                            &hs[start + i],
+                            &ss[start + i],
+                            beta,
+                            hstep,
+                            ctx.integ,
+                            ws,
+                        );
+                    }
+                },
+            );
             err = distance_at(g, &g_old, tstp);
             log(&iteration(Stage::Propagate, kb, tstp, t, iter, err));
             if err < s.step_tol {
@@ -396,16 +418,28 @@ pub fn solve_with_sigma(
         approx
             .step(ctx, tstp, g, sigma, &mut h_eff)
             .map_err(inner(Stage::Propagate, kb))?;
-        for ((((gb, rb), sb), hb), ws) in g
-            .iter()
-            .zip(g_res.iter_mut())
-            .zip(sigma.iter())
-            .zip(h_eff.iter())
-            .zip(workspaces.iter_mut())
-        {
-            rb.memcpy_from(gb);
-            dyson_timestep_ws(tstp, rb, mu, hb, sb, beta, hstep, ctx.integ, ws);
-        }
+        let (gs, ss, hs) = (g.as_slice(), sigma.as_slice(), h_eff.as_slice());
+        for_chunks_zip(
+            threads,
+            g_res.as_mut_slice(),
+            &mut workspaces,
+            |start, chunk, ws| {
+                for ((i, rb), ws) in chunk.iter_mut().enumerate().zip(ws.iter_mut()) {
+                    rb.memcpy_from(&gs[start + i]);
+                    dyson_timestep_ws(
+                        tstp,
+                        rb,
+                        mu,
+                        &hs[start + i],
+                        &ss[start + i],
+                        beta,
+                        hstep,
+                        ctx.integ,
+                        ws,
+                    );
+                }
+            },
+        );
         residual = distance_at(&g_res, g, tstp);
         log(&residual_event(Stage::Propagate, kb, tstp, t, residual));
         if residual > s.residual_tol {
