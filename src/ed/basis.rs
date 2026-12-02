@@ -5,6 +5,7 @@
 // Purpose : the occupation-number sectors of the exact-diagonalization module
 //
 
+//!
 //! The occupation-number basis of `n` spin-orbitals, split into sectors
 //! of fixed particle number, and the action of the fermionic operators
 //! between neighbouring sectors.
@@ -20,6 +21,7 @@
 //!
 //! the Jordan-Wigner sign of the ordered modes; the same convention in
 //! every sector makes the matrix elements consistent.
+//!
 
 /// A sector of fixed particle number.
 #[derive(Clone, Debug)]
@@ -93,6 +95,21 @@ impl Sector {
         let sign = if sign == 0.0 { 1.0 } else { -1.0 };
         (sign, upper.index[(s | (1 << a)) as usize])
     }
+}
+
+/// Applies `c_a` or `c^dag_a` to the pattern `s`: the Jordan-Wigner sign
+/// and the new pattern, `None` when the operator vanishes (`c_a` on an
+/// empty mode, `c^dag_a` on an occupied one).
+pub(crate) fn act(s: u32, create: bool, a: usize) -> Option<(f64, u32)> {
+    if ((s >> a) & 1 == 1) == create {
+        return None;
+    }
+    let sign = if (s & ((1 << a) - 1)).count_ones().is_multiple_of(2) {
+        1.0
+    } else {
+        -1.0
+    };
+    Some((sign, if create { s | (1 << a) } else { s & !(1 << a) }))
 }
 
 #[cfg(test)]

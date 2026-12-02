@@ -23,8 +23,10 @@
 //! `rho_{a b} = < c^dag_b c_a > = -G_{a b}(beta)`.
 
 use crate::ed::basis::Sector;
+use crate::ed::model::{SectorEig, SectorModel};
 
 use crate::ed::jacobi::eigh_symmetric;
+use crate::ed::model::annihilation;
 
 /// The maximal number of sites of the reference (sector sizes at most
 /// `C(8, 4) = 70`).
@@ -142,26 +144,19 @@ impl HubbardModel {
         }
         out
     }
+}
 
-    /// The matrix `< m | c_a | n >` between the eigenstates of the
-    /// sectors `particles` (rows) and `particles + 1` (columns), for the
-    /// eigen-decomposition `diag` of the sectors.
-    fn annihilation(
-        &self,
-        sectors: &[Sector],
-        diag: &[SectorEig],
-        particles: usize,
-        a: usize,
-    ) -> Vec<f64> {
-        let (n, m) = (diag[particles].dim, diag[particles + 1].dim);
-        let mut raw = vec![0.0; n * m];
-        for q in 0..m {
-            let (sign, p) = sectors[particles + 1].annihilate(&sectors[particles], a, q);
-            if p != usize::MAX {
-                raw[p * m + q] = sign;
-            }
-        }
-        rotate(&diag[particles], &diag[particles + 1], &raw)
+impl SectorModel for HubbardModel {
+    fn n_spin_orbitals(&self) -> usize {
+        2 * self.n_sites
+    }
+
+    fn sectors(&self) -> Vec<Sector> {
+        HubbardModel::sectors(self)
+    }
+
+    fn sector_matrix(&self, sector: &Sector) -> Vec<f64> {
+        HubbardModel::sector_matrix(self, sector)
     }
 }
 
@@ -182,7 +177,7 @@ pub struct ThermalState {
 
 impl ThermalState {
     /// The thermal state of `model` at `beta`.
-    pub fn new(model: &HubbardModel, beta: f64) -> ThermalState {
+    pub fn new(model: &impl SectorModel, beta: f64) -> ThermalState {
         let sectors = model.sectors();
         let mut diag = Vec::new();
         for sector in &sectors {
@@ -223,7 +218,7 @@ impl ThermalState {
     }
 
     /// `< A >` for the sector matrix `a` of the sector `particles`.
-    fn expectation(&self, particles: usize, a: &[f64]) -> f64 {
+    pub fn expectation(&self, particles: usize, a: &[f64]) -> f64 {
         let d = &self.diag[particles];
         let mut out = 0.0;
         for m in 0..d.dim {
@@ -260,21 +255,18 @@ impl ThermalState {
 
     /// The matrix `c^a_{m n} = < m | c_a | n >` between the eigenstates
     /// of the sectors `particles` and `particles + 1`.
-    fn link(&self, model: &HubbardModel, particles: usize, a: usize) -> Vec<f64> {
-        model.annihilation(&self.sectors, &self.diag, particles, a)
+    fn link(&self, particles: usize, a: usize) -> Vec<f64> {
+        annihilation(&self.sectors, &self.diag, particles, a)
     }
 
     /// The density matrix `rho_{a b} = < c^dag_b c_a >` (row major).
-    pub fn density_matrix(&self, model: &HubbardModel) -> Vec<f64> {
-        let n = 2 * model.n_sites;
+    pub fn density_matrix(&self, model: &impl SectorModel) -> Vec<f64> {
+        let n = model.n_spin_orbitals();
         let mut rho = vec![0.0; n * n];
         for particles in 0..n {
             for a in 0..n {
                 for b in 0..n {
-                    let (ca, cb) = (
-                        self.link(model, particles, a),
-                        self.link(model, particles, b),
-                    );
+                    let (ca, cb) = (self.link(particles, a), self.link(particles, b));
                     let (nm, nn) = (self.diag[particles].dim, self.diag[particles + 1].dim);
                     let mut x = 0.0;
                     for q in 0..nn {
@@ -292,14 +284,11 @@ impl ThermalState {
 
     /// The Matsubara Green's function `G_{a b}(tau)` for
     /// `0 <= tau <= beta`.
-    pub fn green(&self, model: &HubbardModel, a: usize, b: usize, tau: f64) -> f64 {
-        let n = 2 * model.n_sites;
+    pub fn green(&self, model: &impl SectorModel, a: usize, b: usize, tau: f64) -> f64 {
+        let n = model.n_spin_orbitals();
         let mut out = 0.0;
         for particles in 0..n {
-            let (ca, cb) = (
-                self.link(model, particles, a),
-                self.link(model, particles, b),
-            );
+            let (ca, cb) = (self.link(particles, a), self.link(particles, b));
             let (e0, e1) = (
                 &self.diag[particles].values,
                 &self.diag[particles + 1].values,
@@ -335,11 +324,16 @@ pub struct RealTimeEvolution {
 
 impl RealTimeEvolution {
     /// The evolution of the thermal state of `model0` at `beta` under
-    /// `model1`; both models must share the sites and the orbitals.
-    pub fn new(model0: &HubbardModel, model1: &HubbardModel, beta: f64) -> RealTimeEvolution {
+    /// `model1`; both models must share the spin-orbitals.
+    pub fn new(
+        model0: &impl SectorModel,
+        model1: &impl SectorModel,
+        beta: f64,
+    ) -> RealTimeEvolution {
         assert_eq!(
-            model0.n_sites, model1.n_sites,
-            "RealTimeEvolution: the same sites"
+            model0.n_spin_orbitals(),
+            model1.n_spin_orbitals(),
+            "RealTimeEvolution: the same spin-orbitals"
         );
         let state0 = ThermalState::new(model0, beta);
         let sectors = model1.sectors();
@@ -380,7 +374,7 @@ impl RealTimeEvolution {
     }
 
     /// `< A(t) >` for the sector matrix `a` of the sector `particles`.
-    fn expectation(&self, particles: usize, a: &[f64], t: f64) -> f64 {
+    pub fn expectation(&self, particles: usize, a: &[f64], t: f64) -> f64 {
         let d = &self.diag[particles];
         let m = &self.initial[particles];
         let mut out = 0.0;
@@ -418,38 +412,6 @@ impl RealTimeEvolution {
             })
             .sum()
     }
-}
-
-/// The eigen-decomposition of one sector.
-#[derive(Clone, Debug)]
-struct SectorEig {
-    /// The eigenvalues, ascending.
-    values: Vec<f64>,
-
-    /// The orthonormal eigenvectors, as columns (row major).
-    vectors: Vec<f64>,
-
-    /// The dimension of the sector.
-    dim: usize,
-}
-
-/// Rotates the raw inter-sector matrix `raw` (rows in the lower sector,
-/// columns in the upper one) into the eigenbases: `V_0^T raw V_1`.
-fn rotate(lower: &SectorEig, upper: &SectorEig, raw: &[f64]) -> Vec<f64> {
-    let (n, m) = (lower.dim, upper.dim);
-    let mut out = vec![0.0; n * m];
-    for i in 0..n {
-        for j in 0..m {
-            let mut x = 0.0;
-            for p in 0..n {
-                for q in 0..m {
-                    x += lower.vectors[p * n + i] * raw[p * m + q] * upper.vectors[q * m + j];
-                }
-            }
-            out[i * m + j] = x;
-        }
-    }
-    out
 }
 
 /// Whether the spin-orbital `a` is occupied in the pattern `s` (0 or 1).
