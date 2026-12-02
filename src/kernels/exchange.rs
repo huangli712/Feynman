@@ -19,10 +19,13 @@
 //! time argument; the third line is `(g, b)` at the second argument, read
 //! as the `B[b2, b1]` line of `bubble1` with `(b1, b2) = (b, g)`. The
 //! pointwise product of the three lines follows the Langreth rules on the
-//! stored components, element by element as `bubble1_step` does, so the
-//! kernel composes with the pairwise contractions; the vertex matrices
-//! are the per-step record of `model::Vertex` (the initial values last),
-//! taken at the two time arguments of every block.
+//! stored components, element by element as `bubble1_step` does, with the
+//! lesser at `(t_1, t_2)` taken as the adjoint of the stored lesser (the
+//! line `(2, 1)` as the greater at `(t_2, t_1)`), so the kernel composes
+//! with the pairwise contractions and the self-energy keeps the adjoint
+//! relation between its components; the vertex matrices are the per-step
+//! record of `model::Vertex` (the initial values last), taken at the two
+//! time arguments of every block.
 //!
 //! *Remarks* : *Pairs*
 //!
@@ -47,11 +50,17 @@ fn at(blk: &[Complex], d2: usize, x: usize, y: usize) -> Complex {
 /// G[b, q](1, 2) G[g, b](2, 1)` for every pair at the step `tstp`, the
 /// pointwise product of three lines by the Langreth rules, with the
 /// element reads of `bubble1_step`: the lesser block `(t_2, t_1)` carries
-/// the two lines `(1, 2)` at `(t_2, t_1)` and the line `(2, 1)` at
-/// `(t_1, t_2)`, the retarded block `(t_1, t_2)` their difference with
-/// the lines exchanged, the left-mixing row the two lines at `(t, tau)`
-/// and the third as the right-mixing line, the Matsubara component the
-/// two lines at `tau` and the third at `beta - tau`.
+/// the two lines `(1, 2)` at `(t_2, t_1)` and the line `(2, 1)` as the
+/// greater at `(t_1, t_2)`; the retarded block `(t_1, t_2)` is the greater
+/// there, the two lines at `(t_1, t_2)` and the line `(2, 1)` as the lesser
+/// at `(t_2, t_1)`, minus the lesser there, the two lines at `(t_1, t_2)`
+/// and the line `(2, 1)` as the greater at `(t_2, t_1)`, which is the
+/// adjoint of the stored lesser (the self-energy must satisfy the adjoint
+/// relation between its components for the dynamics to conserve the
+/// particle number and the energy); the left-mixing row carries the two
+/// lines at `(t, tau)` and the third as the right-mixing line, the
+/// Matsubara component the two lines at `tau` and the third at
+/// `beta - tau`.
 pub fn exchange_step(
     tstp: i64,
     c: &mut ContourGreen,
@@ -85,20 +94,30 @@ pub fn exchange_step(
         for p in pairs {
             let v = vertex[tstp as usize].get(p.c1, p.b1) * vertex[m as usize].get(p.c2, p.a2);
             // the two lines (1, 2) as the A line of bubble1: the lesser at
-            // (t_2, t_1) as stored, the greater at (t_1, t_2) through the adjoint
+            // (t_2, t_1) as stored, the lesser at (t_1, t_2) and the greater
+            // at (t_1, t_2) through the adjoint
             let les_pg = at(les, d2, p.a1, p.a2);
-            let gtr_pg = at(ret, d2, p.a1, p.a2) - at(les, d2, p.a2, p.a1).conj();
+            let les_pg_late = -at(les, d2, p.a2, p.a1).conj();
+            let gtr_pg = at(ret, d2, p.a1, p.a2) + les_pg_late;
             let les_bq = at(les, d2, p.b1, p.b2);
-            let gtr_bq = at(ret, d2, p.b1, p.b2) - at(les, d2, p.b2, p.b1).conj();
+            let les_bq_late = -at(les, d2, p.b2, p.b1).conj();
+            let gtr_bq = at(ret, d2, p.b1, p.b2) + les_bq_late;
             // the line (2, 1) as the B line of bubble1, read as B[b2, b1]
             // with (b1, b2) = (b, g): the lesser at (t_2, t_1) as stored,
             // the greater at (t_1, t_2) as the retarded plus the adjoint lesser
             let les_gb = at(les, d2, p.a2, p.b1);
             let gtr_gb = at(ret, d2, p.a2, p.b1) - at(les, d2, p.b1, p.a2).conj();
+            // X^<(t_2, t_1) for the lesser block, X^>(t_1, t_2) - X^<(t_1, t_2)
+            // for the retarded block
             let xles = les_pg * les_bq * gtr_gb;
+            // X^<(t_1, t_2): the two lines (1, 2) at (t_1, t_2) and the
+            // third as the greater at (t_2, t_1), the adjoint of the stored
+            // lesser of the line (2, 1)
+            let gtr_gb_late = les_gb - at(ret, d2, p.b1, p.a2).conj();
+            let xles_late = les_pg_late * les_bq_late * gtr_gb_late;
             let xgtr = gtr_pg * gtr_bq * les_gb;
             let w = weight * v;
-            c_ret[p.c1 * d2 + p.c2] += w * (xgtr - xles);
+            c_ret[p.c1 * d2 + p.c2] += w * (xgtr - xles_late);
             c_les[p.c1 * d2 + p.c2] += w * xles;
         }
     }
@@ -208,10 +227,12 @@ mod tests {
     /// The naive loop over the pairs through the element accessors of the
     /// library, by the Langreth rules of the pointwise product
     /// `X(1, 2) = G_pg(1, 2) G_bq(1, 2) G_gb(2, 1)`: the lesser at
-    /// `(t_2, t_1)` with the two lines at `(t_2, t_1)` and the third at
-    /// `(t_1, t_2)`, the retarded at `(t_1, t_2)` as the greater minus the
-    /// lesser there, the left-mixing row with the third line as the
-    /// right-mixing `G(tau, t)`, and the Matsubara component.
+    /// `(t_2, t_1)` with the two lines at `(t_2, t_1)` and the third as
+    /// the greater at `(t_1, t_2)`, the retarded at `(t_1, t_2)` as the
+    /// greater there minus the lesser there, whose third line is the
+    /// greater at `(t_2, t_1)` (the adjoint of the stored lesser), the
+    /// left-mixing row with the third line as the right-mixing `G(tau, t)`,
+    /// and the Matsubara component.
     fn reference(
         tstp: i64,
         c: &mut ContourGreen,
@@ -246,11 +267,17 @@ mod tests {
                 let xles = g.get_less(m, tstp, p.a1, p.a2)
                     * g.get_less(m, tstp, p.b1, p.b2)
                     * gtr(tstp, m, p.a2, p.b1);
+                // X^<(t_1, t_2): the two lines (1, 2) at (t_1, t_2) and the
+                // third as the greater at (t_2, t_1), the adjoint of the
+                // stored lesser of the line (2, 1)
+                let xles_late = g.get_less(tstp, m, p.a1, p.a2)
+                    * g.get_less(tstp, m, p.b1, p.b2)
+                    * (g.get_less(m, tstp, p.a2, p.b1) - g.get_ret(tstp, m, p.b1, p.a2).conj());
                 let xgtr = gtr(tstp, m, p.a1, p.a2)
                     * gtr(tstp, m, p.b1, p.b2)
                     * g.get_less(m, tstp, p.a2, p.b1);
                 let old = c.get_ret(tstp, m, p.c1, p.c2);
-                c.set_ret(tstp, m, p.c1, p.c2, old + weight * v * (xgtr - xles));
+                c.set_ret(tstp, m, p.c1, p.c2, old + weight * v * (xgtr - xles_late));
                 let old = c.get_less(m, tstp, p.c1, p.c2);
                 c.set_less(m, tstp, p.c1, p.c2, old + weight * v * xles);
             }
