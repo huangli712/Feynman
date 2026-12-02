@@ -1,0 +1,785 @@
+//
+// Project : QuYuan (曲院)
+// File    : src/config/lattice.rs
+// Author  : Li Huang (email: huangli at caep.cn)
+// Purpose : the typed [lattice] table
+//
+
+//! The typed `[lattice]` table (`docs/theory/lattice.md`, section 1): the
+//! k grid `nk`, the lattice vectors, the basis, the orbitals, the on-site
+//! energies, the hopping terms with their lattice vectors, the on-site
+//! interaction, the non-local bonds, the chemical potential, the Peierls
+//! pulse `[lattice.field]` and the drives `[[lattice.drive]]`. The
+//! structural checks of the model (`Lattice::new`) are reported here as
+//! diagnostics with their key paths, so a file is rejected before a
+//! lattice is built.
+
+use crate::config::cluster::{DriveSpec, Target};
+use crate::config::value::{Diag, Entry, Table, Value};
+use crate::model::{Coupling, Lattice, LatticeError, Pulse, Term};
+
+use crate::config::cluster::{check_targets, drive_array, float_array, float_value};
+use crate::config::cluster::{integer_at_least, table_index};
+use crate::config::value::join_path;
+
+/// One hopping term or one non-local density-density bond of the table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LatticeTerm {
+    /// The site-orbital of the first end, `site * orbitals + orbital`.
+    pub a: usize,
+
+    /// The site-orbital of the second end.
+    pub b: usize,
+
+    /// The lattice vector to the cell of the second end, in units of the
+    /// lattice vectors.
+    pub r: Vec<i64>,
+
+    /// The amplitude `t` of a hopping or `v` of a bond.
+    pub value: f64,
+}
+
+/// The typed `[lattice.field]` table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PulseSpec {
+    /// The field amplitude `e0`.
+    pub e0: f64,
+
+    /// The frequency `omega`.
+    pub omega: f64,
+
+    /// The center `t0` of the envelope.
+    pub t0: f64,
+
+    /// The width `w` of the envelope.
+    pub width: f64,
+}
+
+/// The typed `[lattice]` table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LatticeSpec {
+    /// Points per axis of the k grid.
+    pub nk: Vec<usize>,
+
+    /// The lattice vectors, row by row; the identity by default.
+    pub lattice: Vec<Vec<f64>>,
+
+    /// The positions of the basis sites, one row per site; the origin by
+    /// default.
+    pub basis: Vec<Vec<f64>>,
+
+    /// Orbitals per site.
+    pub orbitals: usize,
+
+    /// On-site energies per site-orbital.
+    pub onsite: Vec<f64>,
+
+    /// The hopping terms, in file order.
+    pub hopping: Vec<LatticeTerm>,
+
+    /// The on-site interaction per site-orbital.
+    pub u: Vec<f64>,
+
+    /// The non-local bonds, in file order.
+    pub v: Vec<LatticeTerm>,
+
+    /// The chemical potential.
+    pub mu: f64,
+
+    /// The Peierls pulse.
+    pub field: Option<PulseSpec>,
+
+    /// The drives, in file order.
+    pub drives: Vec<DriveSpec>,
+}
+
+impl LatticeSpec {
+    /// Number of basis sites.
+    pub fn n_sites(&self) -> usize {
+        self.basis.len()
+    }
+
+    /// Number of site-orbitals.
+    pub fn n_site_orbitals(&self) -> usize {
+        self.basis.len() * self.orbitals
+    }
+
+    /// Builds the lattice with every drive applied to its coupling (a
+    /// coupling without a drive is constant) and the pulse attached.
+    pub fn lattice(&self) -> Result<Lattice, LatticeError> {
+        let driven =
+            |base: f64, target: Target| match self.drives.iter().find(|d| d.target == target) {
+                Some(d) => Coupling::driven(base, d.v1, d.drive()),
+                None => Coupling::constant(base),
+            };
+        let eps = (0..self.n_site_orbitals())
+            .map(|i| driven(self.onsite[i], Target::Onsite(i)))
+            .collect();
+        let hopping = self
+            .hopping
+            .iter()
+            .enumerate()
+            .map(|(k, t)| Term {
+                a: t.a,
+                b: t.b,
+                r: t.r.clone(),
+                c: driven(t.value, Target::Hopping(k)),
+            })
+            .collect();
+        let u = (0..self.n_site_orbitals())
+            .map(|i| driven(self.u[i], Target::U(i)))
+            .collect();
+        let v = self
+            .v
+            .iter()
+            .enumerate()
+            .map(|(k, t)| Term {
+                a: t.a,
+                b: t.b,
+                r: t.r.clone(),
+                c: driven(t.value, Target::V(k)),
+            })
+            .collect();
+        let lattice = Lattice::new(
+            self.nk.clone(),
+            self.lattice.clone(),
+            self.basis.clone(),
+            self.orbitals,
+            eps,
+            hopping,
+            u,
+            v,
+            driven(self.mu, Target::Mu),
+        )?;
+        Ok(match &self.field {
+            Some(p) => lattice.with_pulse(Pulse {
+                e0: p.e0,
+                omega: p.omega,
+                t0: p.t0,
+                width: p.width,
+            }),
+            None => lattice,
+        })
+    }
+}
+
+/// Reads the model table at `path`: the spec when `required`, otherwise
+/// `None` after the validation; every problem is reported with its key
+/// path and line. Every key is optional: `nk` defaults to `[1]`,
+/// `lattice` to the identity, `basis` to one site at the origin,
+/// `orbitals` to 1, `onsite` and `u` to zeros, `mu` to 0.
+pub fn read_lattice(
+    table: &Table,
+    path: &str,
+    required: bool,
+    diags: &mut Vec<Diag>,
+) -> Option<LatticeSpec> {
+    let mut nk = None;
+    let mut lattice = None;
+    let mut basis = None;
+    let mut orbitals = None;
+    let mut onsite = None;
+    let mut u = None;
+    let mut mu = None;
+    let mut field = None;
+    let mut drives = None;
+    // the terms are read once the sizes are known
+    let mut hopping_entry = None;
+    let mut v_entry = None;
+    for entry in &table.entries {
+        let key_path = join_path(path, &entry.key);
+        match entry.key.as_str() {
+            "nk" => nk = integer_array(entry, &key_path, diags),
+            "lattice" => lattice = float_matrix(entry, &key_path, diags),
+            "basis" => basis = float_matrix(entry, &key_path, diags),
+            "orbitals" => orbitals = integer_at_least(entry, &key_path, 1, diags),
+            "onsite" => onsite = float_array(entry, &key_path, diags),
+            "u" => u = float_array(entry, &key_path, diags),
+            "hopping" => hopping_entry = Some(entry),
+            "v" => v_entry = Some(entry),
+            "mu" => mu = float_value(entry, &key_path, diags),
+            "field" => field = pulse_table(entry, &key_path, diags),
+            "drive" => drives = drive_array(entry, &key_path, false, diags),
+            _ => diags.push(Diag::at(&key_path, entry.line, "unknown key")),
+        }
+    }
+    let dim = nk.as_ref().map(|n| n.len());
+    // the dimensions of the lattice vectors and the basis against the grid
+    if let (Some(dim), Some(vectors)) = (dim, lattice.as_ref()) {
+        if vectors.len() != dim {
+            diags.push(Diag::nowhere(
+                &join_path(path, "lattice"),
+                format!("expected {dim} lattice vectors, found {}", vectors.len()),
+            ));
+        }
+        for (i, row) in vectors.iter().enumerate() {
+            if row.len() != dim {
+                diags.push(Diag::nowhere(
+                    &join_path(&join_path(path, "lattice"), &i.to_string()),
+                    format!("expected {dim} components, found {}", row.len()),
+                ));
+            }
+        }
+        if vectors.len() == dim && vectors.iter().all(|r| r.len() == dim) && !nonsingular(vectors) {
+            diags.push(Diag::nowhere(
+                &join_path(path, "lattice"),
+                "the lattice vectors are singular",
+            ));
+        }
+    }
+    if let Some(sites) = basis.as_ref() {
+        if sites.is_empty() {
+            diags.push(Diag::nowhere(
+                &join_path(path, "basis"),
+                "the basis has no site",
+            ));
+        }
+        if let Some(dim) = dim {
+            for (alpha, tau) in sites.iter().enumerate() {
+                if tau.len() != dim {
+                    diags.push(Diag::nowhere(
+                        &join_path(&join_path(path, "basis"), &alpha.to_string()),
+                        format!("expected {dim} components, found {}", tau.len()),
+                    ));
+                }
+            }
+        }
+    }
+    let n = basis
+        .as_ref()
+        .filter(|b| !b.is_empty())
+        .map(|b| b.len())
+        .or(Some(1))
+        .map(|sites| sites * orbitals.unwrap_or(1));
+    let hopping =
+        hopping_entry.and_then(|e| term_array(e, &join_path(path, "hopping"), "t", n, dim, diags));
+    let v = v_entry.and_then(|e| term_array(e, &join_path(path, "v"), "v", n, dim, diags));
+    for (key, list) in [("onsite", onsite.as_ref()), ("u", u.as_ref())] {
+        if let (Some(n), Some(list)) = (n, list)
+            && list.len() != n
+        {
+            diags.push(Diag::at(
+                &join_path(path, key),
+                table.line_of(key),
+                format!("expected {n} entries, found {}", list.len()),
+            ));
+        }
+    }
+    if let Some(drives) = &drives {
+        let tuples = |terms: &Option<Vec<LatticeTerm>>| -> Option<Vec<(usize, usize, f64)>> {
+            terms
+                .as_ref()
+                .map(|t| t.iter().map(|x| (x.a, x.b, x.value)).collect())
+        };
+        let (h, v) = (tuples(&hopping), tuples(&v));
+        check_targets(
+            drives,
+            path,
+            onsite.as_deref(),
+            u.as_deref(),
+            None,
+            None,
+            h.as_deref(),
+            v.as_deref(),
+            diags,
+        );
+    }
+    if !required {
+        return None;
+    }
+    let nk = nk.unwrap_or_else(|| vec![1]);
+    let dim = nk.len();
+    let lattice = lattice.unwrap_or_else(|| {
+        (0..dim)
+            .map(|i| (0..dim).map(|j| if i == j { 1.0 } else { 0.0 }).collect())
+            .collect()
+    });
+    let basis = basis
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| vec![vec![0.0; dim]]);
+    let orbitals = orbitals.unwrap_or(1);
+    let n = basis.len() * orbitals;
+    let zeros = || vec![0.0; n];
+    let u = u.filter(|x| x.len() == n).unwrap_or_else(zeros);
+    let onsite = onsite.filter(|x| x.len() == n).unwrap_or_else(zeros);
+    let valid = |t: &LatticeTerm| t.a < n && t.b < n && t.r.len() == dim;
+    Some(LatticeSpec {
+        nk,
+        lattice,
+        basis,
+        orbitals,
+        onsite,
+        hopping: hopping
+            .map(|t| t.into_iter().filter(valid).collect())
+            .unwrap_or_default(),
+        u,
+        v: v.map(|t| t.into_iter().filter(valid).collect())
+            .unwrap_or_default(),
+        mu: mu.unwrap_or(0.0),
+        field,
+        drives: drives.unwrap_or_default(),
+    })
+}
+
+/// An array of integers; `None` when not an array or an element is invalid.
+fn integer_vector(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Vec<i64>> {
+    let Value::Array(items) = &entry.value else {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected array, found {}", entry.value.type_name()),
+        ));
+        return None;
+    };
+    let mut out = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for (k, item) in items.iter().enumerate() {
+        match item {
+            Value::Integer(n) => out.push(*n),
+            other => {
+                diags.push(Diag::nowhere(
+                    &join_path(path, &k.to_string()),
+                    format!("expected integer, found {}", other.type_name()),
+                ));
+                ok = false;
+            }
+        }
+    }
+    ok.then_some(out)
+}
+
+/// A non-empty array of integers of at least 1; `None` when not an array
+/// or an element is invalid.
+fn integer_array(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Vec<usize>> {
+    let Value::Array(items) = &entry.value else {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected array, found {}", entry.value.type_name()),
+        ));
+        return None;
+    };
+    if items.is_empty() {
+        diags.push(Diag::at(path, entry.line, "expected at least one entry"));
+        return None;
+    }
+    let mut out = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for (k, item) in items.iter().enumerate() {
+        match item {
+            Value::Integer(n) if *n >= 1 => out.push(*n as usize),
+            Value::Integer(n) => {
+                diags.push(Diag::nowhere(
+                    &join_path(path, &k.to_string()),
+                    format!("expected an integer >= 1, found {n}"),
+                ));
+                ok = false;
+            }
+            other => {
+                diags.push(Diag::nowhere(
+                    &join_path(path, &k.to_string()),
+                    format!("expected integer, found {}", other.type_name()),
+                ));
+                ok = false;
+            }
+        }
+    }
+    ok.then_some(out)
+}
+
+/// An array of terms, each an inline table `{ oi, oj, r, <value_key> }`;
+/// `None` when not an array or an element is invalid. The indices are
+/// checked against `n`, the lattice vector against `dim`, and a term
+/// joining a site-orbital to itself over `r = 0` is reported.
+fn term_array(
+    entry: &Entry,
+    path: &str,
+    value_key: &str,
+    n: Option<usize>,
+    dim: Option<usize>,
+    diags: &mut Vec<Diag>,
+) -> Option<Vec<LatticeTerm>> {
+    let Value::Array(items) = &entry.value else {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected array, found {}", entry.value.type_name()),
+        ));
+        return None;
+    };
+    let mut out = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for (k, item) in items.iter().enumerate() {
+        let item_path = join_path(path, &k.to_string());
+        let Value::Table(table) = item else {
+            diags.push(Diag::nowhere(
+                &item_path,
+                format!(
+                    "expected an inline table {{ oi, oj, r, {value_key} }}, found {}",
+                    item.type_name()
+                ),
+            ));
+            ok = false;
+            continue;
+        };
+        for sub in &table.entries {
+            let known = ["oi", "oj", "r", value_key].contains(&sub.key.as_str());
+            if !known {
+                diags.push(Diag::nowhere(
+                    &join_path(&item_path, &sub.key),
+                    "unknown key",
+                ));
+                ok = false;
+            }
+        }
+        let a = table_index(table, "oi", &item_path, diags);
+        let b = table_index(table, "oj", &item_path, diags);
+        let r_path = join_path(&item_path, "r");
+        let r = table
+            .entry("r")
+            .map(|e| integer_vector(e, &r_path, diags))
+            .unwrap_or_else(|| {
+                diags.push(Diag::nowhere(&r_path, "missing required key"));
+                None
+            });
+        let value_path = join_path(&item_path, value_key);
+        let x = table
+            .entry(value_key)
+            .map(|e| float_value(e, &value_path, diags));
+        if x.is_none() {
+            diags.push(Diag::nowhere(&value_path, "missing required key"));
+        }
+        match (a, b, r, x.flatten()) {
+            (Some(a), Some(b), Some(r), Some(value)) => {
+                let mut bad = false;
+                for (name, i) in [("oi", a), ("oj", b)] {
+                    if n.is_some_and(|n| i >= n) {
+                        diags.push(Diag::nowhere(
+                            &join_path(&item_path, name),
+                            format!(
+                                "site-orbital {i} out of range: the lattice has {} site-orbitals",
+                                n.unwrap_or(0)
+                            ),
+                        ));
+                        bad = true;
+                    }
+                }
+                if let Some(dim) = dim
+                    && r.len() != dim
+                {
+                    diags.push(Diag::nowhere(
+                        &r_path,
+                        format!("expected {dim} components, found {}", r.len()),
+                    ));
+                    bad = true;
+                }
+                if a == b && r.iter().all(|&x| x == 0) {
+                    diags.push(Diag::nowhere(
+                        &item_path,
+                        "the term joins a site-orbital to itself in the same cell",
+                    ));
+                    bad = true;
+                }
+                if bad {
+                    ok = false;
+                } else {
+                    out.push(LatticeTerm { a, b, r, value });
+                }
+            }
+            _ => ok = false,
+        }
+    }
+    ok.then_some(out)
+}
+
+/// An array of arrays of floats (integers accepted); `None` when not an
+/// array of arrays or an element is invalid.
+fn float_matrix(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Vec<Vec<f64>>> {
+    let Value::Array(items) = &entry.value else {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected array, found {}", entry.value.type_name()),
+        ));
+        return None;
+    };
+    let mut out = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for (k, item) in items.iter().enumerate() {
+        let Value::Array(row) = item else {
+            diags.push(Diag::nowhere(
+                &join_path(path, &k.to_string()),
+                format!("expected array, found {}", item.type_name()),
+            ));
+            ok = false;
+            continue;
+        };
+        let mut values = Vec::with_capacity(row.len());
+        for (l, x) in row.iter().enumerate() {
+            match x {
+                Value::Float(x) => values.push(*x),
+                Value::Integer(n) => values.push(*n as f64),
+                other => {
+                    diags.push(Diag::nowhere(
+                        &join_path(&join_path(path, &k.to_string()), &l.to_string()),
+                        format!("expected float, found {}", other.type_name()),
+                    ));
+                    ok = false;
+                }
+            }
+        }
+        out.push(values);
+    }
+    ok.then_some(out)
+}
+
+/// The `[lattice.field]` table: `e0`, `omega`, `t0` and `width`, every
+/// key required; `None` when not a table or a key is invalid.
+fn pulse_table(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<PulseSpec> {
+    let Value::Table(table) = &entry.value else {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected table, found {}", entry.value.type_name()),
+        ));
+        return None;
+    };
+    let mut e0 = None;
+    let mut omega = None;
+    let mut t0 = None;
+    let mut width = None;
+    for sub in &table.entries {
+        let key_path = join_path(path, &sub.key);
+        match sub.key.as_str() {
+            "e0" => e0 = float_value(sub, &key_path, diags),
+            "omega" => omega = float_value(sub, &key_path, diags),
+            "t0" => t0 = float_value(sub, &key_path, diags),
+            "width" => width = float_value(sub, &key_path, diags),
+            _ => diags.push(Diag::at(&key_path, sub.line, "unknown key")),
+        }
+    }
+    for key in ["e0", "omega", "t0", "width"] {
+        if table.entry(key).is_none() {
+            diags.push(Diag::nowhere(&join_path(path, key), "missing required key"));
+        }
+    }
+    match (e0, omega, t0, width) {
+        (Some(e0), Some(omega), Some(t0), Some(width)) => Some(PulseSpec {
+            e0,
+            omega,
+            t0,
+            width,
+        }),
+        _ => None,
+    }
+}
+
+/// Whether the square matrix `vectors` is (numerically) non-singular.
+fn nonsingular(vectors: &[Vec<f64>]) -> bool {
+    let n = vectors.len();
+    let mut a: Vec<Vec<f64>> = vectors.to_vec();
+    for col in 0..n {
+        // the pivot row
+        let pivot = (col..n).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()));
+        let Some(pivot) = pivot else {
+            return false;
+        };
+        if a[pivot][col].abs() < 1e-12 {
+            return false;
+        }
+        a.swap(col, pivot);
+        let pivot_row = a[col].clone();
+        for row in a.iter_mut().skip(col + 1) {
+            let f = row[col] / pivot_row[col];
+            for (x, p) in row.iter_mut().skip(col).zip(pivot_row.iter().skip(col)) {
+                *x -= f * p;
+            }
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::config::value::Origin;
+
+    use crate::config::toml::parse;
+
+    use crate::model::DriveShape;
+
+    /// The spec of the `[lattice]` table of `text`, read in full.
+    fn read_spec(text: &str) -> (Option<LatticeSpec>, Vec<Diag>) {
+        let root = parse(text).unwrap();
+        let table = root.entry("lattice").unwrap().value.as_table().unwrap();
+        let mut diags = Vec::new();
+        let spec = read_lattice(table, "lattice", true, &mut diags);
+        (spec, diags)
+    }
+
+    /// Case L2: the full table; the lattice carries the drives on their
+    /// couplings and the pulse.
+    #[test]
+    fn full_table() {
+        let text = "
+            [lattice]
+            nk = [4, 4]
+            lattice = [[1.0, 0.0], [0.0, 1.0]]
+            basis = [[0.0, 0.0]]
+            orbitals = 1
+            onsite = [0.0]
+            hopping = [{ oi = 0, oj = 0, r = [1, 0], t = -1.0 }, { oi = 0, oj = 0, r = [0, 1], t = -1.0 }]
+            u = [2.0]
+            v = [{ oi = 0, oj = 0, r = [1, 0], v = 0.5 }]
+            mu = 1.0
+            [lattice.field]
+            e0 = 1.0
+            omega = 8.0
+            t0 = 1.0
+            width = 0.5
+            [[lattice.drive]]
+            target = \"u.0\"
+            v1 = 0.0
+            t0 = 0.0
+        ";
+        let (spec, diags) = read_spec(text);
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = spec.unwrap();
+        assert_eq!(spec.nk, vec![4, 4]);
+        assert_eq!(spec.hopping.len(), 2);
+        assert_eq!(spec.v.len(), 1);
+        assert_eq!(spec.drives.len(), 1);
+        let lattice = spec.lattice().unwrap();
+        assert_eq!(lattice.nk(), 16);
+        assert_eq!(lattice.dim(), 2);
+        assert_eq!(lattice.u_at(0, 0.5), 0.0);
+        assert_eq!(lattice.u_initial(0), 2.0);
+        assert!(lattice.pulse().is_some());
+        assert_eq!(lattice.hopping().len(), 2);
+        assert!(lattice.has_v());
+    }
+
+    /// Case L2: the defaults, also for an empty table.
+    #[test]
+    fn defaults() {
+        let (spec, diags) = read_spec("[lattice]\nnk = [2]\nu = [1.0]\n");
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = spec.unwrap();
+        assert_eq!(spec.orbitals, 1);
+        assert_eq!(spec.lattice, vec![vec![1.0]]);
+        assert_eq!(spec.basis, vec![vec![0.0]]);
+        assert!(spec.onsite == vec![0.0] && spec.hopping.is_empty() && spec.v.is_empty());
+        let lattice = spec.lattice().unwrap();
+        assert_eq!(lattice.n_site_orbitals(), 1);
+        assert!(lattice.pulse().is_none());
+        let (spec, diags) = read_spec("[lattice]\n");
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = spec.unwrap();
+        assert_eq!(spec.nk, vec![1]);
+        assert_eq!(spec.lattice().unwrap().nk(), 1);
+    }
+
+    /// Case L2: the dimensions against `nk`, a singular lattice matrix,
+    /// a basis without site, the lengths against `sites * orbitals`, a
+    /// term out of range, a term with a wrong lattice vector and a term
+    /// joining a site-orbital to itself with `r = 0`; every problem with
+    /// its key path.
+    #[test]
+    fn structural_errors() {
+        let (_, diags) = read_spec("[lattice]\nnk = [2, 2]\nlattice = [[1.0, 0.0]]\n");
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.path == "lattice.lattice" && d.message.contains("2 lattice")),
+            "{diags:?}"
+        );
+        let (_, diags) = read_spec(
+            "[lattice]\nnk = [2, 2]\nlattice = [[1.0, 0.0], [1.0, 0.0]]\nbasis = [[0.0, 0.0], [0.5, 0.5]]\nu = [1.0, 1.0]\n",
+        );
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.path == "lattice.lattice" && d.message.contains("singular")),
+            "{diags:?}"
+        );
+        let (_, diags) = read_spec("[lattice]\nnk = [2, 2]\nbasis = []\n");
+        assert!(diags.iter().any(|d| d.path == "lattice.basis"), "{diags:?}");
+        let (_, diags) = read_spec(
+            "[lattice]\nnk = [2, 2]\nbasis = [[0.0, 0.0], [0.5, 0.0]]\nonsite = [0.0]\nu = [1.0, 1.0, 1.0]\n",
+        );
+        assert!(
+            diags.iter().any(|d| d.path == "lattice.onsite"),
+            "{diags:?}"
+        );
+        assert!(diags.iter().any(|d| d.path == "lattice.u"), "{diags:?}");
+        let (_, diags) = read_spec(
+            "[lattice]\nnk = [2]\nhopping = [{ oi = 0, oj = 2, r = [1], t = -1.0 }, { oi = 0, oj = 0, r = [1, 1], t = -1.0 }, { oi = 0, oj = 0, r = [0], t = -1.0 }, { oi = 0, oj = 0, r = [1] }]\n",
+        );
+        let paths: Vec<&str> = diags.iter().map(|d| d.path.as_str()).collect();
+        assert!(paths.contains(&"lattice.hopping.0.oj"), "{diags:?}");
+        assert!(paths.contains(&"lattice.hopping.1.r"), "{diags:?}");
+        assert!(
+            paths.contains(&"lattice.hopping.2")
+                && diags
+                    .iter()
+                    .any(|d| d.path == "lattice.hopping.2" && d.message.contains("itself")),
+            "{diags:?}"
+        );
+        assert!(paths.contains(&"lattice.hopping.3.t"), "{diags:?}");
+    }
+
+    /// Case L2: the drive targets and the field table.
+    #[test]
+    fn drives_and_field() {
+        let (_, diags) = read_spec(
+            "[lattice]\nnk = [2]\nhopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\n[[lattice.drive]]\ntarget = \"hopping.1\"\nv1 = 0.0\nt0 = 0.0\n",
+        );
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.path == "lattice.drive.0" && d.message.contains("beyond")),
+            "{diags:?}"
+        );
+        let (_, diags) = read_spec(
+            "[lattice]\nnk = [2]\n[[lattice.drive]]\ntarget = \"j.0\"\nv1 = 0.0\nt0 = 0.0\n",
+        );
+        assert!(
+            diags.iter().any(|d| d.path == "lattice.drive.0.target"),
+            "{diags:?}"
+        );
+        let (spec, diags) = read_spec(
+            "[lattice]\nnk = [2]\nhopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\n[[lattice.drive]]\ntarget = \"hopping.0\"\nv1 = -0.5\nt0 = 0.0\nt1 = 1.0\nshape = \"linear\"\n",
+        );
+        assert!(diags.is_empty(), "{diags:?}");
+        let drives = spec.unwrap().drives;
+        assert_eq!(drives[0].shape, DriveShape::Linear);
+        let (_, diags) = read_spec("[lattice]\nnk = [2]\n[lattice.field]\ne0 = 1.0\nomega = 8.0\n");
+        let paths: Vec<&str> = diags.iter().map(|d| d.path.as_str()).collect();
+        assert!(
+            paths.contains(&"lattice.field.t0") && paths.contains(&"lattice.field.width"),
+            "{diags:?}"
+        );
+        let (spec, diags) = read_spec("[lattice]\nnk = [2]\nbogus = 1\n");
+        assert!(diags.iter().any(|d| d.path == "lattice.bogus"), "{diags:?}");
+        assert!(spec.is_some());
+    }
+
+    /// A partial instance (a profile) is validated on its own keys and
+    /// yields no spec.
+    #[test]
+    fn partial_instance() {
+        let root = parse("[lattice]\nnk = [2]\nu = [1.0]\n").unwrap();
+        let table = root.entry("lattice").unwrap().value.as_table().unwrap();
+        let mut diags = Vec::new();
+        let partial = read_lattice(table, "lattice", false, &mut diags);
+        assert!(partial.is_none());
+        assert!(diags.is_empty(), "{diags:?}");
+        let mut bad = Table::new(Origin::Header);
+        bad.push("bogus".to_string(), 3, Value::Integer(1));
+        let mut diags = Vec::new();
+        let _ = read_lattice(&bad, "lattice", false, &mut diags);
+        assert_eq!(diags[0].path, "lattice.bogus");
+        assert_eq!(diags[0].line, Some(3));
+    }
+}
