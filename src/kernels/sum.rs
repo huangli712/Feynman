@@ -5,6 +5,7 @@
 // Purpose : the momentum-sum accumulation kernel
 //
 
+//!
 //! The momentum-sum accumulation kernel: the weighted sum of the blocks
 //! of a source set, accumulated at one time step into the blocks of a
 //! destination set, element by element on the stored elements, in place.
@@ -20,8 +21,10 @@
 //! takes one destination block, the entries of a thread that holds
 //! disjoint destination blocks; `sum_step_parallel` runs the points on
 //! scoped threads.
+//!
 
 use std::ops::Range;
+
 use std::thread::scope;
 
 use kadanoffbaym::complex::Complex;

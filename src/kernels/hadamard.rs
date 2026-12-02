@@ -5,6 +5,7 @@
 // Purpose : the pointwise product and the clearing of a step
 //
 
+//!
 //! The pointwise (Hadamard) product of two two-time functions at one
 //! time step, accumulated into a third one, and the clearing of a step.
 //!
@@ -18,6 +19,7 @@
 //! `W = U P U` with `U_i(t) U_j(t')` at the two ends; the row of the
 //! lesser component is not stored and is left to the adjoint relation of
 //! the reader. `clear_step` zeroes exactly the elements a bubble writes.
+//!
 
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::types::ContourGreen;

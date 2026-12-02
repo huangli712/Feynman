@@ -75,20 +75,6 @@ pub struct SecondBorn {
     workspace: Option<Workspace>,
 }
 
-/// The vertex function `S_{a b}(t_1, t_2) = U_i(t_1) U_j(t_2)` and the
-/// scratch blocks of the polarization and the screened interaction.
-#[derive(Clone, Debug)]
-struct Workspace {
-    /// The vertex function.
-    vertex: ContourGreen,
-
-    /// The scratch block of the polarization.
-    polarization: ContourGreen,
-
-    /// The scratch block of the screened interaction.
-    screened: ContourGreen,
-}
-
 impl SecondBorn {
     /// The approximation for `cluster` on a grid with `nt` real-time
     /// steps of `hstep`; panics when the cluster has a `V_ij` bond.
@@ -222,6 +208,35 @@ impl SelfEnergy for SecondBorn {
     fn reset(&mut self) {}
 }
 
+/// The vertex function `S_{a b}(t_1, t_2) = U_i(t_1) U_j(t_2)` and the
+/// scratch blocks of the polarization and the screened interaction.
+#[derive(Clone, Debug)]
+struct Workspace {
+    /// The vertex function.
+    vertex: ContourGreen,
+
+    /// The scratch block of the polarization.
+    polarization: ContourGreen,
+
+    /// The scratch block of the screened interaction.
+    screened: ContourGreen,
+}
+
+impl Workspace {
+    /// The vertex function and the scratch blocks of the block size `d`
+    /// on the grid of `contour`.
+    fn new(ctx: &SolverContext, u: &[Vec<f64>], d: usize) -> Workspace {
+        let c = ctx.contour;
+        let block_contour = Contour::new(c.nt, c.ntau, d as i64, d as i64, c.tmax(), c.beta);
+        let zeros = || ContourGreen::new(&block_contour, Sign::Bose, Complex::ZERO);
+        Workspace {
+            vertex: vertex_function(c, u, d / SPIN),
+            polarization: zeros(),
+            screened: zeros(),
+        }
+    }
+}
+
 /// The bubble pairs of `n` site-orbitals: the output element `(a, b)` of
 /// spin `s` and the lines `(a', b')`, `(b', a')` of the opposite spin.
 fn bubble_pairs(n: usize) -> Vec<Pair> {
@@ -342,21 +357,6 @@ fn second_order_step(
     hadamard_step(tstp, w, p, s, Complex::ZERO, Complex::new(1.0, 0.0));
     clear_step(tstp, sigma);
     bubble2_step(tstp, sigma, g, g, w, w, sigma_pairs, Complex::new(1.0, 0.0));
-}
-
-impl Workspace {
-    /// The vertex function and the scratch blocks of the block size `d`
-    /// on the grid of `contour`.
-    fn new(ctx: &SolverContext, u: &[Vec<f64>], d: usize) -> Workspace {
-        let c = ctx.contour;
-        let block_contour = Contour::new(c.nt, c.ntau, d as i64, d as i64, c.tmax(), c.beta);
-        let zeros = || ContourGreen::new(&block_contour, Sign::Bose, Complex::ZERO);
-        Workspace {
-            vertex: vertex_function(c, u, d / SPIN),
-            polarization: zeros(),
-            screened: zeros(),
-        }
-    }
 }
 
 #[cfg(test)]
