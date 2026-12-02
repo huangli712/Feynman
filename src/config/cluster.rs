@@ -163,12 +163,11 @@ impl ClusterSpec {
     /// coupling without a drive is constant. The bond checks of
     /// `Cluster::new` apply.
     pub fn cluster(&self) -> Result<Cluster, ClusterError> {
-        let driven = |base: f64, target: Target| {
-            match self.drives.iter().find(|d| d.target == target) {
+        let driven =
+            |base: f64, target: Target| match self.drives.iter().find(|d| d.target == target) {
                 Some(d) => Coupling::driven(base, d.v1, d.drive()),
                 None => Coupling::constant(base),
-            }
-        };
+            };
         let n = self.n_site_orbitals();
         let onsite = (0..n)
             .map(|i| driven(self.onsite[i], Target::Onsite(i)))
@@ -186,7 +185,15 @@ impl ClusterSpec {
             .enumerate()
             .map(|(k, (i, j, x))| (*i, *j, driven(*x, Target::V(k))))
             .collect();
-        Cluster::new(self.sites, self.orbitals, onsite, hopping, u, v, driven(self.mu, Target::Mu))
+        Cluster::new(
+            self.sites,
+            self.orbitals,
+            onsite,
+            hopping,
+            u,
+            v,
+            driven(self.mu, Target::Mu),
+        )
     }
 }
 
@@ -260,14 +267,19 @@ pub fn read_cluster(
     let (sites, orbitals) = (sites.unwrap_or(1), orbitals.unwrap_or(1));
     let n = sites * orbitals;
     let u = u.filter(|u| u.len() == n).unwrap_or_else(|| vec![0.0; n]);
-    let onsite = onsite.filter(|x| x.len() == n).unwrap_or_else(|| vec![0.0; n]);
+    let onsite = onsite
+        .filter(|x| x.len() == n)
+        .unwrap_or_else(|| vec![0.0; n]);
     Some(ClusterSpec {
         sites,
         orbitals,
         onsite,
-        hopping: hopping.filter(|h| h.iter().all(|(_, j, _)| *j < n)).unwrap_or_default(),
+        hopping: hopping
+            .filter(|h| h.iter().all(|(_, j, _)| *j < n))
+            .unwrap_or_default(),
         u,
-        v: v.filter(|h| h.iter().all(|(_, j, _)| *j < n)).unwrap_or_default(),
+        v: v.filter(|h| h.iter().all(|(_, j, _)| *j < n))
+            .unwrap_or_default(),
         mu: mu.unwrap_or(0.0),
         drives: drives.unwrap_or_default(),
     })
@@ -450,12 +462,7 @@ fn bond_array(
 
 /// The non-negative integer `key` of an inline table; a missing or
 /// invalid key is reported under `item_path`.
-fn table_index(
-    table: &Table,
-    key: &str,
-    item_path: &str,
-    diags: &mut Vec<Diag>,
-) -> Option<usize> {
+fn table_index(table: &Table, key: &str, item_path: &str, diags: &mut Vec<Diag>) -> Option<usize> {
     match table.get(key) {
         Some(Value::Integer(n)) if *n >= 0 => Some(*n as usize),
         Some(other) => {
@@ -482,7 +489,10 @@ fn drive_array(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Vec<D
         diags.push(Diag::at(
             path,
             entry.line,
-            format!("expected an array of tables, found {}", entry.value.type_name()),
+            format!(
+                "expected an array of tables, found {}",
+                entry.value.type_name()
+            ),
         ));
         return None;
     };
@@ -716,12 +726,22 @@ mod tests {
         assert!(paths.contains(&"cluster.u"), "{diags:?}");
         assert!(paths.contains(&"cluster.hopping.0"), "{diags:?}");
         assert!(paths.contains(&"cluster.hopping.1"), "{diags:?}");
-        assert!(paths.contains(&"cluster.v.0.j") && paths.contains(&"cluster.v.0.v"), "{diags:?}");
+        assert!(
+            paths.contains(&"cluster.v.0.j") && paths.contains(&"cluster.v.0.v"),
+            "{diags:?}"
+        );
         assert!(paths.contains(&"cluster.bogus"), "{diags:?}");
         let (_, diags) = read_spec("[cluster]\nsites = 2\nu = [1.0, 2.0]\nmu = 0\norbitals = 0\n");
-        assert!(diags.iter().any(|d| d.path == "cluster.orbitals"), "{diags:?}");
-        let (_, diags) = read_spec("[cluster]\nsites = 2\nu = [1.0, 2.0]\nmu = 0\nonsite = [0.0]\n");
-        assert!(diags.iter().any(|d| d.path == "cluster.onsite"), "{diags:?}");
+        assert!(
+            diags.iter().any(|d| d.path == "cluster.orbitals"),
+            "{diags:?}"
+        );
+        let (_, diags) =
+            read_spec("[cluster]\nsites = 2\nu = [1.0, 2.0]\nmu = 0\nonsite = [0.0]\n");
+        assert!(
+            diags.iter().any(|d| d.path == "cluster.onsite"),
+            "{diags:?}"
+        );
     }
 
     /// The drives: the target names, a step without `t1`, a ramp with
@@ -730,7 +750,8 @@ mod tests {
     /// key are reported.
     #[test]
     fn drives() {
-        let head = "[cluster]\nsites = 2\nu = [1.0, 2.0]\nmu = 0\nhopping = [{ i = 0, j = 1, t = 1.0 }]\n";
+        let head =
+            "[cluster]\nsites = 2\nu = [1.0, 2.0]\nmu = 0\nhopping = [{ i = 0, j = 1, t = 1.0 }]\n";
         let (spec, diags) = read_spec(&format!(
             "{head}[[cluster.drive]]\ntarget = \"mu\"\nv1 = 1.0\nt0 = 0.0\n"
         ));
@@ -747,26 +768,40 @@ mod tests {
         let (_, diags) = read_spec(&format!(
             "{head}[[cluster.drive]]\ntarget = \"x.0\"\nv1 = 0.0\nt0 = 0.0\n"
         ));
-        assert!(diags.iter().any(|d| d.path == "cluster.drive.0.target"), "{diags:?}");
+        assert!(
+            diags.iter().any(|d| d.path == "cluster.drive.0.target"),
+            "{diags:?}"
+        );
         let (_, diags) = read_spec(&format!(
             "{head}[[cluster.drive]]\ntarget = \"u.0\"\nv1 = 0.0\nt0 = 0.0\nt1 = 1.0\n"
         ));
-        assert!(diags.iter().any(|d| d.path == "cluster.drive.0.t1"), "{diags:?}");
+        assert!(
+            diags.iter().any(|d| d.path == "cluster.drive.0.t1"),
+            "{diags:?}"
+        );
         let (_, diags) = read_spec(&format!(
             "{head}[[cluster.drive]]\ntarget = \"u.0\"\nv1 = 0.0\nt0 = 1.0\nt1 = 1.0\nshape = \"sin2\"\n"
         ));
-        assert!(diags.iter().any(|d| d.path == "cluster.drive.0.t1"), "{diags:?}");
+        assert!(
+            diags.iter().any(|d| d.path == "cluster.drive.0.t1"),
+            "{diags:?}"
+        );
         let (_, diags) = read_spec(&format!(
             "{head}[[cluster.drive]]\ntarget = \"u.2\"\nv1 = 0.0\nt0 = 0.0\n"
         ));
         assert!(
-            diags.iter().any(|d| d.path == "cluster.drive.0" && d.message.contains("beyond")),
+            diags
+                .iter()
+                .any(|d| d.path == "cluster.drive.0" && d.message.contains("beyond")),
             "{diags:?}"
         );
         let (_, diags) = read_spec(&format!(
             "{head}[[cluster.drive]]\ntarget = \"u.0\"\nv1 = 0.0\n"
         ));
-        assert!(diags.iter().any(|d| d.path == "cluster.drive.0.t0"), "{diags:?}");
+        assert!(
+            diags.iter().any(|d| d.path == "cluster.drive.0.t0"),
+            "{diags:?}"
+        );
         assert!(Target::parse("onsite.1") == Some(Target::Onsite(1)));
         assert_eq!(Target::V(3).name(), "v.3");
     }

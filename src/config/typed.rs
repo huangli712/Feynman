@@ -280,7 +280,8 @@ pub fn resolve(
         merge(&mut merged, overlay);
     }
     let instance = read_instance(&merged, "", model, true, &mut diags);
-    let (Some(mut solver), output, cluster) = (instance.solver, instance.output, instance.cluster) else {
+    let (Some(mut solver), output, cluster) = (instance.solver, instance.output, instance.cluster)
+    else {
         return Err(diags);
     };
     if let Some(threads) = threads {
