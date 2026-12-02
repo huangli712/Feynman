@@ -1,0 +1,401 @@
+//
+// Project : QuYuan (曲院)
+// File    : src/kernels/exchange.rs
+// Author  : Li Huang (email: huangli at caep.cn)
+// Purpose : the second-order exchange kernel
+//
+
+//!
+//! The second-order exchange kernel of a density-density vertex
+//! (`docs/theory/vertex.md`, section 3): for every pair the contraction
+//!
+//! ```math
+//! C_{p q} \mathrel{+}= w\, V_{p b}(t_1) V_{q g}(t_2)\,
+//!     G_{p g}(1, 2)\, G_{b q}(1, 2)\, G_{g b}(2, 1),
+//! ```
+//!
+//! with `(c1, c2) = (p, q)`, `(a1, a2) = (p, g)` and `(b1, b2) = (b, q)`
+//! the output element and the two lines `(p, g)`, `(b, q)` of the first
+//! time argument; the third line is `(g, b)` at the second argument, read
+//! as the `B[b2, b1]` line of `bubble1` with `(b1, b2) = (b, g)`. The
+//! pointwise product of the three lines follows the Langreth rules on the
+//! stored components, element by element as `bubble1_step` does, so the
+//! kernel composes with the pairwise contractions; the vertex matrices
+//! are the per-step record of `model::Vertex` (the initial values last),
+//! taken at the two time arguments of every block.
+//!
+//! *Remarks* : *Pairs*
+//!
+//! The pairs are built once from the bonds of the cluster; a vertex entry
+//! that is zero at a step contributes exactly zero.
+//!
+
+use kadanoffbaym::complex::Complex;
+use kadanoffbaym::linalg::DenseMat;
+use kadanoffbaym::types::ContourGreen;
+
+use kadanoffbaym::types::MATSUBARA;
+
+use crate::kernels::Pair;
+
+/// The element `(x, y)` of a block with `d2` columns.
+fn at(blk: &[Complex], d2: usize, x: usize, y: usize) -> Complex {
+    blk[x * d2 + y]
+}
+
+/// `C[c1, c2] += weight * V[p, b](t_1) V[q, g](t_2) G[p, g](1, 2)
+/// G[b, q](1, 2) G[g, b](2, 1)` for every pair at the step `tstp`, the
+/// pointwise product of three lines by the Langreth rules, with the
+/// element reads of `bubble1_step`: the lesser block `(t_2, t_1)` carries
+/// the two lines `(1, 2)` at `(t_2, t_1)` and the line `(2, 1)` at
+/// `(t_1, t_2)`, the retarded block `(t_1, t_2)` their difference with
+/// the lines exchanged, the left-mixing row the two lines at `(t, tau)`
+/// and the third as the right-mixing line, the Matsubara component the
+/// two lines at `tau` and the third at `beta - tau`.
+pub fn exchange_step(
+    tstp: i64,
+    c: &mut ContourGreen,
+    g: &ContourGreen,
+    pairs: &[Pair],
+    vertex: &[DenseMat],
+    weight: Complex,
+) {
+    let initial = vertex.len() - 1;
+    let d2 = c.size2;
+    if tstp == MATSUBARA {
+        let ntau = c.ntau as i64;
+        for p in pairs {
+            let v = vertex[initial].get(p.c1, p.b1) * vertex[initial].get(p.c2, p.a2);
+            for m in 0..=ntau {
+                let x = at(g.mat.block(m as usize), d2, p.a1, p.a2)
+                    * at(g.mat.block(m as usize), d2, p.b1, p.b2)
+                    * at(g.mat.block((ntau - m) as usize), d2, p.a2, p.b1);
+                let blk = c.mat.block_mut(m as usize);
+                blk[p.c1 * d2 + p.c2] += weight * v * x;
+            }
+        }
+        return;
+    }
+    let ntau = c.ntau as i64;
+    for m in 0..=tstp {
+        let les = g.less.block(g.less.idx(m, tstp));
+        let ret = g.ret.block(g.ret.idx(tstp, m));
+        let c_ret = c.ret.block_mut(c.ret.idx(tstp, m));
+        let c_les = c.less.block_mut(c.less.idx(m, tstp));
+        for p in pairs {
+            let v = vertex[tstp as usize].get(p.c1, p.b1) * vertex[m as usize].get(p.c2, p.a2);
+            // the two lines (1, 2) as the A line of bubble1: the lesser at
+            // (t_2, t_1) as stored, the greater at (t_1, t_2) through the adjoint
+            let les_pg = at(les, d2, p.a1, p.a2);
+            let gtr_pg = at(ret, d2, p.a1, p.a2) - at(les, d2, p.a2, p.a1).conj();
+            let les_bq = at(les, d2, p.b1, p.b2);
+            let gtr_bq = at(ret, d2, p.b1, p.b2) - at(les, d2, p.b2, p.b1).conj();
+            // the line (2, 1) as the B line of bubble1, read as B[b2, b1]
+            // with (b1, b2) = (b, g): the lesser at (t_2, t_1) as stored,
+            // the greater at (t_1, t_2) as the retarded plus the adjoint lesser
+            let les_gb = at(les, d2, p.a2, p.b1);
+            let gtr_gb = at(ret, d2, p.a2, p.b1) - at(les, d2, p.b1, p.a2).conj();
+            let xles = les_pg * les_bq * gtr_gb;
+            let xgtr = gtr_pg * gtr_bq * les_gb;
+            let w = weight * v;
+            c_ret[p.c1 * d2 + p.c2] += w * (xgtr - xles);
+            c_les[p.c1 * d2 + p.c2] += w * xles;
+        }
+    }
+    for m in 0..=ntau {
+        let lmix = g.lmix.block(g.lmix.idx(tstp, m));
+        let rmix = g.lmix.block(g.lmix.idx(tstp, ntau - m));
+        let c_lmix = c.lmix.block_mut(c.lmix.idx(tstp, m));
+        for p in pairs {
+            let v = vertex[tstp as usize].get(p.c1, p.b1) * vertex[initial].get(p.c2, p.a2);
+            // the right-mixing line G_{g b}(tau, t): the adjoint of the
+            // left-mixing element (b, g) at (t, beta - tau), as bubble1 reads it
+            let x = at(lmix, d2, p.a1, p.a2)
+                * at(lmix, d2, p.b1, p.b2)
+                * at(rmix, d2, p.b1, p.a2).conj();
+            c_lmix[p.c1 * d2 + p.c2] += weight * v * x;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use kadanoffbaym::types::{Contour, Sign};
+
+    /// A pseudo-random complex number of modulus below one.
+    fn random(state: &mut u64) -> Complex {
+        let mut next = || {
+            *state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((*state >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * 2.0
+        };
+        let (x, y) = (next(), next());
+        Complex::new(x, y)
+    }
+
+    /// A pseudo-random real number in `[-0.5, 0.5)`.
+    fn random_real(state: &mut u64) -> f64 {
+        random(state).re
+    }
+
+    /// A fermionic `d x d` two-time function on the grid of the tests,
+    /// every stored element random.
+    fn random_green(d: usize, nt: i64, ntau: i64, state: &mut u64) -> ContourGreen {
+        let contour = Contour::new(nt, ntau, d as i64, d as i64, 1.0, 5.0);
+        let mut g = ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO);
+        for z in g.mat.raw_mut() {
+            *z = random(state);
+        }
+        for z in g.ret.raw_mut() {
+            *z = random(state);
+        }
+        for z in g.lmix.raw_mut() {
+            *z = random(state);
+        }
+        for z in g.less.raw_mut() {
+            *z = random(state);
+        }
+        g
+    }
+
+    /// A random real symmetric `d x d` vertex with a zero diagonal, as a
+    /// per-step record of `nt + 2` entries.
+    fn random_vertex(d: usize, nt: i64, state: &mut u64) -> Vec<DenseMat> {
+        (0..nt + 2)
+            .map(|_| {
+                let mut v = DenseMat::zeros(d);
+                for a in 0..d {
+                    for b in (a + 1)..d {
+                        let x = Complex::new(random_real(state), 0.0);
+                        v.set(a, b, x);
+                        v.set(b, a, x);
+                    }
+                }
+                v
+            })
+            .collect()
+    }
+
+    /// Every pair of `d` indices with distinct lines: `(p, q)`, `(p, g)`,
+    /// `(b, q)` with `g != p`, `b != q` and `(g, b)` not both equal.
+    fn all_pairs(d: usize) -> Vec<Pair> {
+        let mut out = Vec::new();
+        for p in 0..d {
+            for q in 0..d {
+                for g in 0..d {
+                    for b in 0..d {
+                        if g != p && b != q {
+                            out.push(Pair {
+                                c1: p,
+                                c2: q,
+                                a1: p,
+                                a2: g,
+                                b1: b,
+                                b2: q,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The naive loop over the pairs through the element accessors of the
+    /// library, by the Langreth rules of the pointwise product
+    /// `X(1, 2) = G_pg(1, 2) G_bq(1, 2) G_gb(2, 1)`: the lesser at
+    /// `(t_2, t_1)` with the two lines at `(t_2, t_1)` and the third at
+    /// `(t_1, t_2)`, the retarded at `(t_1, t_2)` as the greater minus the
+    /// lesser there, the left-mixing row with the third line as the
+    /// right-mixing `G(tau, t)`, and the Matsubara component.
+    fn reference(
+        tstp: i64,
+        c: &mut ContourGreen,
+        g: &ContourGreen,
+        pairs: &[Pair],
+        vertex: &[DenseMat],
+        weight: Complex,
+    ) {
+        let initial = vertex.len() - 1;
+        if tstp == MATSUBARA {
+            let ntau = g.ntau as i64;
+            for p in pairs {
+                let v = vertex[initial].get(p.c1, p.b1) * vertex[initial].get(p.c2, p.a2);
+                for m in 0..=ntau {
+                    let x = g.get_mat(m, p.a1, p.a2)
+                        * g.get_mat(m, p.b1, p.b2)
+                        * g.get_mat(ntau - m, p.a2, p.b1);
+                    let old = c.get_mat(m, p.c1, p.c2);
+                    c.set_mat(m, p.c1, p.c2, old + weight * v * x);
+                }
+            }
+            return;
+        }
+        let ntau = g.ntau as i64;
+        // G^>(x, y) = G^<(x, y) + G^R(x, y), the accessors reconstruct the
+        // blocks outside the stored triangles
+        let gtr = |x: i64, y: i64, a: usize, b: usize| {
+            g.get_less(x, y, a, b) + g.get_ret(x, y, a, b)
+        };
+        for m in 0..=tstp {
+            for p in pairs {
+                let v = vertex[tstp as usize].get(p.c1, p.b1)
+                    * vertex[m as usize].get(p.c2, p.a2);
+                let xles = g.get_less(m, tstp, p.a1, p.a2)
+                    * g.get_less(m, tstp, p.b1, p.b2)
+                    * gtr(tstp, m, p.a2, p.b1);
+                let xgtr = gtr(tstp, m, p.a1, p.a2)
+                    * gtr(tstp, m, p.b1, p.b2)
+                    * g.get_less(m, tstp, p.a2, p.b1);
+                let old = c.get_ret(tstp, m, p.c1, p.c2);
+                c.set_ret(tstp, m, p.c1, p.c2, old + weight * v * (xgtr - xles));
+                let old = c.get_less(m, tstp, p.c1, p.c2);
+                c.set_less(m, tstp, p.c1, p.c2, old + weight * v * xles);
+            }
+        }
+        for m in 0..=ntau {
+            for p in pairs {
+                let v = vertex[tstp as usize].get(p.c1, p.b1)
+                    * vertex[initial].get(p.c2, p.a2);
+                // the right-mixing line G_{g b}(tau, t): the adjoint of the
+                // left-mixing element (b, g) at (t, beta - tau), as rmix_block
+                let rmix = g.get_lmix(tstp, ntau - m, p.b1, p.a2).conj();
+                let x = g.get_lmix(tstp, m, p.a1, p.a2)
+                    * g.get_lmix(tstp, m, p.b1, p.b2)
+                    * rmix;
+                let old = c.get_lmix(tstp, m, p.c1, p.c2);
+                c.set_lmix(tstp, m, p.c1, p.c2, old + weight * v * x);
+            }
+        }
+    }
+
+    /// Case U3: the kernel equals the naive loop on random `3 x 3` and
+    /// `4 x 4` functions for the Matsubara step, the start-up steps and
+    /// the propagation steps, with random vertex records and the weight
+    /// `-1`; the accumulation adds to a non-zero destination.
+    #[test]
+    fn exchange_matches_the_naive_loop() {
+        let mut state = 0x9e3779b97f4a7c15u64;
+        for (d, nt, ntau) in [(3, 4, 4), (4, 5, 6)] {
+            let g = random_green(d, nt, ntau, &mut state);
+            let vertex = random_vertex(d, nt, &mut state);
+            let pairs = all_pairs(d);
+            let contour = Contour::new(nt, ntau, d as i64, d as i64, 1.0, 5.0);
+            for tstp in [MATSUBARA, 0, 1, 2, 4] {
+                let mut c = ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO);
+                let mut want = ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO);
+                exchange_step(tstp, &mut c, &g, &pairs, &vertex, Complex::new(-1.0, 0.0));
+                reference(tstp, &mut want, &g, &pairs, &vertex, Complex::new(-1.0, 0.0));
+                // accumulation on a non-zero destination
+                exchange_step(tstp, &mut c, &g, &pairs, &vertex, Complex::new(0.5, 0.0));
+                reference(tstp, &mut want, &g, &pairs, &vertex, Complex::new(0.5, 0.0));
+                let diff = max_abs_difference(&c, &want, tstp);
+                assert!(diff < 1e-13, "d = {d}, tstp = {tstp}: {diff:.3e}");
+            }
+        }
+    }
+
+    /// The largest absolute difference of the step `tstp` of two objects.
+    fn max_abs_difference(a: &ContourGreen, b: &ContourGreen, tstp: i64) -> f64 {
+        let mut worst = 0.0f64;
+        let ntau = a.ntau as i64;
+        if tstp == MATSUBARA {
+            for m in 0..=ntau {
+                for (x, y) in a.mat.block(m as usize).iter().zip(b.mat.block(m as usize)) {
+                    worst = worst.max((*x - *y).abs());
+                }
+            }
+            return worst;
+        }
+        for m in 0..=tstp {
+            for (x, y) in a
+                .ret
+                .block(a.ret.idx(tstp, m))
+                .iter()
+                .zip(b.ret.block(b.ret.idx(tstp, m)))
+            {
+                worst = worst.max((*x - *y).abs());
+            }
+            for (x, y) in a
+                .less
+                .block(a.less.idx(m, tstp))
+                .iter()
+                .zip(b.less.block(b.less.idx(m, tstp)))
+            {
+                worst = worst.max((*x - *y).abs());
+            }
+        }
+        for m in 0..=ntau {
+            for (x, y) in a
+                .lmix
+                .block(a.lmix.idx(tstp, m))
+                .iter()
+                .zip(b.lmix.block(b.lmix.idx(tstp, m)))
+            {
+                worst = worst.max((*x - *y).abs());
+            }
+        }
+        worst
+    }
+
+    /// The exchange kernel on the two-site dimer of the quick profile is
+    /// zero when the vertex has no off-site entry and `G` is
+    /// spin-block-diagonal: the exchange term of the on-site Hubbard
+    /// interaction vanishes.
+    #[test]
+    fn onsite_exchange_vanishes_for_a_spin_diagonal_g() {
+        let (d, nt, ntau) = (4, 3, 4);
+        let mut state = 0x123456789abcdef0u64;
+        let mut g = random_green(d, nt, ntau, &mut state);
+        // make G spin-block-diagonal: zero the spin-off-diagonal elements
+        let spin = |a: usize| a % 2;
+        let zero = |blk: &mut [Complex]| {
+            for a in 0..d {
+                for b in 0..d {
+                    if spin(a) != spin(b) {
+                        blk[a * d + b] = Complex::ZERO;
+                    }
+                }
+            }
+        };
+        for t in 0..=nt {
+            for m in 0..=t {
+                let k = g.ret.idx(t, m);
+                zero(g.ret.block_mut(k));
+                let k = g.less.idx(m, t);
+                zero(g.less.block_mut(k));
+            }
+            for m in 0..=ntau {
+                let k = g.lmix.idx(t, m);
+                zero(g.lmix.block_mut(k));
+            }
+        }
+        for m in 0..=ntau {
+            for a in 0..d {
+                for b in 0..d {
+                    if spin(a) != spin(b) {
+                        g.set_mat(m, a, b, Complex::ZERO);
+                    }
+                }
+            }
+        }
+        // the on-site vertex of the dimer, U = 1 on both sites
+        let mut v = DenseMat::zeros(d);
+        for i in 0..2 {
+            v.set(2 * i, 2 * i + 1, Complex::ONE);
+            v.set(2 * i + 1, 2 * i, Complex::ONE);
+        }
+        let vertex = vec![v.clone(); nt as usize + 2];
+        let pairs = all_pairs(d);
+        let contour = Contour::new(nt, ntau, d as i64, d as i64, 1.0, 5.0);
+        for tstp in [MATSUBARA, 0, 1, 3] {
+            let mut c = ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO);
+            exchange_step(tstp, &mut c, &g, &pairs, &vertex, -Complex::ONE);
+            let zero = ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO);
+            assert_eq!(max_abs_difference(&c, &zero, tstp), 0.0, "tstp = {tstp}");
+        }
+    }
+}
