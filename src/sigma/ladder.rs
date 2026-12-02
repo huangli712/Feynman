@@ -43,6 +43,7 @@ use crate::sigma::SolveError;
 use crate::greens::SPIN;
 
 use crate::model::{hartree_fock, index};
+
 /// The number of preconditioned residual corrections of `vie2_mat`: the
 /// Matsubara residual of the susceptibility is at the rounding level.
 const NFIXPOINT: i64 = 12;
@@ -359,7 +360,8 @@ pub(crate) fn block_contour(contour: &Contour, d: usize) -> Contour {
 
 /// The spin-flip vertex of the on-site Hubbard interaction in the
 /// spin-orbital basis: `V_{a b} = U_a delta_{a b}` between opposite spins
-/// on a site (GW and TPP).
+/// on a site (the reference of the unit tests).
+#[cfg(test)]
 pub(crate) fn vertex_spin_flip(u: &[f64], d: usize) -> DenseMat {
     let mut v = DenseMat::zeros(d);
     for (i, &ui) in u.iter().enumerate() {
@@ -500,8 +502,6 @@ mod tests {
     use kadanoffbaym::types::{Contour, Sign};
 
     use kadanoffbaym::linalg::scale_c;
-
-    use crate::greens::SPIN;
 
     /// A pseudo-random complex number of modulus below one.
     fn random(state: &mut u64) -> Complex {
