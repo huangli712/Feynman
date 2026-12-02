@@ -195,6 +195,73 @@ impl Solver {
     }
 }
 
+/// Solver fields as read; `None` when absent or invalid.
+#[derive(Default)]
+struct PartialSolver {
+    nt: Option<i64>,
+
+    ntau: Option<i64>,
+
+    tmax: Option<f64>,
+
+    beta: Option<f64>,
+
+    order: Option<i64>,
+
+    threads: Option<usize>,
+
+    method: Option<MatsubaraSolver>,
+
+    mats_tol: Option<f64>,
+
+    mats_max_iter: Option<i64>,
+
+    mix: Option<f64>,
+
+    start_tol: Option<f64>,
+
+    start_max_iter: Option<i64>,
+
+    step_tol: Option<f64>,
+
+    step_max_iter: Option<i64>,
+
+    step_mix: Option<f64>,
+
+    residual_tol: Option<f64>,
+}
+
+impl PartialSolver {
+    /// Reports every required key that is absent from `present` and yields
+    /// the solver with the thread default filled in. Keys that are present
+    /// but invalid were already reported while reading.
+    fn complete(self, present: &[&str], path: &str, diags: &mut Vec<Diag>) -> Option<Solver> {
+        for key in ["nt", "ntau", "tmax", "beta", "order"] {
+            if !present.contains(&key) {
+                diags.push(Diag::nowhere(&join_path(path, key), "missing required key"));
+            }
+        }
+        Some(Solver {
+            nt: self.nt?,
+            ntau: self.ntau?,
+            tmax: self.tmax?,
+            beta: self.beta?,
+            order: self.order?,
+            threads: self.threads.unwrap_or_else(default_threads),
+            method: self.method.unwrap_or(Solver::DEFAULT_METHOD),
+            mats_tol: self.mats_tol.unwrap_or(Solver::DEFAULT_TOL),
+            mats_max_iter: self.mats_max_iter.unwrap_or(Solver::DEFAULT_MATS_MAX_ITER),
+            mix: self.mix.unwrap_or(Solver::DEFAULT_MIX),
+            start_tol: self.start_tol.unwrap_or(Solver::DEFAULT_TOL),
+            start_max_iter: self.start_max_iter.unwrap_or(Solver::DEFAULT_MAX_ITER),
+            step_tol: self.step_tol.unwrap_or(Solver::DEFAULT_TOL),
+            step_max_iter: self.step_max_iter.unwrap_or(Solver::DEFAULT_MAX_ITER),
+            step_mix: self.step_mix.unwrap_or(Solver::DEFAULT_STEP_MIX),
+            residual_tol: self.residual_tol.unwrap_or(Solver::DEFAULT_RESIDUAL_TOL),
+        })
+    }
+}
+
 /// Effective `[output]` values.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Output {
@@ -217,7 +284,7 @@ pub struct Config {
     /// Effective output settings.
     pub output: Output,
 
-    /// The typed model table of the `cluster` subcommand.
+    /// The typed model table of the `cluster` and `kanamori` subcommands.
     pub cluster: Option<ClusterSpec>,
 }
 
@@ -245,6 +312,15 @@ pub struct Overrides {
 
     /// `--output-dir DIR`.
     pub output_dir: Option<String>,
+}
+
+/// Typed values read from one instance.
+struct Instance {
+    solver: Option<Solver>,
+
+    output: Option<Output>,
+
+    cluster: Option<ClusterSpec>,
 }
 
 /// Number of threads when neither the file nor the command line says.
@@ -389,15 +465,6 @@ fn check_threads(overrides: &Overrides, diags: &mut Vec<Diag>) -> Option<usize> 
     }
 }
 
-/// Typed values read from one instance.
-struct Instance {
-    solver: Option<Solver>,
-
-    output: Option<Output>,
-
-    cluster: Option<ClusterSpec>,
-}
-
 /// Reads the instance under `prefix` against the schema of `model`; when
 /// `required` is set, missing tables and keys are reported. Only an
 /// instance at the root (`prefix` empty) may carry the `profile` table.
@@ -435,8 +502,9 @@ fn read_instance(
                 });
             }
             (_, Some(table)) if name == model.name() => {
-                if model == Model::Cluster {
-                    instance.cluster = read_cluster(table, &path, required, diags);
+                if matches!(model, Model::Cluster | Model::Kanamori) {
+                    instance.cluster =
+                        read_cluster(table, &path, required, model == Model::Kanamori, diags);
                 } else {
                     check_model_table(&entry.value, &path, diags);
                 }
@@ -480,7 +548,8 @@ fn is_schema_table(name: &str, model: Model) -> bool {
     matches!(name, "solver" | "output") || name == model.name()
 }
 
-/// P0 declares no model fields: every key of the model table is unknown.
+/// The lattice, Holstein and Hubbard-Holstein tables declare no fields
+/// yet: every key of the model table is unknown.
 fn check_model_table(model: &Value, path: &str, diags: &mut Vec<Diag>) {
     let Some(table) = model.as_table() else {
         return;
@@ -491,73 +560,6 @@ fn check_model_table(model: &Value, path: &str, diags: &mut Vec<Diag>) {
             entry.line,
             "unknown key",
         ));
-    }
-}
-
-/// Solver fields as read; `None` when absent or invalid.
-#[derive(Default)]
-struct PartialSolver {
-    nt: Option<i64>,
-
-    ntau: Option<i64>,
-
-    tmax: Option<f64>,
-
-    beta: Option<f64>,
-
-    order: Option<i64>,
-
-    threads: Option<usize>,
-
-    method: Option<MatsubaraSolver>,
-
-    mats_tol: Option<f64>,
-
-    mats_max_iter: Option<i64>,
-
-    mix: Option<f64>,
-
-    start_tol: Option<f64>,
-
-    start_max_iter: Option<i64>,
-
-    step_tol: Option<f64>,
-
-    step_max_iter: Option<i64>,
-
-    step_mix: Option<f64>,
-
-    residual_tol: Option<f64>,
-}
-
-impl PartialSolver {
-    /// Reports every required key that is absent from `present` and yields
-    /// the solver with the thread default filled in. Keys that are present
-    /// but invalid were already reported while reading.
-    fn complete(self, present: &[&str], path: &str, diags: &mut Vec<Diag>) -> Option<Solver> {
-        for key in ["nt", "ntau", "tmax", "beta", "order"] {
-            if !present.contains(&key) {
-                diags.push(Diag::nowhere(&join_path(path, key), "missing required key"));
-            }
-        }
-        Some(Solver {
-            nt: self.nt?,
-            ntau: self.ntau?,
-            tmax: self.tmax?,
-            beta: self.beta?,
-            order: self.order?,
-            threads: self.threads.unwrap_or_else(default_threads),
-            method: self.method.unwrap_or(Solver::DEFAULT_METHOD),
-            mats_tol: self.mats_tol.unwrap_or(Solver::DEFAULT_TOL),
-            mats_max_iter: self.mats_max_iter.unwrap_or(Solver::DEFAULT_MATS_MAX_ITER),
-            mix: self.mix.unwrap_or(Solver::DEFAULT_MIX),
-            start_tol: self.start_tol.unwrap_or(Solver::DEFAULT_TOL),
-            start_max_iter: self.start_max_iter.unwrap_or(Solver::DEFAULT_MAX_ITER),
-            step_tol: self.step_tol.unwrap_or(Solver::DEFAULT_TOL),
-            step_max_iter: self.step_max_iter.unwrap_or(Solver::DEFAULT_MAX_ITER),
-            step_mix: self.step_mix.unwrap_or(Solver::DEFAULT_STEP_MIX),
-            residual_tol: self.residual_tol.unwrap_or(Solver::DEFAULT_RESIDUAL_TOL),
-        })
     }
 }
 
@@ -868,6 +870,41 @@ mod tests {
             assert_eq!(Model::from_name(model.name()), Some(model));
         }
         assert_eq!(Model::from_name("nope"), None);
+    }
+
+    /// The `[kanamori]` table is read for the `kanamori` subcommand, with
+    /// the lists `up` and `j` and their drive targets; the `[cluster]`
+    /// table does not know the two lists.
+    #[test]
+    fn kanamori_table_resolves() {
+        let text = "[kanamori]\nsites = 1\norbitals = 2\nu = [2.0, 2.0]\nup = [1.2, 1.2]\n\
+                    j = [0.3, 0.3]\nmu = 1.0\n[[kanamori.drive]]\ntarget = \"j.0\"\n\
+                    v1 = 0.5\nt0 = 0.0\n\n[solver]\nnt = 200\nntau = 200\ntmax = 5.0\n\
+                    beta = 10.0\norder = 5\n";
+        let root = parse(text).unwrap();
+        let config = resolve(
+            &root,
+            Model::Kanamori,
+            Preset::Default,
+            &Overrides::default(),
+        )
+        .unwrap();
+        assert_eq!(config.model, Model::Kanamori);
+        let spec = config.cluster.as_ref().unwrap();
+        assert_eq!(spec.up, vec![1.2, 1.2]);
+        assert_eq!(spec.j, vec![0.3, 0.3]);
+        let cluster = spec.cluster().unwrap();
+        assert!(cluster.has_kanamori());
+        assert_eq!(cluster.j_initial(0), 0.3);
+        assert_eq!(cluster.j_at(0, 0.5), 0.5);
+        assert_eq!(
+            config.to_string(),
+            ok(MINIMAL).to_string().replace("cluster", "kanamori")
+        );
+        let diags = errs(
+            "[cluster]\nsites = 1\norbitals = 2\nj = [0.3, 0.3]\n\n[solver]\nnt = 200\nntau = 200\ntmax = 5.0\nbeta = 10.0\norder = 5\n",
+        );
+        assert_eq!(diags, vec![Diag::at("cluster.j", 4, "unknown key")]);
     }
 
     #[test]

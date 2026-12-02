@@ -5,11 +5,13 @@
 // Purpose : the typed [cluster] table
 //
 
-//! The typed `[cluster]` table of the `cluster` subcommand (PLAN.md,
-//! appendix C.2): a real-space cluster of `sites` sites with `orbitals`
-//! orbitals each, the on-site energies, the hoppings, the on-site `U`,
-//! the non-local `V_ij` and the chemical potential, with the drives of
-//! the couplings as a table array:
+//! The typed model table of the `cluster` and `kanamori` subcommands
+//! (PLAN.md, appendix C.2): a real-space cluster of `sites` sites with
+//! `orbitals` orbitals each, the on-site energies, the hoppings, the
+//! on-site `U`, the non-local `V_ij` and the chemical potential, with the
+//! drives of the couplings as a table array; the `[kanamori]` table adds
+//! the Kanamori couplings `up` and `j` per site-orbital
+//! (`docs/theory/kanamori.md`) and the drive targets `up.i` and `j.i`:
 //!
 //! ```toml
 //! [cluster]
@@ -29,13 +31,14 @@
 //! shape = "linear"                   # optional: step (default) | linear | sin2
 //! ```
 //!
-//! Every key of `[cluster]` is optional, so that the empty table of the
-//! P0 minimal input stays valid: it is one free site at `mu = 0`. The
-//! site-orbital index is `site * orbitals + orbital`; a drive of the `k`-th
-//! entry of `hopping` or `v` counts the entries of the file in order. Every
-//! key carries its full path in the diagnostics; the lengths of `onsite`
-//! and `u` and the ranges of the bonds are checked against
-//! `sites * orbitals` of the same table.
+//! Every key is optional, so that the empty table of the P0 minimal input
+//! stays valid: it is one free site at `mu = 0`. The site-orbital index is
+//! `site * orbitals + orbital`; a drive of the `k`-th entry of `hopping`
+//! or `v` counts the entries of the file in order. Every key carries its
+//! full path in the diagnostics; the lengths of `onsite`, `u`, `up` and
+//! `j` and the ranges of the bonds are checked against `sites * orbitals`
+//! of the same table. `[cluster]` does not know `up`, `j` and their two
+//! drive targets: they are reported as unknown keys.
 //!
 //! *Remarks* : *Profiles*
 //!
@@ -60,6 +63,12 @@ pub enum Target {
     /// `u.i`: the on-site interaction of the site-orbital `i`.
     U(usize),
 
+    /// `up.i`: the Kanamori `U'_i` of the site-orbital `i` (`[kanamori]`).
+    Up(usize),
+
+    /// `j.i`: the Kanamori `J_i` of the site-orbital `i` (`[kanamori]`).
+    J(usize),
+
     /// `v.k`: the `k`-th bond of `v`, in file order.
     V(usize),
 
@@ -79,6 +88,8 @@ impl Target {
             "onsite" => Some(Target::Onsite(index)),
             "hopping" => Some(Target::Hopping(index)),
             "u" => Some(Target::U(index)),
+            "up" => Some(Target::Up(index)),
+            "j" => Some(Target::J(index)),
             "v" => Some(Target::V(index)),
             _ => None,
         }
@@ -90,6 +101,8 @@ impl Target {
             Target::Onsite(i) => format!("onsite.{i}"),
             Target::Hopping(k) => format!("hopping.{k}"),
             Target::U(i) => format!("u.{i}"),
+            Target::Up(i) => format!("up.{i}"),
+            Target::J(i) => format!("j.{i}"),
             Target::V(k) => format!("v.{k}"),
             Target::Mu => "mu".to_string(),
         }
@@ -143,6 +156,12 @@ pub struct ClusterSpec {
     /// On-site interactions per site-orbital.
     pub u: Vec<f64>,
 
+    /// The Kanamori `U'` per site-orbital (`[kanamori]` only).
+    pub up: Vec<f64>,
+
+    /// The Kanamori `J` per site-orbital (`[kanamori]` only).
+    pub j: Vec<f64>,
+
     /// Non-local bonds `(i, j, v)` with `i < j`, in file order.
     pub v: Vec<(usize, usize, f64)>,
 
@@ -179,6 +198,8 @@ impl ClusterSpec {
             .map(|(k, (i, j, t))| (*i, *j, driven(*t, Target::Hopping(k))))
             .collect();
         let u = (0..n).map(|i| driven(self.u[i], Target::U(i))).collect();
+        let up = (0..n).map(|i| driven(self.up[i], Target::Up(i))).collect();
+        let j = (0..n).map(|i| driven(self.j[i], Target::J(i))).collect();
         let v = self
             .v
             .iter()
@@ -193,21 +214,30 @@ impl ClusterSpec {
             u,
             v,
             driven(self.mu, Target::Mu),
-        )
+        )?
+        .with_kanamori(j, up)
     }
 }
 
-/// Reads the `[cluster]` table at `path`: the spec when `required`, otherwise `None` after the validation; every problem is reported with its key path and line. Every key is optional: `sites` and `orbitals` default to 1, `onsite` and `u` to zeros, `mu` to 0.
+/// Reads the model table at `path`: the spec when `required`, otherwise
+/// `None` after the validation; every problem is reported with its key
+/// path and line. Every key is optional: `sites` and `orbitals` default to
+/// 1, `onsite`, `u`, `up` and `j` to zeros, `mu` to 0. The Kanamori lists
+/// `up` and `j` and their drive targets belong to the `[kanamori]` table
+/// only (`kanamori` set); `[cluster]` reports them as unknown.
 pub fn read_cluster(
     table: &Table,
     path: &str,
     required: bool,
+    kanamori: bool,
     diags: &mut Vec<Diag>,
 ) -> Option<ClusterSpec> {
     let mut sites = None;
     let mut orbitals = None;
     let mut onsite = None;
     let mut u = None;
+    let mut up = None;
+    let mut j = None;
     let mut mu = None;
     let mut drives = None;
     // the bonds are read once the sizes are known
@@ -221,9 +251,11 @@ pub fn read_cluster(
             "onsite" => onsite = float_array(entry, &key_path, diags),
             "hopping" => hopping_entry = Some(entry),
             "u" => u = float_array(entry, &key_path, diags),
+            "up" if kanamori => up = float_array(entry, &key_path, diags),
+            "j" if kanamori => j = float_array(entry, &key_path, diags),
             "v" => v_entry = Some(entry),
             "mu" => mu = float_value(entry, &key_path, diags),
-            "drive" => drives = drive_array(entry, &key_path, diags),
+            "drive" => drives = drive_array(entry, &key_path, kanamori, diags),
             _ => diags.push(Diag::at(&key_path, entry.line, "unknown key")),
         }
     }
@@ -232,21 +264,19 @@ pub fn read_cluster(
     let hopping =
         hopping_entry.and_then(|e| bond_array(e, &join_path(path, "hopping"), "t", n, diags));
     let v = v_entry.and_then(|e| bond_array(e, &join_path(path, "v"), "v", n, diags));
-    if let (Some(n), Some(len)) = (n, onsite.as_ref().map(Vec::len)) {
-        if len != n {
+    for (key, list) in [
+        ("onsite", onsite.as_ref()),
+        ("u", u.as_ref()),
+        ("up", up.as_ref()),
+        ("j", j.as_ref()),
+    ] {
+        if let (Some(n), Some(list)) = (n, list)
+            && list.len() != n
+        {
             diags.push(Diag::at(
-                &join_path(path, "onsite"),
-                table.line_of("onsite"),
-                format!("expected {n} entries, found {len}"),
-            ));
-        }
-    }
-    if let (Some(n), Some(len)) = (n, u.as_ref().map(Vec::len)) {
-        if len != n {
-            diags.push(Diag::at(
-                &join_path(path, "u"),
-                table.line_of("u"),
-                format!("expected {n} entries, found {len}"),
+                &join_path(path, key),
+                table.line_of(key),
+                format!("expected {n} entries, found {}", list.len()),
             ));
         }
     }
@@ -256,6 +286,8 @@ pub fn read_cluster(
             path,
             onsite.as_deref(),
             u.as_deref(),
+            up.as_deref(),
+            j.as_deref(),
             hopping.as_deref(),
             v.as_deref(),
             diags,
@@ -266,7 +298,10 @@ pub fn read_cluster(
     }
     let (sites, orbitals) = (sites.unwrap_or(1), orbitals.unwrap_or(1));
     let n = sites * orbitals;
-    let u = u.filter(|u| u.len() == n).unwrap_or_else(|| vec![0.0; n]);
+    let zeros = || vec![0.0; n];
+    let u = u.filter(|u| u.len() == n).unwrap_or_else(zeros);
+    let up = up.filter(|x| x.len() == n).unwrap_or_else(zeros);
+    let j = j.filter(|x| x.len() == n).unwrap_or_else(zeros);
     let onsite = onsite
         .filter(|x| x.len() == n)
         .unwrap_or_else(|| vec![0.0; n]);
@@ -278,6 +313,8 @@ pub fn read_cluster(
             .filter(|h| h.iter().all(|(_, j, _)| *j < n))
             .unwrap_or_default(),
         u,
+        up,
+        j,
         v: v.filter(|h| h.iter().all(|(_, j, _)| *j < n))
             .unwrap_or_default(),
         mu: mu.unwrap_or(0.0),
@@ -292,6 +329,8 @@ fn check_targets(
     path: &str,
     onsite: Option<&[f64]>,
     u: Option<&[f64]>,
+    up: Option<&[f64]>,
+    j: Option<&[f64]>,
     hopping: Option<&[(usize, usize, f64)]>,
     v: Option<&[(usize, usize, f64)]>,
     diags: &mut Vec<Diag>,
@@ -301,6 +340,8 @@ fn check_targets(
         let out = match drive.target {
             Target::Onsite(i) => onsite.is_some_and(|x| i >= x.len()),
             Target::U(i) => u.is_some_and(|x| i >= x.len()),
+            Target::Up(i) => up.is_some_and(|x| i >= x.len()),
+            Target::J(i) => j.is_some_and(|x| i >= x.len()),
             Target::Hopping(k) => hopping.is_some_and(|x| k >= x.len()),
             Target::V(k) => v.is_some_and(|x| k >= x.len()),
             Target::Mu => false,
@@ -483,8 +524,14 @@ fn table_index(table: &Table, key: &str, item_path: &str, diags: &mut Vec<Diag>)
 }
 
 /// The table array `[cluster.drive]`; `None` when not a table array or an
-/// element is invalid.
-fn drive_array(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Vec<DriveSpec>> {
+/// element is invalid. The Kanamori targets `up.i` and `j.i` are accepted
+/// for the `kanamori` table only.
+fn drive_array(
+    entry: &Entry,
+    path: &str,
+    kanamori: bool,
+    diags: &mut Vec<Diag>,
+) -> Option<Vec<DriveSpec>> {
     let Value::TableArray(tables) = &entry.value else {
         diags.push(Diag::at(
             path,
@@ -509,18 +556,26 @@ fn drive_array(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Vec<D
             let key_path = join_path(&table_path, &entry.key);
             match entry.key.as_str() {
                 "target" => match &entry.value {
-                    Value::String(name) => match Target::parse(name) {
-                        Some(target_name) => target = Some(target_name),
-                        None => {
-                            diags.push(Diag::at(
+                    Value::String(name) => {
+                        let expected = if kanamori {
+                            "onsite.i | hopping.k | u.i | v.k | up.i | j.i | mu"
+                        } else {
+                            "onsite.i | hopping.k | u.i | v.k | mu"
+                        };
+                        match Target::parse(name) {
+                            Some(target_name)
+                                if kanamori
+                                    || !matches!(target_name, Target::Up(_) | Target::J(_)) =>
+                            {
+                                target = Some(target_name)
+                            }
+                            _ => diags.push(Diag::at(
                                 &key_path,
                                 entry.line,
-                                format!(
-                                    "expected onsite.i | hopping.k | u.i | v.k | mu, found \"{name}\""
-                                ),
-                            ));
+                                format!("expected {expected}, found \"{name}\""),
+                            )),
                         }
-                    },
+                    }
                     other => diags.push(Diag::at(
                         &key_path,
                         entry.line,
@@ -609,9 +664,9 @@ fn shape_value(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Drive
 mod tests {
     use super::*;
 
-    use crate::config::toml::parse;
-
     use crate::config::value::Origin;
+
+    use crate::config::toml::parse;
 
     /// A parse of `text`; panics on a syntax error.
     fn root(text: &str) -> Table {
@@ -620,10 +675,20 @@ mod tests {
 
     /// The spec of a `[cluster]` table of `text`, read in full.
     fn read_spec(text: &str) -> (Option<ClusterSpec>, Vec<Diag>) {
+        read_table(text, "cluster", false)
+    }
+
+    /// The spec of a `[kanamori]` table of `text`, read in full.
+    fn read_kanamori_spec(text: &str) -> (Option<ClusterSpec>, Vec<Diag>) {
+        read_table(text, "kanamori", true)
+    }
+
+    /// The spec of the table `name` of `text`, read in full.
+    fn read_table(text: &str, name: &str, kanamori: bool) -> (Option<ClusterSpec>, Vec<Diag>) {
         let root = root(text);
-        let table = root.entry("cluster").unwrap().value.as_table().unwrap();
+        let table = root.entry(name).unwrap().value.as_table().unwrap();
         let mut diags = Vec::new();
-        let spec = read_cluster(table, "cluster", true, &mut diags);
+        let spec = read_cluster(table, name, true, kanamori, &mut diags);
         (spec, diags)
     }
 
@@ -707,6 +772,7 @@ mod tests {
         assert_eq!(cluster.n_spin_orbitals(), 8);
         assert_eq!(cluster.index(1, 1, 1), 7);
     }
+
     /// Every error carries its key path: a wrong length, a bad bond, an
     /// unknown key, a bad size; the problems are reported whether or not
     /// the spec can be completed from the defaults.
@@ -813,14 +879,94 @@ mod tests {
         let root = root("[cluster]\nsites = 2\nu = [1.0, 2.0]\n");
         let table = root.entry("cluster").unwrap().value.as_table().unwrap();
         let mut diags = Vec::new();
-        let partial = read_cluster(table, "cluster", false, &mut diags);
+        let partial = read_cluster(table, "cluster", false, false, &mut diags);
         assert!(partial.is_none());
         assert!(diags.is_empty(), "{diags:?}");
         let mut bad = Table::new(Origin::Header);
         bad.push("bogus".to_string(), 3, Value::Integer(1));
         let mut diags = Vec::new();
-        let _ = read_cluster(&bad, "cluster", false, &mut diags);
+        let _ = read_cluster(&bad, "cluster", false, false, &mut diags);
         assert_eq!(diags[0].path, "cluster.bogus");
         assert_eq!(diags[0].line, Some(3));
+    }
+
+    /// The `[kanamori]` table: the keys of `[cluster]` and the lists `up`
+    /// and `j` with their drives; the cluster carries the Kanamori lists
+    /// and the driven couplings; the defaults are zeros.
+    #[test]
+    fn kanamori_table() {
+        let text = "
+            [kanamori]
+            sites = 1
+            orbitals = 2
+            u = [2.0, 1.8]
+            up = [1.2, 1.0]
+            j = [0.3, 0.2]
+            mu = 1.0
+            [[kanamori.drive]]
+            target = \"j.0\"
+            v1 = 0.5
+            t0 = 0.0
+            [[kanamori.drive]]
+            target = \"up.1\"
+            v1 = 2.0
+            t0 = 0.0
+            t1 = 0.5
+            shape = \"linear\"
+        ";
+        let (spec, diags) = read_kanamori_spec(text);
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = spec.unwrap();
+        assert_eq!(spec.up, vec![1.2, 1.0]);
+        assert_eq!(spec.j, vec![0.3, 0.2]);
+        assert_eq!(spec.drives.len(), 2);
+        assert_eq!(spec.drives[0].target, Target::J(0));
+        assert_eq!(spec.drives[1].target, Target::Up(1));
+        assert_eq!(Target::Up(1).name(), "up.1");
+        assert_eq!(Target::J(0).name(), "j.0");
+        let cluster = spec.cluster().unwrap();
+        assert!(cluster.has_kanamori());
+        assert_eq!(cluster.j_initial(0), 0.3);
+        assert_eq!(cluster.j_at(0, 0.5), 0.5);
+        assert_eq!(cluster.up_initial(1), 1.0);
+        // the linear ramp is at s = 1/2 at t = 0.25
+        assert!((cluster.up_at(1, 0.25) - 1.5).abs() < 1e-15);
+        assert!((cluster.up_at(1, 0.5) - 2.0).abs() < 1e-15);
+        let (spec, diags) = read_kanamori_spec("[kanamori]\nsites = 1\norbitals = 2\n");
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = spec.unwrap();
+        assert_eq!(spec.up, vec![0.0, 0.0]);
+        assert_eq!(spec.j, vec![0.0, 0.0]);
+        assert!(!spec.cluster().unwrap().has_kanamori());
+    }
+
+    /// The Kanamori lists belong to `[kanamori]`: `[cluster]` reports `j`
+    /// as an unknown key and its drive target as a bad target; a wrong
+    /// length of `up`, a drive beyond the entries of `j` and a malformed
+    /// target of `[kanamori]` are reported under their paths.
+    #[test]
+    fn kanamori_errors() {
+        let (_, diags) = read_spec("[cluster]\nsites = 1\norbitals = 2\nj = [0.3, 0.3]\n");
+        assert_eq!(diags[0].path, "cluster.j", "{diags:?}");
+        let (_, diags) = read_spec(
+            "[cluster]\nsites = 1\nu = [1.0]\n[[cluster.drive]]\ntarget = \"j.0\"\nv1 = 0.0\nt0 = 0.0\n",
+        );
+        assert_eq!(diags[0].path, "cluster.drive.0.target", "{diags:?}");
+        assert!(diags[0].message.contains("expected onsite.i"), "{diags:?}");
+        let (_, diags) = read_kanamori_spec("[kanamori]\nsites = 1\norbitals = 2\nup = [1.2]\n");
+        assert_eq!(diags[0].path, "kanamori.up", "{diags:?}");
+        let (_, diags) = read_kanamori_spec(
+            "[kanamori]\nsites = 1\norbitals = 2\nj = [0.3, 0.3]\n[[kanamori.drive]]\ntarget = \"j.2\"\nv1 = 0.5\nt0 = 0.0\n",
+        );
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.path == "kanamori.drive.0" && d.message.contains("beyond")),
+            "{diags:?}"
+        );
+        let (_, diags) = read_kanamori_spec(
+            "[kanamori]\nsites = 1\norbitals = 2\nj = [0.3, 0.3]\n[[kanamori.drive]]\ntarget = \"x.0\"\nv1 = 0.5\nt0 = 0.0\n",
+        );
+        assert!(diags[0].message.contains("up.i | j.i"), "{diags:?}");
     }
 }
