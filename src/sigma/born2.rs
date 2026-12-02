@@ -80,9 +80,14 @@ pub struct SecondBorn {
 
 impl SecondBorn {
     /// The approximation for `cluster` on a grid with `nt` real-time
-    /// steps of `hstep`.
+    /// steps of `hstep`; panics when the cluster carries a Kanamori `U'`
+    /// or `J`, which `KanamoriSecondBorn` treats.
     pub fn new(cluster: &Cluster, nt: i64, hstep: f64) -> SecondBorn {
         assert!(nt >= 1, "SecondBorn: at least one real-time step");
+        assert!(
+            !cluster.has_kanamori(),
+            "SecondBorn: the cluster carries a Kanamori U' or J; use KanamoriSecondBorn (docs/theory/kanamori.md)"
+        );
         let d = cluster.n_spin_orbitals();
         let vertex = Vertex::new(cluster, nt, hstep);
         SecondBorn {
@@ -238,10 +243,10 @@ fn exchange_pairs(vertex: &Vertex) -> Vec<Pair> {
     let d = vertex.size();
     let mut bonded = vec![vec![false; d]; d];
     for v in vertex.blocks() {
-        for p in 0..d {
-            for b in 0..d {
+        for (p, row) in bonded.iter_mut().enumerate() {
+            for (b, flag) in row.iter_mut().enumerate() {
                 if v.get(p, b) != Complex::ZERO {
-                    bonded[p][b] = true;
+                    *flag = true;
                 }
             }
         }
@@ -297,7 +302,7 @@ fn second_order_step(
         g,
         exchange_pairs,
         vertex,
-        Complex::new(if tstp == MATSUBARA { 1.0 } else { -1.0 }, 0.0),
+        Complex::new(-1.0, 0.0),
     );
 }
 
