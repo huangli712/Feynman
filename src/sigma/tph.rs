@@ -25,6 +25,7 @@
 //!
 //! In the spin-symmetric case `Phi^sigma` is the density bubble and the
 //! equations are those of GW (the RPA of the density channel).
+//!
 
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::linalg::DenseMat;
@@ -205,17 +206,19 @@ mod tests {
     use kadanoffbaym::types::{Contour, Sign};
     use kadanoffbaym::weights::Integrator;
 
+    use kadanoffbaym::types::MATSUBARA;
+
     use kadanoffbaym::convolution::convolution;
     use kadanoffbaym::equilibrium::from_ham;
 
-    use kadanoffbaym::types::MATSUBARA;
-
     use crate::config::typed::{MatsubaraSolver, Solver};
-    use crate::driver::residual::{Rows, vie2_residual};
+    use crate::driver::residual::Rows;
     use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
     use crate::model::{Cluster, Coupling};
     use crate::sigma::GW;
     use crate::sigma::SecondBorn;
+
+    use crate::driver::residual::vie2_residual;
 
     /// A dimer with hopping `t = 1` and the on-site `u` on both sites.
     fn dimer(u: Coupling) -> Cluster {

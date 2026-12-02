@@ -26,6 +26,7 @@
 //!
 //! In the spin-symmetric case the equations are those of the `chain_tpp`
 //! example of the library, `Phi = -i G_ij G_ij` per site and spin.
+//!
 
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::linalg::DenseMat;
@@ -41,7 +42,6 @@ use crate::sigma::{SelfEnergy, SolveError};
 use crate::greens::SPIN;
 
 use crate::kernels::{bubble1_step, bubble2_lines_step, clear_step};
-
 use crate::sigma::ladder::vertex_spin_diagonal;
 
 /// The sign of the particle-particle channel: `F = +Phi V`.
@@ -215,10 +215,12 @@ mod tests {
     use kadanoffbaym::equilibrium::from_ham;
 
     use crate::config::typed::{MatsubaraSolver, Solver};
-    use crate::driver::residual::{Rows, vie2_residual};
+    use crate::driver::residual::Rows;
     use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
     use crate::model::{Cluster, Coupling};
     use crate::sigma::SecondBorn;
+
+    use crate::driver::residual::vie2_residual;
 
     /// A dimer with hopping `t = 1` and the on-site `u` on both sites.
     fn dimer(u: Coupling) -> Cluster {
