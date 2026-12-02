@@ -151,6 +151,10 @@ pub struct Solver {
     /// Linear mixing parameter of the Matsubara loop, in `(0, 1]`.
     pub mix: f64,
 
+    /// Memory of the Anderson acceleration of the Matsubara loop, the
+    /// number of stored iterations; `0` keeps the linear mixing alone.
+    pub anderson: i64,
+
     /// Convergence threshold of the start-up block.
     pub start_tol: f64,
 
@@ -173,17 +177,26 @@ pub struct Solver {
 impl Solver {
     /// Default Matsubara solver.
     pub const DEFAULT_METHOD: MatsubaraSolver = MatsubaraSolver::Fixpoint;
+
     /// Default of the three convergence thresholds `mats_tol`, `start_tol`
     /// and `step_tol`.
     pub const DEFAULT_TOL: f64 = 1e-10;
+
     /// Default of `mats_max_iter`.
     pub const DEFAULT_MATS_MAX_ITER: i64 = 200;
+
     /// Default of `start_max_iter` and `step_max_iter`.
     pub const DEFAULT_MAX_ITER: i64 = 100;
+
     /// Default of `mix`.
     pub const DEFAULT_MIX: f64 = 0.5;
+
+    /// Default of `anderson`.
+    pub const DEFAULT_ANDERSON: i64 = 5;
+
     /// Default of `step_mix`: no mixing.
     pub const DEFAULT_STEP_MIX: f64 = 1.0;
+
     /// Default of `residual_tol`.
     pub const DEFAULT_RESIDUAL_TOL: f64 = 1e-8;
 
@@ -217,6 +230,8 @@ struct PartialSolver {
     mats_max_iter: Option<i64>,
 
     mix: Option<f64>,
+
+    anderson: Option<i64>,
 
     start_tol: Option<f64>,
 
@@ -252,6 +267,7 @@ impl PartialSolver {
             mats_tol: self.mats_tol.unwrap_or(Solver::DEFAULT_TOL),
             mats_max_iter: self.mats_max_iter.unwrap_or(Solver::DEFAULT_MATS_MAX_ITER),
             mix: self.mix.unwrap_or(Solver::DEFAULT_MIX),
+            anderson: self.anderson.unwrap_or(Solver::DEFAULT_ANDERSON),
             start_tol: self.start_tol.unwrap_or(Solver::DEFAULT_TOL),
             start_max_iter: self.start_max_iter.unwrap_or(Solver::DEFAULT_MAX_ITER),
             step_tol: self.step_tol.unwrap_or(Solver::DEFAULT_TOL),
@@ -588,6 +604,7 @@ fn read_solver<'a>(
             "mats_tol" => partial.mats_tol = positive_float(entry, &key_path, diags),
             "mats_max_iter" => partial.mats_max_iter = integer_at_least(entry, &key_path, 1, diags),
             "mix" => partial.mix = unit_fraction(entry, &key_path, diags),
+            "anderson" => partial.anderson = integer_at_least(entry, &key_path, 0, diags),
             "start_tol" => partial.start_tol = positive_float(entry, &key_path, diags),
             "start_max_iter" => {
                 partial.start_max_iter = integer_at_least(entry, &key_path, 1, diags)
@@ -825,6 +842,7 @@ mod tests {
                 mats_tol: 1e-10,
                 mats_max_iter: 200,
                 mix: 0.5,
+                anderson: 5,
                 start_tol: 1e-10,
                 start_max_iter: 100,
                 step_tol: 1e-10,
@@ -855,6 +873,17 @@ mod tests {
             ok(&MINIMAL.replace("tmax = 5.0", "tmax = 5")).solver.tmax,
             5.0
         );
+    }
+
+    /// `anderson` is an optional integer of at least 0; `0` keeps the
+    /// linear mixing of the Matsubara loop alone.
+    #[test]
+    fn anderson_key_is_read() {
+        assert_eq!(ok(MINIMAL).solver.anderson, 5);
+        for value in [0, 1, 12] {
+            let text = format!("{MINIMAL}anderson = {value}\n");
+            assert_eq!(ok(&text).solver.anderson, value);
+        }
     }
 
     #[test]
@@ -1373,6 +1402,13 @@ mod tests {
                 "expected a float in (0, 1], found 0",
             ),
             ("mix = \"x\"", "solver.mix", "expected float, found string"),
+            (
+                "anderson = -1",
+                "solver.anderson",
+                "expected an integer >= 0, found -1",
+            ),
+            ("anderson = 2.5", "solver.anderson", "expected integer, found float"),
+            ("anderson = \"5\"", "solver.anderson", "expected integer, found string"),
         ];
         for (line, path, message) in cases {
             let diags = errs(&format!("{MINIMAL}{line}\n"));
