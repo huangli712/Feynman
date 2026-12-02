@@ -231,6 +231,7 @@ mod tests {
             mats_tol: 1e-13,
             mats_max_iter: 200,
             mix: 1.0,
+            anderson: 5,
             start_tol: 1e-13,
             start_max_iter: 200,
             step_tol: 1e-13,
