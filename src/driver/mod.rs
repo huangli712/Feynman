@@ -44,26 +44,38 @@
 //!
 //! *Remarks* : *Workspaces*
 //!
-//! One `DysonWorkspace` per block serves the whole propagation; the
+//! One `DysonWorkspace` per thread serves the whole propagation; the
 //! library caches no input blocks in it, so it needs no reset.
+//!
+//! *Remarks* : *Threads*
+//!
+//! The blocks of the sets are cut into contiguous chunks, one per thread
+//! (`threading.rs`), for the library solvers of the driver and for the
+//! k points of a momentum-space approximation; the number of threads is
+//! `threads` of the solver settings. A single chunk, the real-space
+//! cluster or `threads = 1`, runs inline. Every sum over blocks is taken
+//! inside the chunk that owns the result, so the numbers do not depend on
+//! the number of threads.
 //!
 
 mod anderson;
 mod context;
 mod error;
 mod event;
+mod residual;
 mod solve;
 mod steps;
-
-pub mod residual;
+mod threading;
 
 pub use context::SolverContext;
 pub use error::DriverError;
 pub use event::{LogEvent, Phase, Stage};
+pub use residual::{DysonResidual, Rows, Vie2Residual};
 
 pub use solve::MATSUBARA_CG_TOL;
 pub use steps::KB_MATSUBARA;
 
-pub use solve::solve;
-pub use solve::solve_with_sigma;
+pub use residual::{dyson_residual, vie2_residual};
+pub use solve::{solve, solve_with_sigma};
 pub use steps::{kb_step, library_step};
+pub use threading::{chunks, for_chunks, for_chunks_with, for_chunks_zip, n_chunks};
