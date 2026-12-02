@@ -123,7 +123,7 @@ feynman/
   - 在 Matsubara 部分变化时让近似重置自己的缓存。
   - 内层辅助量求解（W、T、D 的 VIE2）未收敛时同样报错退出，不写入结果。
 - **驱动**：对任意 `SelfEnergy` 实现通用的三段循环：
-  1. Matsubara 自洽：`Σ^M[G^M]` 与 `dyson_mat` 交替迭代，带混合；收敛后由 `G`、`Σ` 重算并检查非线性残差；
+  1. Matsubara 自洽：`Σ^M[G^M]` 与 `dyson_mat` 交替迭代，带混合（缺省叠加 Anderson 加速，`anderson` 为记忆长度，`0` 关闭）；收敛后由 `G`、`Σ` 重算并检查非线性残差；
   2. 启动步：`n = 1..=k+1`（库步 `0..=k`），整块由所选的 Matsubara 结果初始化（包括非对角的时间对），迭代调用 `dyson_start`，直到各步变化小于阈值，并检查耦合后的残差；
   3. 传播：`extrapolate_timestep`（参数是最后已解的库步，写出下一步）作预估；校正循环里更新瞬时项、重算 `Σ`、调用 `dyson_timestep_ws`；按前后两次 `G` 的距离判敛，受最大次数限制，可选线性混合，混合时保持对称性与等时约束。每个校正迭代内的顺序是固定的：先由同一份 `G` 快照算完全部 k 点的瞬时场与泡类量并同步，再解辅助量，`Σ` 全部写完后才更新 `G`。这是 P10 并行的同步点。
 - **工作区**：每个被求解对象各有一个 `DysonWorkspace` 或 VIE2 工作区；Matsubara 块变化时 reset。卷积核的工作区缓存了 `f(0⁻)` 与 `B^M` 的乘积块，只在 `f`、`B` 的 Matsubara 块变化或工作区换用于别的卷积时失效，这时要调用 `reset`；只更新实时行不会使它失效。
@@ -348,7 +348,12 @@ P13 依赖 P8–P12；P14 依赖 P12；P15 依赖全部。P11 还直接依赖 P6
 | TPP | 稠密自旋块（d = 4，二聚体） | 在位 `U`，自旋对角的 `d x d` 顶角矩阵 | 2 格点 | 驱动器 `G`、`Σ` 各 1 条 4×4 轮廓；梯子核心工作区 5 条玻色 4×4 轮廓（`Φ`、`F`、`F^cc`、`T`、`W`）加 VIE2 工作区 | 40/64 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `FEYNMAN_TEST_PROFILE=release cargo test --release --test tpp golden_tpp_chain_quench_converges`，峰值驻留由 `/usr/bin/time -v` 读出（含测试框架） | 2.3 s | 14.4 MB | KadanoffBaym `9ba596d` | 是（P6） |
 | TPH | 稠密自旋块（d = 4，二聚体） | 在位 `U`，自旋对角的 `d x d` 顶角矩阵 | 2 格点 | 同 TPP | 40/64 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `FEYNMAN_TEST_PROFILE=release cargo test --release --test tph golden_tph_chain_quench_converges`，同上 | 2.0 s | 14.3 MB | KadanoffBaym `9ba596d` | 是（P6） |
 | 2B（`U` 与 `V_ij`） | 稠密自旋块（d = 4，二聚体） | 在位 `U` 加键 `V_ij`，稠密 `d x d` 顶角矩阵 | 2 格点 | 驱动器 `G`、`Σ` 各 1 条 4×4 轮廓；2B 工作区 2 条玻色 4×4 轮廓（`P`、`W`） | 40/64 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `FEYNMAN_TEST_PROFILE=release cargo test --release --test vertex golden_with_v_converges`，峰值驻留由 `/usr/bin/time -v` 读出（含测试框架） | 0.6 s | 24.8 MB | KadanoffBaym `9ba596d` | 是（P7） |
-| （待 P8 起继续填写） | | | | | | | | | | | | | | |
+| 2B（Kanamori `U`、`U'`、`J`） | 稠密自旋块（d = 8，双轨道二聚体） | 多轨道 Kanamori 顶角，反对称化四指标元组（80 个） | 2 格点 × 2 轨道 | 驱动器 `G`、`Σ` 各 1 条 8×8 轮廓；日落核无工作区 | 40/64 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `FEYNMAN_TEST_PROFILE=release cargo test --release --test kanamori p_kanamori_dimer_run -- --nocapture`，峰值驻留由 `/usr/bin/time -v` 读出（含测试框架），耗时取三次的最小（机器负载不定） | 7.5 s（Matsubara 28 次迭代 2.7 s，传播每步 7–8 次校正 5.0 s） | 24.5 MB | KadanoffBaym `9ba596d` | 是（P8） |
+| GW（k 空间） | 动量空间，每个 k 点两个 1×1 自旋块 | 在位 `U` | 8×8 k 网格（64 个 k 点，二维平方格）。测量用例 16×16 按预检降档：16×16 需约 23.3 GB，超过测量时机器可用的 18 GB（30 GB 中 12 GB 被其它进程占用）；12×12 实测峰值 13.1 GB、单线程超过 1 小时（第 195 步时 34.5 min）。8×8 是 P9、P10 共用的替代配置 | 驱动器 `G`、`Σ` 各 2 条标量轮廓；GW 工作区 7 条玻色标量轮廓（`P`、`F_s`、`F_s^cc`、`S`、`F_d`、`F_d^cc`、`W`）加原胞周期规范的 `G` 副本 2 条，共 13 条/k 点（实测 91 MB/k 点），另有共享的 VIE2 与 Dyson 工作区 | 400/400 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `scripts/lattice-bench`：`/usr/bin/time -v ./target/release/lattice-bench 8 400 400 4 gw` | 10.5 min | 5.84 GB | KadanoffBaym `9ba596d` | 是（P9，降档配置） |
+| GW（k 空间，4 线程） | 同上 | 在位 `U` | 同上（P9、P10 共用的 8×8 替代配置） | 同上；Dyson 工作区每块一个（与单线程相同），VIE2 工作区每个 k 块区段一个 | 400/400 | 4 | 4 | Intel Core Ultra 5 125H（4 个 P 核 × 2 线程加 10 个 E 核线程，共 18 逻辑核，30 GB） | `scripts/lattice-bench`：`/usr/bin/time -v ./target/release/lattice-bench 8 400 400 4 gw 4`，校正循环 `step_tol = 1e-10`（400 步网格上 `1e-12` 处在舍入地板）；单线程基线用同一配置、同一设置重测 | 7.1 min（Matsubara + 启动 84.6 s，传播 340.2 s、1572 次校正）；单线程基线 17.8 min（266.4 s，800.3 s），同一组 1572 次校正；加速比 2.51×（Matsubara + 启动 3.15×，传播 2.35×）；驱动器串行部分 1.8 s | 5.84 GB（与单线程相同） | KadanoffBaym `9ba596d` | 是（P10，降档配置）。测量时机器有约 5 个核的其它负载；同机同时的纯算术微基准 2/4 线程只有 1.4×/1.95×，加速比受全核频率与后台负载限制，不是循环的串行部分 |
+| TPP（k 空间） | 动量空间，每个 (q, 自旋) 一个 s×s 玻色块（单点原胞 s = 1） | 在位 `U(q) = U`（动量守恒近似；非局域 `V(q)` 的梯子通道不交付，带 `V` 的格子被拒绝） | 4×4 k 网格（16 个 k 点，二维平方格）。按用户要求缩小规模：不跑 P9/P10 的 8×8、400/400 配置 | 驱动器 `G`、`Σ` 各 2 条标量轮廓；梯子核心工作区 5 条玻色标量轮廓（`Φ`、`F`、`F^cc`、`T`、`W`）加原胞周期规范的 `G` 副本 2 条，共 13 条/k 点，另有每块区段一个的 VIE2 与每块一个的 Dyson 工作区 | 100/100 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `scripts/lattice-bench`：`/usr/bin/time -v ./target/release/lattice-bench 4 100 100 4 tpp 1` | 10.3 s（Matsubara + 启动 6.2 s，18 + 9 次迭代；传播 4.1 s，397 次校正） | 105 MB | KadanoffBaym `9ba596d` | 是（P11，缩小配置） |
+| TPH（k 空间） | 同上 | 同上（通道符号为负） | 同上 | 同上 | 100/100 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `scripts/lattice-bench`：`/usr/bin/time -v ./target/release/lattice-bench 4 100 100 4 tph 1` | 9.6 s（Matsubara + 启动 5.3 s，16 + 9 次迭代；传播 4.3 s，399 次校正） | 105 MB | KadanoffBaym `9ba596d` | 是（P11，缩小配置） |
+| （待后续阶段继续填写） | | | | | | | | | | | | | | | |
 
 - 测量用例与降档规则：P9、P10 用同一个明确命名的测量用例（16×16、`nt = 400`）。分配前先按含工作区的峰值内存预检；预检超过预算时记录预检结果，并改测双方约定的缩小配置；发生降档时 P9、P10 用同一个替代配置，若只有 P10 的线程预检超预算，就在 P10 的缩小配置上重跑单线程基线，再报加速比。实测表里稠密自旋块的行要记下块维度。24 自旋轨道只作为输入边界验收，逐近似的可跑规模另列。
 - 多线程只缩短时间，不减少内存；每个线程另有独立的工作区。
@@ -433,6 +438,7 @@ method = "fixpoint"      # 可选：fixpoint | cg | fourier；缺省 fixpoint
 mats_tol = 1e-10         # 可选，> 0；缺省 1e-10
 mats_max_iter = 200      # 可选，整数 >= 1；缺省 200
 mix = 0.5                # 可选，(0, 1]；缺省 0.5
+anderson = 5              # 可选，整数 >= 0；缺省 5，0 即只用线性混合
 start_tol = 1e-10        # 可选，> 0；缺省 1e-10
 start_max_iter = 100     # 可选，整数 >= 1；缺省 100
 step_tol = 1e-10         # 可选，> 0；缺省 1e-10
@@ -476,10 +482,41 @@ j = [0.3, 0.3]                           # 可选，每个 site-orbital 一个�
 
 同一格点的一对轨道 `(m, m')` 取两个轨道 `U'`、`J` 的平均值；标准关系 `U' = U − 2J` 不强制，三者都是输入。`up`、`j` 的长度与 `onsite`、`u` 一样对照 `sites * orbitals` 校验；空表等价于没有 Kanamori 项的单个自由格点，所以 C.5 的最小输入仍有效。
 
+`[lattice]` 表（P9 登记；`lattice` 子命令的模型表，平移不变的晶格在动量空间描述，约定见 `docs/theory/lattice.md`；每个键都可选，空表等价于 `mu = 0` 的单个自由格点（一个 k 点、一个基矢、一个轨道），所以 C.5 的最小输入仍有效）：
+
+```toml
+[lattice]
+nk = [4]                                    # 可选，整数数组，每个轴一个 >= 1 的 k 点数；缺省 [1]
+lattice = [[1.0]]                           # 可选，方阵，每行一个格矢；缺省单位阵
+basis = [[0.0], [0.5]]                      # 可选，每行一个基矢位置；缺省一个位于原点的格点
+orbitals = 1                                # 可选，整数 >= 1；缺省 1
+onsite = [0.0, 0.0]                         # 可选，每个 site-orbital 一个浮点；缺省全 0
+hopping = [{ oi = 0, oj = 1, r = [0], t = -1.0 }]  # 可选，行内表数组 { oi, oj, r, t }
+u = [2.0, 2.0]                              # 可选，每个 site-orbital 一个浮点；缺省全 0
+v = [{ oi = 0, oj = 0, r = [1], v = 0.5 }]  # 可选，行内表数组 { oi, oj, r, v }
+mu = 0.0                                    # 可选，浮点；缺省 0
+
+[lattice.field]                             # 可选，Peierls 脉冲 E(t) = e0 exp(-((t - t0)/width)^2) sin(omega (t - t0))，A(t) = -inf E
+e0 = 1.0                                    # 必填，浮点
+omega = 6.0                                 # 必填，浮点
+t0 = 0.5                                    # 必填，浮点
+width = 0.25                                # 必填，浮点
+
+[[lattice.drive]]                           # 可选，表数组，每个驱动一个表
+target = "u.0"                              # 必填：onsite.i | hopping.k | u.i | v.k | mu
+v1 = 2.0                                    # 必填，浮点，驱动后的值
+t0 = 0.0                                    # 必填，浮点，驱动起点
+t1 = 0.5                                    # 斜坡必填；step 不允许
+shape = "linear"                            # 可选：step（缺省）| linear | sin2
+```
+
+k 网格是以 Γ 为中心的均匀网格，每个轴 `nk` 个点，权重 `1 / N_k`（`N_k` 为 k 点总数）；`nk` 的维数决定 `lattice`、`basis`、`r` 的维数，`lattice` 必须非奇异。site-orbital 指标为 `site * orbitals + orbital`；`hopping.k`、`v.k` 按文件顺序计数；反向跃迁与反向键是厄米共轭，不列出；`(oi, oj, r = 0)` 的自相互作用不允许，在位相互作用写在 `u`。`onsite`、`u` 的长度与键的指标范围在同一张表内对照 `sites * orbitals` 校验；行内表里不允许混入其它键。k 空间的二阶 Born 只取在位 `U`，带 `v` 的晶格由该近似拒绝。
+
 - 每个子命令必须带自己的模型表，不允许出现别的子命令的模型表：`cluster` 用 `[cluster]`，`lattice` 用 `[lattice]`，`holstein` 用 `[holstein]`，`hubbard-holstein` 用 `[hubbard-holstein]`，`kanamori` 用 `[kanamori]`。P0 阶段模型表可以为空。
 - 联合校验（P1，在合并后的有效配置上做）：`nt >= order`（启动块需要 `order` 个实时间步）；`ntau` 为偶数且 `ntau >= max(4, order)`（Matsubara 种子、启动块、时间步进与三种 Matsubara 求解方法共同的下界）。诊断指向合并后取值所在的行。
-- 求解默认值由 P1 定稿并登记在上面的 `[solver]` 中：三个收敛阈值 `mats_tol`、`start_tol`、`step_tol` 缺省 1e-10；最大迭代次数 `mats_max_iter` 缺省 200，`start_max_iter` 与 `step_max_iter` 缺省 100；Matsubara 求解方法 `method` 缺省 `fixpoint`；混合参数 `mix`（Matsubara 段）缺省 0.5，`step_mix`（传播段的校正迭代）缺省 1.0，即不混合；残差阈值 `residual_tol` 缺省 1e-8。求解阶数没有缺省值，必须显式填写。
+- 求解默认值由 P1 定稿并登记在上面的 `[solver]` 中：三个收敛阈值 `mats_tol`、`start_tol`、`step_tol` 缺省 1e-10；最大迭代次数 `mats_max_iter` 缺省 200，`start_max_iter` 与 `step_max_iter` 缺省 100；Matsubara 求解方法 `method` 缺省 `fixpoint`；混合参数 `mix`（Matsubara 段）缺省 0.5，`step_mix`（传播段的校正迭代）缺省 1.0，即不混合；Anderson 加速的记忆长度 `anderson`（Matsubara 段）缺省 5，`0` 即只用线性混合；残差阈值 `residual_tol` 缺省 1e-8。求解阶数没有缺省值，必须显式填写。
 - 混合的定义：`g_new = mix * g_solved + (1 - mix) * g_old`，对 Matsubara 分量用 `mix`、对传播行用 `step_mix`；`mix = 1` 回新迭代，`mix = 0` 留旧迭代。
+- Anderson 加速（P8，只作用于 Matsubara 段）：`anderson > 0` 时每次迭代在线性步 `g_old + mix * (g_solved - g_old)` 之上，用最近 `anderson` 次迭代的残差差分做最小二乘修正（Walker–Ni 第二型，`src/driver/anderson.rs`）；收敛判据不变，仍是被接受迭代（线性步的残差），所以被接受的解不依赖加速；`anderson = 0` 即纯线性混合。
 - 必填项（含 `order`）必须写在基础配置文件里；预设只能覆盖已有的键，或提供 schema 声明的可选键。
 - 其余表与键由负责阶段补齐，补齐前一律视为未知键。
 
