@@ -122,6 +122,7 @@ pub fn exchange_step(
 mod tests {
     use super::*;
 
+    use kadanoffbaym::equilibrium::from_ham;
     use kadanoffbaym::types::{Contour, Sign};
 
     /// A pseudo-random complex number of modulus below one.
@@ -237,13 +238,11 @@ mod tests {
         let ntau = g.ntau as i64;
         // G^>(x, y) = G^<(x, y) + G^R(x, y), the accessors reconstruct the
         // blocks outside the stored triangles
-        let gtr = |x: i64, y: i64, a: usize, b: usize| {
-            g.get_less(x, y, a, b) + g.get_ret(x, y, a, b)
-        };
+        let gtr =
+            |x: i64, y: i64, a: usize, b: usize| g.get_less(x, y, a, b) + g.get_ret(x, y, a, b);
         for m in 0..=tstp {
             for p in pairs {
-                let v = vertex[tstp as usize].get(p.c1, p.b1)
-                    * vertex[m as usize].get(p.c2, p.a2);
+                let v = vertex[tstp as usize].get(p.c1, p.b1) * vertex[m as usize].get(p.c2, p.a2);
                 let xles = g.get_less(m, tstp, p.a1, p.a2)
                     * g.get_less(m, tstp, p.b1, p.b2)
                     * gtr(tstp, m, p.a2, p.b1);
@@ -258,37 +257,53 @@ mod tests {
         }
         for m in 0..=ntau {
             for p in pairs {
-                let v = vertex[tstp as usize].get(p.c1, p.b1)
-                    * vertex[initial].get(p.c2, p.a2);
+                let v = vertex[tstp as usize].get(p.c1, p.b1) * vertex[initial].get(p.c2, p.a2);
                 // the right-mixing line G_{g b}(tau, t): the adjoint of the
                 // left-mixing element (b, g) at (t, beta - tau), as rmix_block
                 let rmix = g.get_lmix(tstp, ntau - m, p.b1, p.a2).conj();
-                let x = g.get_lmix(tstp, m, p.a1, p.a2)
-                    * g.get_lmix(tstp, m, p.b1, p.b2)
-                    * rmix;
+                let x = g.get_lmix(tstp, m, p.a1, p.a2) * g.get_lmix(tstp, m, p.b1, p.b2) * rmix;
                 let old = c.get_lmix(tstp, m, p.c1, p.c2);
                 c.set_lmix(tstp, m, p.c1, p.c2, old + weight * v * x);
             }
         }
     }
 
-    /// Case U3: the kernel equals the naive loop on random `3 x 3` and
-    /// `4 x 4` functions for the Matsubara step, the start-up steps and
-    /// the propagation steps, with random vertex records and the weight
-    /// `-1`; the accumulation adds to a non-zero destination.
+    /// Case U3: the kernel equals the naive loop on the free `G` of a
+    /// random hermitian `3 x 3` and `4 x 4` Hamiltonian (a physical `G`
+    /// carries the adjoint relations between the stored components, which
+    /// the element reads assume) for the Matsubara step, the start-up
+    /// steps and the propagation steps, with random vertex records and
+    /// the weight `-1`; the accumulation adds to a non-zero destination.
     #[test]
     fn exchange_matches_the_naive_loop() {
         let mut state = 0x9e3779b97f4a7c15u64;
         for (d, nt, ntau) in [(3, 4, 4), (4, 5, 6)] {
-            let g = random_green(d, nt, ntau, &mut state);
+            let contour = Contour::new(nt, ntau, d as i64, d as i64, 1.0, 5.0);
+            let mut h0 = DenseMat::zeros(d);
+            for a in 0..d {
+                for b in a..d {
+                    let z = random(&mut state).scale(0.4);
+                    let z = if a == b { Complex::new(z.re, 0.0) } else { z };
+                    h0.set(a, b, z);
+                    h0.set(b, a, z.conj());
+                }
+            }
+            let mut g = ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO);
+            from_ham(&mut g, 1.0, &h0, 5.0, 1.0 / nt as f64);
             let vertex = random_vertex(d, nt, &mut state);
             let pairs = all_pairs(d);
-            let contour = Contour::new(nt, ntau, d as i64, d as i64, 1.0, 5.0);
-            for tstp in [MATSUBARA, 0, 1, 2, 4] {
+            for tstp in [MATSUBARA, 0, 1, 2, nt - 1] {
                 let mut c = ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO);
                 let mut want = ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO);
                 exchange_step(tstp, &mut c, &g, &pairs, &vertex, Complex::new(-1.0, 0.0));
-                reference(tstp, &mut want, &g, &pairs, &vertex, Complex::new(-1.0, 0.0));
+                reference(
+                    tstp,
+                    &mut want,
+                    &g,
+                    &pairs,
+                    &vertex,
+                    Complex::new(-1.0, 0.0),
+                );
                 // accumulation on a non-zero destination
                 exchange_step(tstp, &mut c, &g, &pairs, &vertex, Complex::new(0.5, 0.0));
                 reference(tstp, &mut want, &g, &pairs, &vertex, Complex::new(0.5, 0.0));
