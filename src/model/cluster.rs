@@ -8,7 +8,10 @@
 //! The real-space cluster model of PLAN.md section 2.1: a finite set of
 //! sites with `n_orb` orbitals each and both spins, on-site energies and
 //! hoppings `h_ij(t)`, the on-site interaction `U_i(t)` and the
-//! non-local density-density interaction `V_ij(t)`.
+//! non-local density-density interaction `V_ij(t)`. A cluster with several
+//! orbitals per site may carry the Kanamori couplings `U'_i(t)` and
+//! `J_i(t)` (`with_kanamori`, `docs/theory/kanamori.md`); they are zero by
+//! default and do not enter `interaction`.
 //!
 //! *Remarks* : *Index*
 //!
@@ -134,6 +137,14 @@ pub struct Cluster {
     /// Non-local density-density bonds `(i, j, V_ij(t))`, `i < j`.
     v: Vec<(usize, usize, Coupling)>,
 
+    /// The Kanamori spin-flip and pair-hopping couplings `J_i(t)`, per
+    /// site-orbital; zero unless `with_kanamori` sets them.
+    j: Vec<Coupling>,
+
+    /// The Kanamori inter-orbital couplings `U'_i(t)`, per site-orbital;
+    /// zero unless `with_kanamori` sets them.
+    up: Vec<Coupling>,
+
     /// The chemical potential `mu(t)`; `v0` is the `mu0` of the solvers.
     mu: Coupling,
 }
@@ -176,6 +187,8 @@ impl Cluster {
             hopping,
             u,
             v,
+            j: vec![Coupling::constant(0.0); n],
+            up: vec![Coupling::constant(0.0); n],
             mu,
         })
     }
@@ -229,15 +242,74 @@ impl Cluster {
         self.u[i].initial()
     }
 
+    /// The Kanamori inter-orbital coupling `U'_i(t)` of the site-orbital `i`.
+    pub fn up_at(&self, i: usize, t: f64) -> f64 {
+        self.up[i].value(t)
+    }
+
+    /// The Kanamori spin-flip and pair-hopping coupling `J_i(t)` of the
+    /// site-orbital `i`.
+    pub fn j_at(&self, i: usize, t: f64) -> f64 {
+        self.j[i].value(t)
+    }
+
+    /// The Kanamori inter-orbital coupling `U'_i` of the initial state
+    /// (`t <= 0`).
+    pub fn up_initial(&self, i: usize) -> f64 {
+        self.up[i].initial()
+    }
+
+    /// The Kanamori coupling `J_i` of the initial state (`t <= 0`).
+    pub fn j_initial(&self, i: usize) -> f64 {
+        self.j[i].initial()
+    }
+
+    /// The cluster with the Kanamori couplings `j` and `up`, one entry
+    /// per site-orbital (`docs/theory/kanamori.md`, section 1); a
+    /// density-density cluster carries both lists at zero.
+    pub fn with_kanamori(
+        mut self,
+        j: Vec<Coupling>,
+        up: Vec<Coupling>,
+    ) -> Result<Cluster, ClusterError> {
+        let n = self.n_site_orbitals();
+        for (name, len) in [("j", j.len()), ("up", up.len())] {
+            if len != n {
+                return Err(ClusterError::LengthMismatch { name, len, n });
+            }
+        }
+        self.j = j;
+        self.up = up;
+        Ok(self)
+    }
+
+    /// Whether the cluster carries a Kanamori coupling: at least two
+    /// orbitals per site and a non-zero `U'_i` or `J_i` at some time. The
+    /// approximations defined for a density-density vertex reject such a
+    /// cluster; with one orbital per site the two lists are inert.
+    pub fn has_kanamori(&self) -> bool {
+        self.n_orb > 1
+            && self
+                .j
+                .iter()
+                .chain(self.up.iter())
+                .any(|c| c.v0 != 0.0 || c.v1 != 0.0)
+    }
+
+    /// The `V_ij` bonds `(i, j, V_ij(t))`, `i < j`, in file order.
+    pub fn v_bonds(&self) -> &[(usize, usize, Coupling)] {
+        &self.v
+    }
+
     /// The instantaneous interaction when it is a uniform, nonzero
-    /// Hubbard `U` without any `V_ij` bond: `Some(U(t))`, otherwise
-    /// `None`. The total double occupancy of a correlated trajectory is
-    /// available from the interaction energy in the first case only
-    /// (`docs/theory/born2.md`, section 4).
+    /// Hubbard `U` without any `V_ij` bond or Kanamori coupling:
+    /// `Some(U(t))`, otherwise `None`. The total double occupancy of a
+    /// correlated trajectory is available from the interaction energy in
+    /// the first case only (`docs/theory/born2.md`, section 4).
     pub fn uniform_hubbard_u(&self, t: f64) -> Option<f64> {
         let u0 = self.u.first()?.value(t);
         let uniform = self.u.iter().all(|c| c.value(t) == u0);
-        (uniform && u0 != 0.0 && !self.has_v()).then_some(u0)
+        (uniform && u0 != 0.0 && !self.has_v() && !self.has_kanamori()).then_some(u0)
     }
 
     /// The interaction matrix `W_ij(t)` on the site-orbitals: `U_i(t)` on
@@ -673,5 +745,75 @@ mod tests {
         let c = build_chain(1).unwrap();
         let contour = Contour::new(2, 8, 2, 2, 0.2, 5.0);
         let _ = c.hamiltonian(&contour, 0.7);
+    }
+
+    /// The Kanamori lists are zero by default, set by `with_kanamori` with
+    /// the length check, and `has_kanamori` sees a non-zero `U'` or `J`
+    /// only with several orbitals per site; the lists do not enter the
+    /// interaction matrix.
+    #[test]
+    fn kanamori_lists() {
+        let hubbard = Cluster::new(
+            2,
+            1,
+            vec![Coupling::constant(0.0); 2],
+            vec![],
+            vec![Coupling::constant(1.0); 2],
+            vec![],
+            Coupling::constant(0.0),
+        )
+        .unwrap();
+        assert!(!hubbard.has_kanamori());
+        let two_orbitals = Cluster::new(
+            1,
+            2,
+            vec![Coupling::constant(0.0); 2],
+            vec![],
+            vec![Coupling::constant(2.0); 2],
+            vec![],
+            Coupling::constant(0.0),
+        )
+        .unwrap();
+        assert!(!two_orbitals.has_kanamori());
+        assert_eq!(two_orbitals.up_at(1, 0.0), 0.0);
+        assert_eq!(two_orbitals.j_at(0, 0.0), 0.0);
+        let bad = two_orbitals
+            .clone()
+            .with_kanamori(vec![Coupling::constant(0.3)], vec![]);
+        assert_eq!(
+            bad,
+            Err(ClusterError::LengthMismatch {
+                name: "j",
+                len: 1,
+                n: 2
+            })
+        );
+        let kanamori = two_orbitals
+            .clone()
+            .with_kanamori(
+                vec![Coupling::constant(0.3); 2],
+                vec![
+                    Coupling::driven(0.0, 1.2, Drive::step(0.0)),
+                    Coupling::constant(1.2),
+                ],
+            )
+            .unwrap();
+        assert!(kanamori.has_kanamori());
+        assert_eq!(kanamori.j_at(1, -1.0), 0.3);
+        assert_eq!(kanamori.up_at(0, -1.0), 0.0);
+        assert_eq!(kanamori.up_at(0, 0.0), 1.2);
+        assert_eq!(kanamori.interaction(0.0), two_orbitals.interaction(0.0));
+        // with a Kanamori coupling the interaction energy is not U times
+        // a double occupancy
+        assert_eq!(two_orbitals.uniform_hubbard_u(0.0), Some(2.0));
+        assert_eq!(kanamori.uniform_hubbard_u(0.0), None);
+        // one orbital per site: the lists are inert
+        let inert = hubbard
+            .with_kanamori(
+                vec![Coupling::constant(0.3); 2],
+                vec![Coupling::constant(1.2); 2],
+            )
+            .unwrap();
+        assert!(!inert.has_kanamori());
     }
 }
