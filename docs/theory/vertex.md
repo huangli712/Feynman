@@ -167,22 +167,159 @@ with a non-local `V_ij`. With `V_ij = 0` the Fock term vanishes and
 
 ## 5. The T-matrix channels
 
-The ladders of `tpp.md` and `tph.md` are written in the line basis, where
-the on-site vertex acts diagonally; they reduce to the pair basis because
-an on-site pair `(i up, i down)` is a single state. Under a
-density-density vertex a pair `(a up, b down)` scatters within the two
-states `{(a up, b down), (b up, a down)}` only: directly with `+V_{a b}`
-and into the exchanged assignment with `-V_{a b}` (the antisymmetrized
-two-body matrix element), and the particle-hole ladder couples `(a up, b
-down)` with `(a down, b up)` in the same way. These channels need a
-ladder core in the pair basis; the line-basis core of
-`src/sigma/ladder.rs` covers them only for on-site pairs.
+The ladders of `tpp.md` and `tph.md` are written for on-site pairs: the
+rung `U` connects an on-site pair to itself and every bubble is a
+pairwise product of two lines at the same orientation. A density-density
+interaction does not change the state of a pair it acts on (`n_a n_b` is
+diagonal), so under the vertex of section 1 the ladders keep that form
+in the basis of the pairs that carry a bond. The channel is written with
+the antisymmetrized vertex, the operator `V_{a b} n_a n_b` in the form
+`1/4 sum \bar v_{a b, c d} c^dag_a c^dag_b c_d c_c` of `kanamori.md`:
 
-*Status*: the non-local T-matrix channels are **deferred** at P7. The
-approximations `TMatrixPP` and `TMatrixPH` reject a cluster with a
-`V_ij` bond (the constructor panics), the on-site channels of P6 are
-unchanged, and the support matrix of P13 lists TPP and TPH as unsupported
-for `U + V_ij`.
+```math
+\bar v_{a b, c d} = V_{a b}\, (\delta_{a c} \delta_{b d} - \delta_{a d} \delta_{b c}).
+```
+
+*Remarks* : *Particle-particle channel*
+
+The pair states `c^dag_a c^dag_b |0>` with `a < b` that carry a bond,
+`m` of them (`d (d - 1) / 2` when every pair is bonded). The vertex is
+diagonal in this basis, `v_{[a b], [c d]} = V_{a b} delta_{a c} delta_{b d}`,
+and the free pair propagator is antisymmetric in both pairs,
+
+```math
+\Phi^{pp}_{[a b], [c d]}(1, 2) = -i \big[ G_{a c}(1, 2)\, G_{b d}(1, 2) - G_{a d}(1, 2)\, G_{b c}(1, 2) \big].
+```
+
+The ladder, the screened object and the self-energy are
+
+```math
+T = \Phi - \Phi * v\, T,
+    \qquad
+    W = v\, T\, v,
+```
+
+```math
+\Sigma_{p q}(1, 2) = i \sum_{b, h} s_{p b}\, s_{q h}\,
+    W_{[p b], [q h]}(1, 2)\, G_{h b}(2, 1),
+    \qquad b \ne p, \ h \ne q,
+```
+
+with `[p b]` the unordered pair of the external line `p` and its partner
+line `b`, `s_{x y}` the sign of the permutation that takes `(x, y)` to
+the order of its pair (`+1` for `x < y`, `-1` for `x > y`), and the
+partner line `b` closed with the partner line `h` of the second vertex.
+The sign of the channel is positive (`F = +Phi v` in the VIE2); every
+two-time function is a matrix over the pair basis and `v(t)` multiplies
+at the time argument of every block, as in section 4.
+
+*Remarks* : *Particle-hole channel*
+
+The particle-hole pairs `c^dag_p c_r` with a bond, `p != r`, `n` of them
+(`d (d - 1)` when every pair is bonded). The vertex is diagonal,
+`v_{(p r), (q s)} = V_{p r} delta_{p q} delta_{r s}`: the rung returns a
+pair to itself, as the rung `U` returns the pair `(sigma, -sigma)` to
+itself in `tph.md`. The pair `(q, s)` at the earlier argument propagates
+to `(p, r)` as
+
+```math
+\Phi^{ph}_{(p r), (q s)}(1, 2) = -i\, G_{p q}(1, 2)\, G_{s r}(2, 1),
+```
+
+and the ladder, the screened object and the self-energy are
+
+```math
+T = \Phi + \Phi * v\, T,
+    \qquad
+    W = v\, T\, v,
+```
+
+```math
+\Sigma_{p q}(1, 2) = i \sum_{r, s} W_{(p r), (q s)}(1, 2)\, G_{r s}(1, 2),
+```
+
+with the negative sign of the channel (`F = -Phi v`). The external line
+`G_{p q}(1, 2)` is one line of every bubble and the partner line
+`G_{r s}(1, 2)` closes the two vertices: the pairwise `bubble2`
+contraction of `tph.md`.
+
+*Remarks* : *Reduction to P6 and to the second Born*
+
+With `V_ij = 0` only the on-site pairs carry a rung. In the
+particle-particle channel the exchange product
+`G_{i up, j down} G_{i down, j up}` vanishes for a spin-block-diagonal
+`G`, `Phi_{[i i], [j j]}` is the pair bubble `Phi_{i j}` of `tpp.md`,
+`W_{[i i], [j j]} = U_i T_{i j} U_j` and the self-energy is
+`Sigma_{(i sigma)(j sigma)} = i W_{[i i], [j j]} G_{(j, -sigma)(i, -sigma)}(2, 1)`,
+the pairwise `bubble1` contraction of `tpp.md` (the signs of the two
+pairs cancel). In the particle-hole channel, for a spin-block-diagonal
+`G`, the pairs `(i sigma, i, -sigma)` of both spin orientations are the
+on-site ones and the bubbles between the two orientations vanish with the
+spin-off-diagonal elements of `G`, so that
+`T_{(i sigma, i -sigma), (j sigma, j -sigma)}` is `T^{sigma}_{i j}` of
+`tph.md` and the self-energy is
+`Sigma_{(i sigma)(j sigma)} = i U_i T^{sigma}_{i j} U_j G_{(i, -sigma)(j, -sigma)}(1, 2)`,
+the pairwise `bubble2` contraction of `tph.md`; the spin-off-diagonal
+elements of the self-energy vanish with those of `G`. For a `G` with
+spin-off-diagonal elements the two spin orientations of the on-site
+pairs couple through their bubbles, which the per-spin ladder of P6 does
+not.
+
+At order `V^2` the particle-particle self-energy is
+
+```math
+\Sigma^{(2)}_{p q} = \sum_{b h} V_{p b}\, V_{q h} \big[ G_{p q} G_{b h} - G_{p h} G_{b q} \big] G_{h b}(2, 1),
+```
+
+the second Born self-energy of section 3 with its direct and its exchange
+term: the self-energy is the skeleton diagram of the second Born with
+the free propagation `G_{c e} G_{d f}` of the intermediate pair replaced
+by its ladder,
+`Sigma_{p q} = 1/2 sum \bar v_{p b, c d} L_{c d, e f} G_{h b}(2, 1) \bar v_{e f, q h}`,
+and `T` the antisymmetric part of `L` over the two orientations of each
+pair,
+`T_{[c d], [e f]} = (L_{c d, e f} - L_{c d, f e} - L_{d c, e f} + L_{d c, f e}) / (2i)`.
+The particle-hole self-energy at order `V^2` is the direct term alone,
+
+```math
+\Sigma^{(2)}_{p q} = \sum_{r s} V_{p r}\, V_{q s}\, G_{p q}\, G_{s r}(2, 1)\, G_{r s}(1, 2),
+```
+
+as it is for the on-site interaction, where the exchange term vanishes
+with a spin-block-diagonal `G`.
+
+*Remarks* : *Alternatives not taken*
+
+- Leaving the rung on the on-site pairs and `V_ij` to the Hartree-Fock
+  block drops the ladder of the bonds.
+- The generalized RPA over all `d^2` particle-hole pairs with the full
+  antisymmetrized kernel `\bar v_{p q, s r}` adds the ring sum of the
+  density part (the charge channel of GW) to the transverse ladder and
+  does not reduce to the TPH of P6 at `V_ij = 0`: a different
+  approximation.
+- The exchange-like coupling of a pair `(p, r)` with the exchanged pair
+  `(r, p)`, `\bar v_{p r, r p} = -V_{p r}`, is the form the transverse
+  ladder takes in the equation-of-motion closure (`S^+` alternating with
+  `S^-`); on a spin-block-diagonal input it generates the series of the
+  self-ladder of `tph.md`. The self-ladder is kept: it is the literal
+  form of `tph.md`, the rung returns a pair to itself, and it reduces to
+  the per-spin ladder of P6 for a spin-block-diagonal `G`.
+
+*Remarks* : *Cost*
+
+The workspace of the ladder core (`src/sigma/ladder.rs`: five bosonic
+contours of the block size) grows with the square of the number of pairs
+relative to the density channel of the block size `d`:
+`m^2 / d^2 = (d - 1)^2 / 4` for the particle-particle channel and
+`n^2 / d^2 = (d - 1)^2` for the particle-hole channel, `2.25` and `9`
+for the dimer (`d = 4`), `12.25` and `49` for four sites (`d = 8`),
+`30.25` and `121` for six sites (`d = 12`).
+
+*Status*: the channel definition was reviewed and decided on 2026-12-03
+(the owner delegated the review, PLAN.md, section 9). `TMatrixPP` and
+`TMatrixPH` solve the equations of this section when the cluster has a
+`V_ij` bond and the on-site equations of P6 otherwise, and the support
+matrix of P13 lists TPP and TPH for `U + V_ij`.
 
 ## 6. Implementation notes
 

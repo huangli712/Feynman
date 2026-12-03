@@ -110,9 +110,14 @@ instantaneous and follows from the equation of motion of `c_p`,
 the sum over the tuples `(p, r, q, s)` of the list. The density part gives
 the Hartree term on the diagonal and the Fock term `- W_{p q} rho_{p q}` of
 `vertex.md`, with the exchange `(U' - J) rho_{(m sigma)(m' sigma)}`
-between the equal spins of two orbitals; the spin-flip and the
-pair-hopping terms carry `rho` between opposite spins of one orbital and
-vanish for a spin-block-diagonal `rho`. The block is added to `h_eff` and
+between the equal spins of two orbitals. The spin-flip and the
+pair-hopping terms carry `rho` between the opposite spins of one orbital,
+which vanishes for a spin-block-diagonal `rho`, and between the two
+orbitals with equal spin: they add
+`J (rho_{(m' -sigma)(m -sigma)} + rho_{(m -sigma)(m' -sigma)})` to
+`Sigma^{HF}_{(m sigma)(m' sigma)}`, the Hund coupling of the block, and
+vanish only when the equal-spin coherences between the orbitals vanish as
+well. The block is added to `h_eff` and
 recorded as the instantaneous self-energy, as every approximation of
 `vertex.md` does; the two-time self-energy handed to the library is zero.
 
@@ -162,27 +167,81 @@ definition of the interaction. The thermal state and the real-time
 evolution are those of `ed::hubbard` through the `SectorModel` trait; with
 `U' = J = 0` and one orbital per site the model is `HubbardModel`.
 
-## 6. The GW, TPP and TPH channels (draft, not implemented)
+## 6. The GW, TPP and TPH channels
 
-The channels of `gw.md` and the ladder document are defined for a
-density-density vertex: a bubble of two fermion lines contracted with the
-vertex at both ends, a bosonic equation for the screened vertex and a
-final contraction with `G`. The Kanamori vertex has a density part, to
-which the matrix form of GW applies unchanged (`chi = P + P W chi` with
-the `d x d` matrix `W` of section 2, `W_dyn = W chi W`,
-`Sigma = i G W_dyn` pairwise; it reduces to `gw.md` for a single orbital),
-and a spin-flip and a pair-hopping part, which are not density-density
-and whose resummation defines a spin-flip ladder (the rung `J` between
-`(m up)(m' down)` and `(m down)(m' up)`) and a pair-hopping ladder. The
-projection of the latter onto the pp and ph basis of `tpp.md` and
-`tph.md` and the closure of the two ladders are the decisions this section
-defers to the user: the proposal is to deliver the matrix GW of the
-density part only, to keep TPP and TPH restricted to the Hubbard vertex
-and to record the spin-flip and the pair-hopping ladder as a later stage.
-Until approval, every approximation defined for the density-density vertex
-(`hf.md`, `born2.md`, `gw.md`, `tpp.md` and `tph.md`) rejects a cluster with a
-non-zero `U'` or `J`; the Hartree-Fock and the second Born of the Kanamori
-vertex are `KanamoriHartreeFock` and `KanamoriSecondBorn`.
+The channels of `vertex.md` are defined for a density-density vertex.
+The Kanamori vertex of section 2 has a density part, the matrix
+
+```math
+W_{a b} = \bar v_{a b, a b} = V_{a b} + W^{loc}_{a b}, \qquad
+W^{loc}_{(m \sigma)(m' \sigma')} = \begin{cases}
+    U_m, & m = m',\ \sigma \ne \sigma', \\
+    U' - J, & m \ne m'\ \text{on one site},\ \sigma = \sigma', \\
+    U', & m \ne m'\ \text{on one site},\ \sigma \ne \sigma',
+\end{cases}
+```
+
+and zero elsewhere: `W^{loc}` between two orbitals of one site only, the
+on-site `U_m` in both spin directions, with `U'` and `J` the averages of
+the two orbitals. The density-channel equations apply to `W` unchanged;
+the spin-flip and pair-hopping parts are not density-density. The
+channels are projected onto these parts as follows.
+
+*GW*: the matrix GW of `vertex.md`, section 4, with `W` as the vertex:
+`P_{a b} = -i G_{a b}(t, t') G_{b a}(t', t)` over every pair,
+`chi = P + P W chi`, `delta W = W chi W` and
+`Sigma = Sigma^{HF} + i G delta W`, with the Hartree-Fock block of the
+full vertex (section 3). The spin-flip and pair-hopping terms do not
+enter the polarization and act through the Hartree-Fock block. With one
+orbital per site (`U'` and `J` inert) this is the GW of the
+density-density vertex `U + V_ij` of `vertex.md`, and `gw.md` when
+`V_ij = 0`; with `J = 0` it is that GW with the interaction matrix
+`W_{m m'} = U'` between the orbitals of a site.
+
+*TPP*: the particle-particle ladder of `vertex.md`, section 5, with the
+full antisymmetrized vertex as the rung,
+
+```math
+v_{[a b], [c d]}(t) = \bar v_{a b, c d}(t),
+```
+
+the matrix element of `H_int` between the pair states `a < b` and
+`c < d`: a symmetric matrix with the on-site `U` on the pairs
+`(m up, m down)`, the density part on the pairs of two orbitals, the spin
+flip between `(m up, m' down)` and `(m down, m' up)`, the pair hopping
+between `(m up, m down)` and `(m' up, m' down)`, and the bonds. The
+antisymmetric pair bubble, the ladder `T = Phi - Phi v T`, `W = v T v`
+and the self-energy
+`Sigma_{p q} = i sum_{b h} s_{p b} s_{q h} W_{[p b], [q h]}(1, 2) G_{h b}(2, 1)`
+are those of the particle-particle channel; at order `v^2` the second
+Born of section 4. With one orbital per site this is the
+particle-particle ladder of `vertex.md`, and `tpp.md` when `V_ij = 0`;
+with `J = 0` that ladder with the diagonal rung `W_{a b}`.
+
+*TPH*: the particle-hole ladder of `vertex.md`, section 5, with the
+diagonal rung of the density part,
+`v_{(p r), (q s)} = W_{p r} delta_{p q} delta_{r s}`. The spin-flip and
+pair-hopping terms connect different particle-hole pairs and are no
+diagonal rungs; they stay out of the ladder and act through the
+Hartree-Fock block of section 3. With one orbital per site this is the
+particle-hole ladder of `vertex.md`, and `tph.md` when `V_ij = 0`; with
+`J = 0` that ladder with the diagonal rung `W_{a b}`.
+
+*Remarks* : *Alternatives not taken*
+
+The generalized RPA over all particle-hole pairs with the full
+antisymmetrized kernel would carry the spin-flip ladder of the `J` term
+(`S^+_m` alternating with `S^-_{m'}`) next to the ring sum of the density
+part; it does not reduce to the TPH of P6 and P7 and is a different
+approximation, left for a later decision.
+
+*Status*: the channel definition was reviewed and decided on 2026-12-03
+(the owner delegated the review, PLAN.md, section 9). The approximations
+`KanamoriGW`, `KanamoriTPP` and `KanamoriTPH` are the keys `gw`, `tpp`
+and `tph` of `[kanamori]`; the approximations defined for the
+density-density vertex (`gw.md`, `tpp.md` and `tph.md`) still reject a
+cluster with a non-zero `U'` or `J`; the Hartree-Fock and the second Born
+of the Kanamori vertex are `KanamoriHartreeFock` and `KanamoriSecondBorn`.
 
 ## 7. Implementation notes
 
