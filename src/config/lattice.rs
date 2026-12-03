@@ -14,13 +14,19 @@
 //! diagnostics with their key paths, so a file is rejected before a
 //! lattice is built.
 
+use std::cmp::Ordering;
+
 use crate::config::cluster::{DriveSpec, Target};
 use crate::config::value::{Diag, Entry, Table, Value};
 use crate::model::{Coupling, Lattice, LatticeError, Pulse, Term};
 
 use crate::config::cluster::{check_targets, drive_array, float_array, float_value};
-use crate::config::cluster::{integer_at_least, table_index};
+use crate::config::cluster::{integer_at_least, name_value, table_index};
 use crate::config::value::join_path;
+
+/// The names of the approximations of the `[lattice]` table, the first
+/// being the default.
+pub const LATTICE_APPROXIMATIONS: &[&str] = &["hf", "2b", "gw", "tpp", "tph"];
 
 /// One hopping term or one non-local density-density bond of the table.
 #[derive(Clone, Debug, PartialEq)]
@@ -61,6 +67,11 @@ pub struct LatticeSpec {
     /// Points per axis of the k grid.
     pub nk: Vec<usize>,
 
+    /// The approximation: `hf`, `2b`, `gw`, `tpp` or `tph` for the
+    /// `[lattice]` table, `migdal` for `[holstein]` and `2b+migdal` for
+    /// `[hubbard-holstein]`; the first name of the table by default.
+    pub approximation: String,
+
     /// The lattice vectors, row by row; the identity by default.
     pub lattice: Vec<Vec<f64>>,
 
@@ -88,6 +99,14 @@ pub struct LatticeSpec {
 
     /// The Peierls pulse.
     pub field: Option<PulseSpec>,
+
+    /// The electron-phonon coupling per q point: one entry (a constant
+    /// coupling) or one per q point; empty without the phonon keys.
+    pub g: Vec<f64>,
+
+    /// The phonon frequency per q point: one entry or one per q point;
+    /// empty without the phonon keys.
+    pub omega: Vec<f64>,
 
     /// The drives, in file order.
     pub drives: Vec<DriveSpec>,
@@ -167,11 +186,18 @@ impl LatticeSpec {
 /// `None` after the validation; every problem is reported with its key
 /// path and line. Every key is optional: `nk` defaults to `[1]`,
 /// `lattice` to the identity, `basis` to one site at the origin,
-/// `orbitals` to 1, `onsite` and `u` to zeros, `mu` to 0.
+/// `orbitals` to 1, `onsite` and `u` to zeros, `mu` to 0. With `phonons`
+/// the table is a Holstein table and takes the coupling `g` and the
+/// frequency `omega` (one constant or one value per q point, `omega > 0`,
+/// defaulting to `0` and `1`) and the drive targets `g` (a constant
+/// coupling) and `g.i` (one value per q point). The key `approximation`
+/// takes one of `approximations`, whose first name is the default.
 pub fn read_lattice(
     table: &Table,
     path: &str,
     required: bool,
+    phonons: bool,
+    approximations: &'static [&'static str],
     diags: &mut Vec<Diag>,
 ) -> Option<LatticeSpec> {
     let mut nk = None;
@@ -183,6 +209,9 @@ pub fn read_lattice(
     let mut mu = None;
     let mut field = None;
     let mut drives = None;
+    let mut g = None;
+    let mut omega = None;
+    let mut approximation = None;
     // the terms are read once the sizes are known
     let mut hopping_entry = None;
     let mut v_entry = None;
@@ -190,6 +219,7 @@ pub fn read_lattice(
         let key_path = join_path(path, &entry.key);
         match entry.key.as_str() {
             "nk" => nk = integer_array(entry, &key_path, diags),
+            "approximation" => approximation = name_value(entry, &key_path, approximations, diags),
             "lattice" => lattice = float_matrix(entry, &key_path, diags),
             "basis" => basis = float_matrix(entry, &key_path, diags),
             "orbitals" => orbitals = integer_at_least(entry, &key_path, 1, diags),
@@ -199,7 +229,9 @@ pub fn read_lattice(
             "v" => v_entry = Some(entry),
             "mu" => mu = float_value(entry, &key_path, diags),
             "field" => field = pulse_table(entry, &key_path, diags),
-            "drive" => drives = drive_array(entry, &key_path, false, diags),
+            "drive" => drives = drive_array(entry, &key_path, false, phonons, diags),
+            "g" if phonons => g = scalar_or_array(entry, &key_path, diags),
+            "omega" if phonons => omega = scalar_or_array(entry, &key_path, diags),
             _ => diags.push(Diag::at(&key_path, entry.line, "unknown key")),
         }
     }
@@ -284,6 +316,54 @@ pub fn read_lattice(
             diags,
         );
     }
+    // the phonon keys: one constant or one value per q point, a positive
+    // frequency, the drive targets against the form of `g`
+    let nq = nk.as_ref().map_or(1, |n| n.iter().product::<usize>());
+    if phonons {
+        for (key, list) in [("g", g.as_ref()), ("omega", omega.as_ref())] {
+            if let Some(list) = list
+                && list.len() != 1
+                && list.len() != nq
+            {
+                diags.push(Diag::at(
+                    &join_path(path, key),
+                    table.line_of(key),
+                    format!("expected 1 or {nq} entries, found {}", list.len()),
+                ));
+            }
+        }
+        if let Some(omega) = &omega
+            && let Some(i) = omega
+                .iter()
+                .position(|&w| w.partial_cmp(&0.0) != Some(Ordering::Greater))
+        {
+            diags.push(Diag::at(
+                &join_path(path, "omega"),
+                table.line_of("omega"),
+                format!("expected a positive frequency, found {}", omega[i]),
+            ));
+        }
+        let scalar = |g: &Option<Vec<f64>>| g.as_ref().is_none_or(|x| x.len() == 1);
+        if let Some(drives) = &drives {
+            for (k, drive) in drives.iter().enumerate() {
+                let key_path = join_path(&join_path(path, "drive"), &k.to_string());
+                match drive.target {
+                    Target::G(Some(_)) if scalar(&g) => diags.push(Diag::nowhere(
+                        &key_path,
+                        "drive of g.i needs one g per q point",
+                    )),
+                    Target::G(Some(i)) if g.as_ref().is_some_and(|x| i >= x.len()) => diags.push(
+                        Diag::nowhere(&key_path, "drive of g.i beyond the entries of the table"),
+                    ),
+                    Target::G(None) if !scalar(&g) => diags.push(Diag::nowhere(
+                        &key_path,
+                        "drive of g needs a constant g; drive g.i for one q point",
+                    )),
+                    _ => {}
+                }
+            }
+        }
+    }
     if !required {
         return None;
     }
@@ -305,6 +385,7 @@ pub fn read_lattice(
     let valid = |t: &LatticeTerm| t.a < n && t.b < n && t.r.len() == dim;
     Some(LatticeSpec {
         nk,
+        approximation: approximation.unwrap_or_else(|| approximations[0].to_string()),
         lattice,
         basis,
         orbitals,
@@ -317,8 +398,39 @@ pub fn read_lattice(
             .unwrap_or_default(),
         mu: mu.unwrap_or(0.0),
         field,
+        g: if phonons {
+            g.filter(|x| x.len() == 1 || x.len() == nq)
+                .unwrap_or_else(|| vec![0.0])
+        } else {
+            Vec::new()
+        },
+        omega: if phonons {
+            omega
+                .filter(|x| x.len() == 1 || x.len() == nq)
+                .unwrap_or_else(|| vec![1.0])
+        } else {
+            Vec::new()
+        },
         drives: drives.unwrap_or_default(),
     })
+}
+
+/// A float or an array of floats (integers accepted): a scalar becomes a
+/// list of one entry; `None` when not a number or an array, or when an
+/// element is invalid.
+fn scalar_or_array(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Vec<f64>> {
+    match entry.value {
+        Value::Float(_) | Value::Integer(_) => float_value(entry, path, diags).map(|x| vec![x]),
+        Value::Array(_) => float_array(entry, path, diags),
+        _ => {
+            diags.push(Diag::at(
+                path,
+                entry.line,
+                format!("expected float or array, found {}", entry.value.type_name()),
+            ));
+            None
+        }
+    }
 }
 
 /// An array of integers; `None` when not an array or an element is invalid.
@@ -604,17 +716,23 @@ mod tests {
     use super::*;
 
     use crate::config::value::Origin;
+    use crate::model::DriveShape;
 
     use crate::config::toml::parse;
-
-    use crate::model::DriveShape;
 
     /// The spec of the `[lattice]` table of `text`, read in full.
     fn read_spec(text: &str) -> (Option<LatticeSpec>, Vec<Diag>) {
         let root = parse(text).unwrap();
         let table = root.entry("lattice").unwrap().value.as_table().unwrap();
         let mut diags = Vec::new();
-        let spec = read_lattice(table, "lattice", true, &mut diags);
+        let spec = read_lattice(
+            table,
+            "lattice",
+            true,
+            false,
+            LATTICE_APPROXIMATIONS,
+            &mut diags,
+        );
         (spec, diags)
     }
 
@@ -772,13 +890,27 @@ mod tests {
         let root = parse("[lattice]\nnk = [2]\nu = [1.0]\n").unwrap();
         let table = root.entry("lattice").unwrap().value.as_table().unwrap();
         let mut diags = Vec::new();
-        let partial = read_lattice(table, "lattice", false, &mut diags);
+        let partial = read_lattice(
+            table,
+            "lattice",
+            false,
+            false,
+            LATTICE_APPROXIMATIONS,
+            &mut diags,
+        );
         assert!(partial.is_none());
         assert!(diags.is_empty(), "{diags:?}");
         let mut bad = Table::new(Origin::Header);
         bad.push("bogus".to_string(), 3, Value::Integer(1));
         let mut diags = Vec::new();
-        let _ = read_lattice(&bad, "lattice", false, &mut diags);
+        let _ = read_lattice(
+            &bad,
+            "lattice",
+            false,
+            false,
+            LATTICE_APPROXIMATIONS,
+            &mut diags,
+        );
         assert_eq!(diags[0].path, "lattice.bogus");
         assert_eq!(diags[0].line, Some(3));
     }
