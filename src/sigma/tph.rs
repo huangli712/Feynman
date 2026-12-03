@@ -131,6 +131,7 @@ impl TMatrixPH {
     /// The bubble and the self-energy closures of the selected equations:
     /// those of the pair basis when `pair` is given, the on-site ones
     /// otherwise.
+    #[allow(clippy::type_complexity)]
     fn closures<'a>(
         pair: Option<&'a PairLists>,
         bubble_pairs: &'a [Pair],

@@ -74,22 +74,22 @@ enum Channel {
     GW,
 
     /// The particle-particle ladder (`tpp`).
-    TPP,
+    Tpp,
 
     /// The particle-hole ladder (`tph`).
-    TPH,
+    Tph,
 }
 
 /// The three channels, in the order of the tables.
-const CHANNELS: [Channel; 3] = [Channel::GW, Channel::TPP, Channel::TPH];
+const CHANNELS: [Channel; 3] = [Channel::GW, Channel::Tpp, Channel::Tph];
 
 impl Channel {
     /// The name of the `approximation` key.
     fn name(self) -> &'static str {
         match self {
             Channel::GW => "gw",
-            Channel::TPP => "tpp",
-            Channel::TPH => "tph",
+            Channel::Tpp => "tpp",
+            Channel::Tph => "tph",
         }
     }
 }
@@ -224,13 +224,13 @@ fn solve_channel(run: &Run, cluster: &Cluster, channel: Channel) -> (GreenSet, S
             let s = Solved::new(run, &g, &sigma, &|tstp| gw.sigma_hartree_at(tstp).clone());
             (g, s)
         }
-        Channel::TPP => {
+        Channel::Tpp => {
             let mut tpp = KanamoriTPP::new(cluster, nt, dt);
             let (g, sigma) = run.solve(&mut tpp);
             let s = Solved::new(run, &g, &sigma, &|tstp| tpp.sigma_hartree_at(tstp).clone());
             (g, s)
         }
-        Channel::TPH => {
+        Channel::Tph => {
             let mut tph = KanamoriTPH::new(cluster, nt, dt);
             let (g, sigma) = run.solve(&mut tph);
             let s = Solved::new(run, &g, &sigma, &|tstp| tph.sigma_hartree_at(tstp).clone());
@@ -250,13 +250,13 @@ fn solve_density(run: &Run, cluster: &Cluster, channel: Channel) -> (GreenSet, S
             let s = Solved::new(run, &g, &sigma, &|tstp| gw.sigma_hartree_at(tstp).clone());
             (g, s)
         }
-        Channel::TPP => {
+        Channel::Tpp => {
             let mut tpp = TMatrixPP::new(cluster, nt, dt);
             let (g, sigma) = run.solve(&mut tpp);
             let s = Solved::new(run, &g, &sigma, &|tstp| tpp.sigma_hartree_at(tstp).clone());
             (g, s)
         }
-        Channel::TPH => {
+        Channel::Tph => {
             let mut tph = TMatrixPH::new(cluster, nt, dt);
             let (g, sigma) = run.solve(&mut tph);
             let s = Solved::new(run, &g, &sigma, &|tstp| tph.sigma_hartree_at(tstp).clone());

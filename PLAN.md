@@ -426,6 +426,7 @@ P15 收尾后的只读审计发现 5 处交付物缺口、文档漂移和 2 组�
   - `[profile.dev] opt-level = 3`（业主指示“先做 (a) + (b)”）：快速门禁仍是 debug profile（保留 debug-assertions 与溢出检查），比未优化构建快 12–14 倍（`tests/tpp` 12.6 s → 0.89 s，`tests/kanamori` 104.7 s → 8.9 s，`tests/kanamori_ladder` 222 s → 16.8 s），打印的数值到所示位数不变。
   - 测试设计：`tests/kanamori_ladder.rs` 只在 Kanamori 原子上跑（R1 的二聚体比较除外），原因是对基梯子的 `m^3` 成本；Kanamori 原子的 GW 在 RPA 极点附近（半填充 `U = 1`）Matsubara 循环在 `1e-13` 处停滞，报告项在该点用 `1e-12`。
 - 如实记录的近似误差：带 `U` 与 `V` 的二聚体上 TPP 在 `U = 2` 最接近 ED（`N` −1.0%，`E_int` +3.4%），`U = 3` 时 2B 的密度误差最小；Kanamori 原子上两条梯子从 `U = 1` 起落后于 2B（`U = 2` 的 `E_int` 误差：2B +15%，GW +3.1%，TPP +32%，TPH +32%）。
+- 门禁（2026-12-03）：在 HEAD `57b111d`（业主的提交会话于 15:00–15:53 把 P12–P15 与本次补全的工作逐文件提交，共 31 个提交）加上其后的四处门禁修正上运行——`src/sigma/tpp.rs`、`tph.rs` 的 `closures` 加 `#[allow(clippy::type_complexity)]`（clippy `-D warnings` 不接受两个 `impl Fn` 组成的元组类型），`src/sigma/pairs.rs` 补 `// Author` 头行，`tests/kanamori_ladder.rs` 的枚举变体改为 `Tpp`、`Tph`；对照 KadanoffBaym `9ba596d`（`main`，干净树）。`cargo fmt --check` 通过；`cargo clippy --all-targets -- -D warnings` 通过；快速档 `env -u FEYNMAN_TEST_PROFILE cargo test` 431 通过、0 失败、12 忽略，1 min 23 s（P15 收尾时 399 项 7.5 min）；release 档 `FEYNMAN_TEST_PROFILE=release cargo test --release` 431 通过、0 失败，4 min 06 s（含编译）；`cargo doc --no-deps` 无警告。四处门禁修正尚未提交。
 
 ## 附录 A：HODLR 与 QTT 调研结论
 

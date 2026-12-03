@@ -1,6 +1,7 @@
 //
 // Project : QuYuan (曲院)
 // File    : src/sigma/pairs.rs
+// Author  : Li Huang (email: huangli at caep.cn)
 // Purpose : the pair basis of the T-matrix channels
 //
 
