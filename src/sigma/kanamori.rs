@@ -305,6 +305,7 @@ mod tests {
                     mats_max_iter: 200,
                     mix: 1.0,
                     anderson: 5,
+                    mode: Solver::DEFAULT_MODE,
                     start_tol: 1e-13,
                     start_max_iter: 200,
                     step_tol: 1e-13,
@@ -682,7 +683,8 @@ mod tests {
     }
 
     /// Case U6: a cluster with a non-zero `U'` or `J` is rejected by GW,
-    /// TPP and TPH, whose channels are not delivered.
+    /// TPP and TPH of the density-density vertex, whose channels are the
+    /// Kanamori ones (`kanamori_ladder.rs`).
     #[test]
     #[should_panic(expected = "Kanamori")]
     fn gw_rejects_a_kanamori_cluster() {

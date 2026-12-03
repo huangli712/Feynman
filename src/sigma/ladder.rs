@@ -6,10 +6,11 @@
 //
 
 //!
-//! The shared core of the ladder-type approximations (GW, TPP, TPH): the
-//! channel vertex matrices per time step, the Hartree-Fock vertex of the
-//! cluster (`model::Vertex`), the bosonic workspace of the block size,
-//! the VIE2 kernels with the vertex at the time arguments of every block,
+//! The shared core of the ladder-type approximations (GW, TPP, TPH):
+//! the channel vertex matrices per time step (of the block size for the
+//! density channel, of the size of a pair basis for the T-matrix channels
+//! of `pairs.rs`), the source of the Hartree-Fock block (`HartreeFock`),
+//! the bosonic workspace of the block size,
 //! the screening `V X V`, and the three entries of a run (Matsubara,
 //! start-up, propagation) written in terms of two closures: the bubble
 //! (the source of the ladder equation) and the self-energy contraction.
@@ -20,10 +21,12 @@
 //! sign `s` of the channel, `V` at the second argument of a block on the
 //! right and at the first argument on the left (`F^cc = s V Q`), and
 //! forms `W = V X V`; the instantaneous part is the Hartree-Fock block of
-//! the density-density vertex (`docs/theory/vertex.md`, section 2), added
+//! the vertex (`docs/theory/vertex.md`, section 2, or
+//! `docs/theory/kanamori.md`, section 3), added
 //! to `h_eff` and recorded. The workspace is allocated at the first entry
 //! on a block contour of the block size (the grid contour of the tests
 //! carries other block sizes).
+//!
 
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::linalg::DenseMat;
@@ -37,7 +40,7 @@ use kadanoffbaym::vie2::{vie2_mat, vie2_start, vie2_timestep_ws};
 
 use crate::driver::SolverContext;
 use crate::greens::{GreenSet, HamiltonianSet};
-use crate::model::{Cluster, Vertex};
+use crate::model::{BareVertex, Cluster, Vertex};
 use crate::sigma::SolveError;
 
 use crate::greens::SPIN;
@@ -64,6 +67,34 @@ pub(crate) enum Component {
     Lmix,
 }
 
+/// The source of the Hartree-Fock block of a ladder core.
+pub(crate) enum HartreeFock {
+    /// The density-density vertex of the cluster: `model::hartree_fock`.
+    Density(Vertex),
+
+    /// The antisymmetrized bare vertex of the Kanamori interaction:
+    /// `BareVertex::hartree_fock` (`docs/theory/kanamori.md`, section 3).
+    Kanamori(BareVertex),
+}
+
+impl HartreeFock {
+    /// Adds `Sigma^HF` of the step `tstp`, built from the density matrix
+    /// of the block `gb`, to `h_eff[tstp]` of the block and returns the
+    /// block.
+    fn add(&self, tstp: i64, gb: &ContourGreen, hb: &mut TimeFunction) -> DenseMat {
+        match self {
+            HartreeFock::Density(v) => add_hartree(tstp, gb, v.at(tstp), hb),
+            HartreeFock::Kanamori(bare) => {
+                let sh = bare.hartree_fock(tstp, &density_matrix(gb, tstp));
+                for (x, y) in hb.block_mut(tstp).iter_mut().zip(sh.raw()) {
+                    *x += *y;
+                }
+                sh
+            }
+        }
+    }
+}
+
 /// The core of a ladder-type approximation: the per-step records and the
 /// workspace; an approximation adds its bubble and its self-energy
 /// contraction.
@@ -76,9 +107,8 @@ pub(crate) struct LadderCore {
     /// then the Matsubara slot (the initial values).
     pub vertex: Vec<DenseMat>,
 
-    /// The density-density vertex of the cluster, for the Hartree-Fock
-    /// block.
-    hf: Vertex,
+    /// The source of the Hartree-Fock block.
+    hf: HartreeFock,
 
     /// The bosonic workspace; allocated at the first entry.
     pub workspace: Option<Workspace>,
@@ -105,8 +135,8 @@ impl LadderCore {
         }
         u.push((0..n).map(|i| cluster.u_initial(i)).collect());
         let vertex = u.iter().map(|ui| vertex(ui, d)).collect();
-        let hf = Vertex::new(cluster, nt, hstep);
-        LadderCore::assemble(nt, name, d, vertex, hf)
+        let hf = HartreeFock::Density(Vertex::new(cluster, nt, hstep));
+        LadderCore::from_steps(nt, name, d, vertex, hf)
     }
 
     /// The core whose channel vertex is the density-density vertex of the
@@ -114,12 +144,22 @@ impl LadderCore {
     /// and the Hartree-Fock block.
     pub fn from_vertex(cluster: &Cluster, nt: i64, name: &str, vertex: Vertex) -> LadderCore {
         let d = cluster.n_spin_orbitals();
-        LadderCore::assemble(nt, name, d, vertex.blocks().to_vec(), vertex)
+        let (blocks, hf) = (vertex.blocks().to_vec(), HartreeFock::Density(vertex));
+        LadderCore::from_steps(nt, name, d, blocks, hf)
     }
 
-    /// The core of the per-step channel `vertex` and the Hartree-Fock
-    /// vertex `hf`: the records of `nt + 2` steps.
-    fn assemble(nt: i64, name: &str, d: usize, vertex: Vec<DenseMat>, hf: Vertex) -> LadderCore {
+    /// The core of the per-step channel `vertex` (the steps `0..=nt`, then
+    /// the Matsubara slot; a matrix of any block size, the pair basis of a
+    /// T-matrix channel included) and the Hartree-Fock source `hf`: the
+    /// records of `nt + 2` steps for the dense block of the `d`
+    /// spin-orbitals.
+    pub fn from_steps(
+        nt: i64,
+        name: &str,
+        d: usize,
+        vertex: Vec<DenseMat>,
+        hf: HartreeFock,
+    ) -> LadderCore {
         assert!(
             vertex.len() == nt as usize + 2,
             "{name}: the channel vertex needs {} steps, got {}",
@@ -192,7 +232,7 @@ impl LadderCore {
                 self_energy(MATSUBARA, gb, &ws.screened, sb);
             };
             step(ws, gb, sb);
-            last = Some(add_hartree(MATSUBARA, gb, self.hf.at(MATSUBARA), hb));
+            last = Some(self.hf.add(MATSUBARA, gb, hb));
         }
         if let Some(sh) = last {
             self.sigma_h[t_index] = sh;
@@ -243,7 +283,7 @@ impl LadderCore {
             for tstp in 0..=k {
                 screen(tstp, &ws.solution, &self.vertex, &mut ws.screened);
                 self_energy(tstp, gb, &ws.screened, sb);
-                last[tstp as usize] = Some(add_hartree(tstp, gb, self.hf.at(tstp), hb));
+                last[tstp as usize] = Some(self.hf.add(tstp, gb, hb));
             }
         }
         for (tstp, sh) in last.into_iter().enumerate() {
@@ -298,7 +338,7 @@ impl LadderCore {
             );
             screen(tstp, &ws.solution, &self.vertex, &mut ws.screened);
             self_energy(tstp, gb, &ws.screened, sb);
-            last = Some(add_hartree(tstp, gb, self.hf.at(tstp), hb));
+            last = Some(self.hf.add(tstp, gb, hb));
         }
         if let Some(sh) = last {
             self.sigma_h[t_index] = sh;
