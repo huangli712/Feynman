@@ -9,8 +9,8 @@ the acceptance evidence.
 
 | Model | Representation | Approximations (`approximation` key) |
 |---|---|---|
-| Hubbard cluster (`[cluster]`) | dense real-space block, explicit spins | `hf`, `2b`, `gw`, `tpp`, `tph` (non-local bonds `v` with `hf` and `2b`) |
-| Kanamori cluster (`[kanamori]`) | dense block, explicit spins and orbitals | `hf`, `2b` (density-density, spin-flip and pair-hopping terms) |
+| Hubbard cluster (`[cluster]`) | dense real-space block, explicit spins | `hf`, `2b`, `gw`, `tpp`, `tph`, all with the non-local bonds `v` (the ladders in the pair basis) |
+| Kanamori cluster (`[kanamori]`) | dense block, explicit spins and orbitals | `hf`, `2b` (density-density, spin-flip and pair-hopping terms), `gw`, `tpp`, `tph` (`gw` and `tph` screen the density part of the vertex, `tpp` the full vertex) |
 | Lattice (`[lattice]`) | momentum space, one block per k point and spin | `hf`, `2b`, `gw`, `tpp`, `tph` |
 | Holstein lattice (`[holstein]`) | momentum space plus one bosonic mode per q point | `migdal` |
 | Hubbard-Holstein lattice (`[hubbard-holstein]`) | as above | `2b+migdal` (second Born for `U`, Migdal for the phonons) |
@@ -55,7 +55,7 @@ for the acceptance are recorded in `docs/acceptance/`.
 
 ```sh
 cargo build --release            # the binary target/release/feynman
-cargo test                       # the quick profile (debug build)
+cargo test                       # the quick profile (the debug profile, opt-level = 3)
 FEYNMAN_TEST_PROFILE=release cargo test --release   # the release profile
 cargo doc --no-deps              # the rustdoc of the library
 ```
@@ -151,7 +151,8 @@ rounding.
 `cluster-hf.toml`, `cluster-2b.toml`, `cluster-gw.toml`, `cluster-tpp.toml`,
 `cluster-tph.toml`: two sites with hopping `t = 1`, `mu = 1`, and the
 interaction `U: 0 -> 2` switched on at `t = 0`, in the five approximations
-of the cluster (`hf` and `2b` accept bonds `v` as well).
+of the cluster; every approximation takes the bonds `v` as well (the
+ladders in the pair basis, `docs/theory/vertex.md`, section 5).
 
 ```sh
 ./target/release/feynman cluster configs/cluster-2b.toml --threads 4
@@ -176,22 +177,26 @@ conserved through the quench and the energy after it:
 
 ### 2. Kanamori cluster: a two-orbital atom
 
-`kanamori-hf.toml`, `kanamori-2b.toml`: one site with two orbitals,
-`U = 2`, `U' = 1.2`, `J = 0.3`, `mu = 1.5`; no drive, so the run is
-stationary.
+`kanamori-hf.toml`, `kanamori-2b.toml`, `kanamori-tpp.toml`: one site with
+two orbitals, `U = 2`, `U' = 1.2`, `J = 0.3`, `mu = 1.5`; no drive, so the
+run is stationary. `kanamori-tpp` is the particle-particle ladder of the
+full vertex in the pair basis (`docs/theory/kanamori.md`, section 6); the
+keys `gw` and `tph` of `[kanamori]` select the other two channels.
 
 ```sh
 ./target/release/feynman kanamori configs/kanamori-2b.toml --threads 4
+./target/release/feynman kanamori configs/kanamori-tpp.toml --threads 4
 ```
 
 Files: `density.txt` (`t`, `n0`, `n1`), `energy.txt`. Success criteria: exit
-code 0; `N^M = 1.5120040569` (`hf`) and `1.6736422529` (`2b`) on the quick
-grid; the drifts below the thresholds:
+code 0; `N^M = 1.5120040569` (`hf`), `1.6736422529` (`2b`) and
+`1.6674127474` (`tpp`) on the quick grid; the drifts below the thresholds:
 
 | config | quick preset: \|dN\|/N, \|dE\|/N (time, debug) | release preset: \|dN\|/N, \|dE\|/N (time) |
 |---|---|---|
 | `kanamori-hf` | 4.8e-15, 7.5e-15 (6.5 s) | 8.4e-14, 1.3e-13 (7.1 s) |
 | `kanamori-2b` | 6.4e-6, 4.0e-4 (5.1 s) | 3.4e-6, 3.7e-6 (8.0 s) |
+| `kanamori-tpp` | 3.7e-5, 2.2e-4 (1.9 s, release binary) | 2.2e-6, 1.4e-6 (31.9 s) |
 
 ### 3. Lattice in momentum space: interaction quench and laser pulse on the 4 x 4 square lattice
 
@@ -327,10 +332,21 @@ stated; `PLAN.md` section 6.4 has the full table):
 | approximation | size | `nt`/`ntau` | time | peak memory |
 |---|---|---|---|---|
 | GW, TPP, TPH, 2B (`U` and `V`) | cluster dimer (`d = 4`) | 40/64 | 0.6-2.3 s | 14-25 MB |
+| TPP, TPH with `U` and `V` (pair basis) | cluster dimer (`m` = 6 and 12 pairs) | 40/64 | 1.9 s, 9.1 s | 22 MB, 64 MB |
+| TPH with `U` and `V` (pair basis) | four-site chain (`m` = 32 pairs) | 40/64 | 176 s | 415 MB |
+| GW, TPP, TPH Kanamori (pair basis) | two-orbital atom (`m` = 6 and 12 pairs) | 40/64 | 2.8 s, 3.0 s, 13.5 s | 14-63 MB |
+| TPP, TPH Kanamori (pair basis) | two-orbital dimer (`m` = 12 and 24 pairs) | 40/64 | 15.6 s, 102 s | 77 MB, 243 MB |
 | 2B Kanamori | two-orbital dimer (`d = 8`) | 40/64 | 7.5 s | 24.5 MB |
 | GW | 8 x 8 k points | 400/400 | 17.8 min (7.1 min with 4 threads, 2.51x) | 5.84 GB |
 | GW | 12 x 12 k points | 400/400 | > 1 h single thread | 13.1 GB |
 | TPP, TPH, Migdal, Hubbard-Holstein | 4 x 4 k points | 100/100 | 9.6-12.1 s | 91-121 MB |
+
+The ladders with bonds and the Kanamori ladders run in the pair basis,
+whose cost grows as the cube of the number of pairs `m` per Matsubara
+iteration (`docs/acceptance/p7-cases.md`, section 3, and `p8-cases.md`,
+section 5, where the four-site Kanamori chains with 24 and 48 pairs take
+18.5 s and 110 s on the quick grid); the inputs of these rows are the
+files of `configs/scale/`.
 
 The first target of the plan, 16 x 16 k points at `nt` about 1000, needs
 about 29 GB for the contours alone and has not been run here (the machine
@@ -359,12 +375,14 @@ rustdoc of every module states the conventions; the equations are in
 
 ## Tests
 
-Two numerical profiles share the same test code: the quick profile (debug
-build, coarse grids, `cargo test`) and the release profile
+Two numerical profiles share the same test code: the quick profile (the
+debug profile with `[profile.dev] opt-level = 3`, coarse grids,
+`cargo test`) and the release profile
 (`FEYNMAN_TEST_PROFILE=release cargo test --release`, the production
 grids); each profile freezes its own thresholds in the case tables of
 `docs/acceptance/`. The suites cover the conservation laws and the analytic
-limits (`cluster`, `lattice`, `holstein`, `oneshot`), the exact
+limits (`cluster`, `lattice`, `holstein`, `oneshot`, `vertex`,
+`kanamori_ladder`), the exact
 diagonalization at zero coupling and the approximation-error curves at
 finite coupling (`kanamori`, `spectrum`, `docs/acceptance/approximation-error/`),
 the golden standards (`tests/golden/`, regenerated only with the consent of
@@ -375,9 +393,9 @@ the owner), the thread equivalence (`threading`), the binary (`cli`,
 
 - `PLAN.md`: the plan, the conventions (appendix C: configuration, summary,
   exit codes) and the measured table of section 6.4.
-- `docs/theory/`: `hf.md`, `born2.md`, `gw.md`, `vertex.md`, `kanamori.md`,
-  `kpoint_ladder.md`, `lattice.md`, `threading.md`, `migdal.md`,
-  `oneshot.md`, `spectrum.md`.
+- `docs/theory/`: `hf.md`, `born2.md`, `gw.md`, `vertex.md`, `tpp.md`,
+  `tph.md`, `kanamori.md`, `kpoint_ladder.md`, `lattice.md`, `threading.md`,
+  `migdal.md`, `oneshot.md`, `spectrum.md`.
 - `docs/acceptance/`: the case table of every stage (`p1-cases.md` to
   `p14-cases.md`), the golden standards (`golden.md`), the comparison with
   the examples of KadanoffBaym (`kb-comparison.md`) and the approximation

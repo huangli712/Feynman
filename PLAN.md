@@ -206,12 +206,14 @@ feynman/
 - **任务**：`model/vertex.rs`。把在位 `U` 与非局域 `V_ij` 统一成一个密度-密度型顶角矩阵，作为 P8、P9 共用的顶角约定；把 HF、2B、GW 改为经由顶角矩阵收缩。TPP、TPH 在非局域顶角下的通道定义（对空间的指标结构、直接与交换、是否限制在位对）先写进理论文档草案交用户审，获批后实现，未获批的通道只暂停该通道，本阶段其余部分照常验收。更新理论文档；金标准。
 - **验收**：`V = 0` 时与 P3–P6 的结果一致（走原算术路径时逐位一致，否则到 10⁻¹²；只对本阶段交付的通道做，已实现的分支各有独立的代数约化检查）；只有 `V` 时在含交换项的参数点上守恒律成立；弱耦合标度正确；交付已批准并实现的通道清单和相应的可跑规模（含工作区的峰值内存）并更新 6.4；金标准回归通过。
 - **依赖**：P6。
+- **补全（2026-12-03，第 9 节）**：TPP、TPH 的非局域通道在对基（`src/sigma/pairs.rs`）中交付：`TMatrixPP`、`TMatrixPH` 在带 `V_ij` 键时走对基梯子，否则走 P6 的在位算术；通道定义在 `docs/theory/vertex.md` 第 5 节，用例与数字在 `docs/acceptance/p7-cases.md`，可跑规模在 6.4。
 
 ### P8 多轨道 Kanamori
 
 - **任务**：顶角扩展到标准 Kanamori 的四类项（在位 `U`、`U'`、自旋翻转 `J`、对跃迁 `J`）。HF 与 2B 由同一个反对称裸顶角导出；GW、TPP、TPH 的通道投影与闭合方式先写理论文档草案交用户审，获批后实现，未获批的通道只暂停该通道，本阶段其余部分照常验收。`docs/theory/kanamori.md`；精确对角化模块扩展到 Kanamori；金标准。
 - **验收**：单轨道时与 Hubbard 的结果一致到 10⁻¹²；`J = 0` 时退化为密度-密度型（只对 P7 交付了的对应通道做轨迹比较，其余通道用顶角层面的 `J = 0` 约化检查）；弱耦合标度；守恒律；1–2 格点乘 2 轨道的小团簇报告与精确对角化的近似误差曲线；交付已批准并实现的通道清单和各通道的可跑规模（含工作区的峰值内存）并更新 6.4；金标准回归通过。
 - **依赖**：P7。
+- **补全（2026-12-03，第 9 节）**：`KanamoriGW`、`KanamoriTPP`、`KanamoriTPH`（`src/sigma/kanamori_ladder.rs`）交付，`[kanamori] approximation` 取 `gw | tpp | tph`；通道定义在 `docs/theory/kanamori.md` 第 6 节，用例 `tests/kanamori_ladder.rs` 与数字在 `docs/acceptance/p8-cases.md` 第 4 节（`J = 0` 的轨迹比较对三个通道、原子与二聚体都做；误差曲线为报告项），可跑规模在 6.4。
 
 ### P9 k 空间晶格模型（单线程）
 
@@ -260,14 +262,14 @@ feynman/
 | 表示 × 顶角 | 支持的近似 |
 |---|---|
 | 团簇，在位 `U` | HF、2B、GW、TPP、TPH |
-| 团簇，在位 `U` 加非局域 `V_ij` | HF、2B、GW；TPP、TPH 以 P7 验收时已批准并实现的通道清单为准 |
-| 团簇，Kanamori | HF、2B；GW、TPP、TPH 以 P8 验收时已批准并实现的通道清单为准 |
+| 团簇，在位 `U` 加非局域 `V_ij` | HF、2B、GW、TPP、TPH（TPP、TPH 为对基梯子，P7 补全） |
+| 团簇，Kanamori | HF、2B、GW、TPP、TPH（GW、TPP、TPH 为 P8 补全） |
 | 晶格，在位 `U(q)` | HF、2B、GW、TPP、TPH |
 | 晶格，在位 `U(q)` 加非局域 `V(q)` | HF、GW（P13 定版：k 空间 2B 只取在位 `U(q)`，带 `V(q)` 的晶格被该近似拒绝） |
 | 晶格，Holstein | Migdal |
 | 晶格，Hubbard-Holstein | 2B 加 Migdal |
 
-不支持：团簇 Migdal、团簇 Hubbard-Holstein、晶格 Kanamori，以及 P7、P8 中未获批的通道。
+不支持：团簇 Migdal、团簇 Hubbard-Holstein、晶格 Kanamori（P7、P8 的通道已在补全中全部交付）。补全的通道没有专门的 one-shot 用例，P13 的用例集不变：one-shot 模式经通用的 `SelfEnergy` 路径对它们可运行（二进制冒烟：带 `V` 的 TPH 与 Kanamori 的四个通道退出码 0）。
 
 - **验收**：与自洽结果比较时按通道写明共同的微扰阶，只比较到该阶（HF 的反馈在 `U²` 就可能不同）；所有相互作用耦合（`U`、`V`、`J`、`g`）为零时与自由解一致；Matsubara 部分只调用一次 `dyson_mat`、实时部分没有反馈，各有检验；bare Hubbard 原子（半填充、Hartree 扣除约定下 `G0 = 1/z`）的自能与解析的 `U²/(4z)` 一致，参考约定见理论文档。
 - **依赖**：P8–P12。
@@ -351,6 +353,13 @@ P13 依赖 P8–P12；P14 依赖 P12；P15 依赖全部。P11 还直接依赖 P6
 | TPH | 稠密自旋块（d = 4，二聚体） | 在位 `U`，自旋对角的 `d x d` 顶角矩阵 | 2 格点 | 同 TPP | 40/64 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `FEYNMAN_TEST_PROFILE=release cargo test --release --test tph golden_tph_chain_quench_converges`，同上 | 2.0 s | 14.3 MB | KadanoffBaym `9ba596d` | 是（P6） |
 | 2B（`U` 与 `V_ij`） | 稠密自旋块（d = 4，二聚体） | 在位 `U` 加键 `V_ij`，稠密 `d x d` 顶角矩阵 | 2 格点 | 驱动器 `G`、`Σ` 各 1 条 4×4 轮廓；2B 工作区 2 条玻色 4×4 轮廓（`P`、`W`） | 40/64 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `FEYNMAN_TEST_PROFILE=release cargo test --release --test vertex golden_with_v_converges`，峰值驻留由 `/usr/bin/time -v` 读出（含测试框架） | 0.6 s | 24.8 MB | KadanoffBaym `9ba596d` | 是（P7） |
 | 2B（Kanamori `U`、`U'`、`J`） | 稠密自旋块（d = 8，双轨道二聚体） | 多轨道 Kanamori 顶角，反对称化四指标元组（80 个） | 2 格点 × 2 轨道 | 驱动器 `G`、`Σ` 各 1 条 8×8 轮廓；日落核无工作区 | 40/64 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `FEYNMAN_TEST_PROFILE=release cargo test --release --test kanamori p_kanamori_dimer_run -- --nocapture`，峰值驻留由 `/usr/bin/time -v` 读出（含测试框架），耗时取三次的最小（机器负载不定） | 7.5 s（Matsubara 28 次迭代 2.7 s，传播每步 7–8 次校正 5.0 s） | 24.5 MB | KadanoffBaym `9ba596d` | 是（P8） |
+| TPP（`U` 与 `V_ij`，对基） | 稠密自旋块（d = 4，二聚体） | 在位 `U` 加键 `V_ij`；带键的粒子-粒子对基（无序对），6 × 6 | 2 格点 | 驱动器 `G`、`Σ` 各 1 条 4×4 轮廓；梯子核心工作区 5 条玻色 6×6 轮廓加 VIE2 工作区 | 40/64 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | 二进制：`/usr/bin/time -v ./target/release/feynman cluster configs/scale/p7-dimer-tpp.toml --threads 1`（`U = V = 0.5`、`t = 1`、`mu = 1`、无驱动；峰值驻留含二进制进程本身） | 1.9 s | 21.7 MB | KadanoffBaym `9ba596d` | 是（P7 补全） |
+| TPH（`U` 与 `V_ij`，对基） | 稠密自旋块（d = 4，二聚体） | 同上；带键的粒子-空穴对基（有序对），12 × 12 | 2 格点 | 驱动器同上；梯子核心工作区 5 条玻色 12×12 轮廓加 VIE2 工作区 | 40/64 | 4 | 1 | 同上 | 二进制：`/usr/bin/time -v ./target/release/feynman cluster configs/scale/p7-dimer-tph.toml --threads 1`，参数同上 | 9.1 s | 63.6 MB | KadanoffBaym `9ba596d` | 是（P7 补全） |
+| TPP（`U` 与 `V_ij`，对基） | 稠密自旋块（d = 8，四格点链） | 同上；对基 16 × 16 | 4 格点 | 驱动器 `G`、`Σ` 各 1 条 8×8 轮廓；梯子核心工作区 5 条玻色 16×16 轮廓加 VIE2 工作区 | 40/64 | 4 | 1 | 同上 | 二进制：`/usr/bin/time -v ./target/release/feynman cluster configs/scale/p7-chain4-tpp.toml --threads 1`（`U = 1`、最近邻 `V = 0.5`、`t = 1`、`mu = 1`、无驱动） | 26.7 s | 120 MB | KadanoffBaym `9ba596d` | 是（P7 补全） |
+| TPH（`U` 与 `V_ij`，对基） | 稠密自旋块（d = 8，四格点链） | 同上；对基 32 × 32 | 4 格点 | 驱动器同上；梯子核心工作区 5 条玻色 32×32 轮廓加 VIE2 工作区 | 40/64 | 4 | 1 | 同上 | 二进制：`/usr/bin/time -v ./target/release/feynman cluster configs/scale/p7-chain4-tph.toml --threads 1`，参数同上 | 176 s | 415 MB | KadanoffBaym `9ba596d` | 是（P7 补全） |
+| GW、TPP、TPH（Kanamori，对基） | 稠密自旋块（d = 4，双轨道原子） | 多轨道 Kanamori 顶角；GW 取密度部分的 4 × 4 矩阵，TPP 取完整反对称顶角的 6 × 6 对基，TPH 取密度部分对角的 12 × 12 对基 | 1 格点 × 2 轨道 | 驱动器 `G`、`Σ` 各 1 条 4×4 轮廓；工作区各 5 条玻色轮廓（块 4×4、6×6、12×12）加 VIE2 工作区 | 40/64 | 4 | 1 | 同上 | 二进制：`/usr/bin/time -v ./target/release/feynman kanamori configs/scale/p8-atom-{gw,tpp,tph}.toml --threads 1`（`U = 2`、`U' = 1.2`、`J = 0.3`、`mu = 1.5`、无驱动） | 2.8 s、3.0 s、13.5 s | 14.4 MB、22.2 MB、63.2 MB | KadanoffBaym `9ba596d` | 是（P8 补全） |
+| TPP、TPH（Kanamori，对基） | 稠密自旋块（d = 8，双轨道二聚体） | 同上；对基 12 × 12 与 24 × 24 | 2 格点 × 2 轨道 | 驱动器 `G`、`Σ` 各 1 条 8×8 轮廓；工作区 5 条玻色轮廓（块 12×12、24×24）加 VIE2 工作区 | 40/64 | 4 | 1 | 同上 | 二进制：`/usr/bin/time -v ./target/release/feynman kanamori configs/scale/p8-dimer-{tpp,tph}.toml --threads 1`（跃迁 `t = 1`，其余同上）；同一二聚体的 GW（`p8-dimer-gw`）为 28.4 s、46.6 MB | 15.6 s、102 s | 76.9 MB、243 MB | KadanoffBaym `9ba596d` | 是（P8 补全） |
+| TPP、TPH（Kanamori，对基） | 稠密自旋块（d = 16，双轨道四格点链） | 同上；对基 24 × 24 与 48 × 48 | 4 格点 × 2 轨道 | 驱动器 `G`、`Σ` 各 1 条 16×16 轮廓；工作区 5 条玻色轮廓（块 24×24、48×48）加 VIE2 工作区 | 20/24 | 2 | 1 | 同上 | 二进制：`/usr/bin/time -v ./target/release/feynman kanamori configs/scale/p8-chain4-{tpp,tph}.toml --threads 1`（quick 网格；release 网格未测） | 18.5 s、110 s | 75.1 MB、237 MB | KadanoffBaym `9ba596d` | 是（P8 补全，缩小配置） |
 | GW（k 空间） | 动量空间，每个 k 点两个 1×1 自旋块 | 在位 `U` | 8×8 k 网格（64 个 k 点，二维平方格）。测量用例 16×16 按预检降档：16×16 需约 23.3 GB，超过测量时机器可用的 18 GB（30 GB 中 12 GB 被其它进程占用）；12×12 实测峰值 13.1 GB、单线程超过 1 小时（第 195 步时 34.5 min）。8×8 是 P9、P10 共用的替代配置 | 驱动器 `G`、`Σ` 各 2 条标量轮廓；GW 工作区 7 条玻色标量轮廓（`P`、`F_s`、`F_s^cc`、`S`、`F_d`、`F_d^cc`、`W`）加原胞周期规范的 `G` 副本 2 条，共 13 条/k 点（实测 91 MB/k 点），另有共享的 VIE2 与 Dyson 工作区 | 400/400 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `scripts/lattice-bench`：`/usr/bin/time -v ./target/release/lattice-bench 8 400 400 4 gw` | 10.5 min | 5.84 GB | KadanoffBaym `9ba596d` | 是（P9，降档配置） |
 | GW（k 空间，4 线程） | 同上 | 在位 `U` | 同上（P9、P10 共用的 8×8 替代配置） | 同上；Dyson 工作区每块一个（与单线程相同），VIE2 工作区每个 k 块区段一个 | 400/400 | 4 | 4 | Intel Core Ultra 5 125H（4 个 P 核 × 2 线程加 10 个 E 核线程，共 18 逻辑核，30 GB） | `scripts/lattice-bench`：`/usr/bin/time -v ./target/release/lattice-bench 8 400 400 4 gw 4`，校正循环 `step_tol = 1e-10`（400 步网格上 `1e-12` 处在舍入地板）；单线程基线用同一配置、同一设置重测 | 7.1 min（Matsubara + 启动 84.6 s，传播 340.2 s、1572 次校正）；单线程基线 17.8 min（266.4 s，800.3 s），同一组 1572 次校正；加速比 2.51×（Matsubara + 启动 3.15×，传播 2.35×）；驱动器串行部分 1.8 s | 5.84 GB（与单线程相同） | KadanoffBaym `9ba596d` | 是（P10，降档配置）。测量时机器有约 5 个核的其它负载；同机同时的纯算术微基准 2/4 线程只有 1.4×/1.95×，加速比受全核频率与后台负载限制，不是循环的串行部分 |
 | TPP（k 空间） | 动量空间，每个 (q, 自旋) 一个 s×s 玻色块（单点原胞 s = 1） | 在位 `U(q) = U`（动量守恒近似；非局域 `V(q)` 的梯子通道不交付，带 `V` 的格子被拒绝） | 4×4 k 网格（16 个 k 点，二维平方格）。按用户要求缩小规模：不跑 P9/P10 的 8×8、400/400 配置 | 驱动器 `G`、`Σ` 各 2 条标量轮廓；梯子核心工作区 5 条玻色标量轮廓（`Φ`、`F`、`F^cc`、`T`、`W`）加原胞周期规范的 `G` 副本 2 条，共 13 条/k 点，另有每块区段一个的 VIE2 与每块一个的 Dyson 工作区 | 100/100 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `scripts/lattice-bench`：`/usr/bin/time -v ./target/release/lattice-bench 4 100 100 4 tpp 1` | 10.3 s（Matsubara + 启动 6.2 s，18 + 9 次迭代；传播 4.1 s，397 次校正） | 105 MB | KadanoffBaym `9ba596d` | 是（P11，缩小配置） |
@@ -364,6 +373,7 @@ P13 依赖 P8–P12；P14 依赖 P12；P15 依赖全部。P11 还直接依赖 P6
 | 2B one-shot（k 空间） | 同上 | 同上 | 同上 | 驱动器 `G0`、`G`、`Σ` 各 2 条标量轮廓；2B 工作区同上 | 20/32 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | 二进制：`/usr/bin/time -v ./target/release/feynman lattice configs/lattice-oneshot.toml --threads 1`（`mode = "one-shot"`） | 0.09 s | 7.2 MB | KadanoffBaym `9ba596d` | 是（P15） |
 
 - P15 汇总（已验证可跑的配置，全部对照 KadanoffBaym `9ba596d`）：团簇（稠密自旋块 `d = 4` 到 `8`）在 40/64、阶数 4 下为 0.6–7.5 s、14–25 MB；动量空间 4×4 k 点在 100/100、阶数 4 下为 9.6–12.1 s、91–121 MB（TPP、TPH、Migdal、Hubbard-Holstein）；8×8 k 点在 400/400、阶数 4 下 GW 为 17.8 min 单线程、7.1 min 四线程（2.51×）、5.84 GB，是实测完成的最大配置；12×12 在 400/400 下需 13.1 GB、单线程超过 1 小时；16×16 在 400/400 的预检约 23.3 GB，超过测量时可用的 18 GB，未实测。计划的第一优先 16×16 配 `nt ≈ 1000`（下限约 29 GB，见上表）未实测：需要至少 50 GB 可用内存。耗时随 `nt`、`ntau`、k 点数与阶数增长；内存与 k 点数成正比、与 `(nt + 1)(nt + 2) + (ntau + 1)(nt + 2)` 成正比，多线程不减少内存。P15 新增的五行由二进制在 quick 网格上测得（`configs/` 的示例，单线程），峰值驻留含二进制进程本身。
+- 补全（2026-12-03）新增的七行：对基梯子的成本随对数 `m` 的三次方增长（梯子的 Matsubara 解 `vie2_mat` 在每次自洽迭代中做 13 次频域求解，每次是 `m × m` 的矩阵运算），带 `U` 与 `V` 的二聚体 TPP/TPH 在 40/64、阶数 4 下为 1.9 s / 9.1 s、22 / 64 MB，四格点链的 TPH（32 对）为 176 s、415 MB；Kanamori 原子的 GW/TPP/TPH 为 2.8 s / 3.0 s / 13.5 s、14–63 MB，Kanamori 二聚体的 TPP/TPH（12、24 对）为 15.6 s / 102 s、77 / 243 MB。输入在 `configs/scale/`。对基维数：粒子-粒子为带键的无序对数（每个格点 1 个在位对、每条键 4 个），粒子-空穴为带键的有序对数（在位 2 个、每条键 8 个）；双轨道 Kanamori 格点为 6 与 12。
 - 测量用例与降档规则：P9、P10 用同一个明确命名的测量用例（16×16、`nt = 400`）。分配前先按含工作区的峰值内存预检；预检超过预算时记录预检结果，并改测双方约定的缩小配置；发生降档时 P9、P10 用同一个替代配置，若只有 P10 的线程预检超预算，就在 P10 的缩小配置上重跑单线程基线，再报加速比。实测表里稠密自旋块的行要记下块维度。24 自旋轨道只作为输入边界验收，逐近似的可跑规模另列。
 - 多线程只缩短时间，不减少内存；每个线程另有独立的工作区。
 - 多轨道时 `d²` 指单条稠密轮廓的载荷，`d³` 指一次稠密矩阵乘；对空间的历史与收缩另有系数。
@@ -405,7 +415,17 @@ P15 收尾后的只读审计发现 5 处交付物缺口、文档漂移和 2 组�
 - k 空间 TPP、TPH 的近似误差曲线（P11 验收）：`tests/lattice.rs` 的 R15，表在 `docs/acceptance/approximation-error/p11/`，`docs/acceptance/p11-cases.md`。
 - 与 KadanoffBaym 示例对照的归档输入（6.2）：四个对照脚本的输入归档在 `scripts/<脚本>/inputs/`，每个耦合两份命名输入（quick 与 release 测试参数集），共 16 份；脚本以命令行参数选择参数集，两套参数下的偏差记在 `docs/acceptance/kb-comparison.md`。
 - 文档漂移：`docs/acceptance/p1-cases.md` 的 L、M 两行改为实际的测试名；`docs/acceptance/p9-cases.md` 的 L1 与附录 C.2 的 k 网格约定改为实际约定（`k = Σ_i m_i b_i / N_i`，Γ 在索引 0）；6.4 删去占位行。
-- P7 的 TPP/TPH（非局域 `V_ij`）与 P8 的 Kanamori GW/TPP/TPH：方程草案交用户审批后实现，结果记在本节与 P7、P8、P13 和 C.2 中。
+- P7 的 TPP/TPH（非局域 `V_ij`）与 P8 的 Kanamori GW/TPP/TPH：**已交付（2026-12-03）**。通道定义：`docs/theory/vertex.md` 第 5 节（对基：带键的粒子-粒子无序对与粒子-空穴有序对，对角梯格 `V_ab`，反对称对泡）与 `docs/theory/kanamori.md` 第 6 节（GW 取密度部分 `W_ab`；TPP 以完整反对称顶角为梯格；TPH 以密度部分的对角为梯格，自旋翻转与对跃迁只经 Hartree-Fock 块起作用）。实现：`src/sigma/pairs.rs`、`src/sigma/kanamori_ladder.rs`、`TMatrixPP`/`TMatrixPH` 的对基路径、`[kanamori] approximation = gw | tpp | tph`、示例 `configs/kanamori-tpp.toml`。验证与数字：`docs/acceptance/p7-cases.md`（U7–U9、S'、C、C' 的梯子行、E 表、P'）与 `p8-cases.md` 第 4 节（U11–U16、R1–R3、S、C、W、E）。方案文件 `.omo/plans/p7p8-channels.md`。
+- 决策记录（2026-12-03）：
+  - 评审授权：业主指示“方案你自己评审，自己决策，不用经过我的同意”，并要求用极端/简化的模型（`U = 0`、`J = 0` 等）验证、方案送 Momus 审查；评审按既定范围只找阻塞性与颠覆性问题。
+  - Oracle 评审（通道定义草案）：TPP/TPH 的符号与因子、闭合线的指标顺序、二阶直接项、VIE2 伴随关系、守恒骨架，以及 Kanamori 的 `±J` 矩阵元与 HF 的一次计数均成立；指出三处表述并已改正：TPH 退化到 P6 的极限只对自旋分块对角的 `G` 成立；Kanamori 密度部分 `W_ab` 的分段定义漏了反向的在位项、并错把 `U'` 推到不同格点；自旋翻转与对跃迁在 HF 中经由同自旋轨道相干元起作用，不是恒为零（`kanamori.md` 第 3 节同一句一并改正，单元测试 `hartree_fock_carries_the_hund_coupling`）。
+  - Momus 评审（四轮）：前三轮的七个阻塞项（测试与示例的注册顺序、L7 的自旋分块对角条件、R1 守恒硬门及其与 Kanamori TPH 的联动、`approximation_names` 的拒绝断言、文件步骤作为同一阶段内的编辑顺序、R1 回退时 L11 的 `tph` 列）已并入方案；第四轮“无阻塞问题”。
+  - 原型验证：`V = 0` 时对基梯子与 P6 在位路径之差为 `8.9e-18`（pp）与 `6.9e-18`（ph）；`U + V` 同比例缩放时与第二 Born（pp）、GW（ph）之差按 `s^3` 下降。
+  - R1 守恒硬门通过：带 `V` 的 TPH 在淬火后的漂移与 2B、GW 同量级（`docs/acceptance/p7-cases.md`），通道交付。
+  - `NFIXPOINT = 12` 不动：实测 Matsubara 阶段约 92% 的成本来自梯子 Matsubara 解的 12 次预条件残差修正，业主决定保留（为 Matsubara 分量的精度所选）；测试速度改由测试设计与下面的 profile 设置解决。
+  - `[profile.dev] opt-level = 3`（业主指示“先做 (a) + (b)”）：快速门禁仍是 debug profile（保留 debug-assertions 与溢出检查），比未优化构建快 12–14 倍（`tests/tpp` 12.6 s → 0.89 s，`tests/kanamori` 104.7 s → 8.9 s，`tests/kanamori_ladder` 222 s → 16.8 s），打印的数值到所示位数不变。
+  - 测试设计：`tests/kanamori_ladder.rs` 只在 Kanamori 原子上跑（R1 的二聚体比较除外），原因是对基梯子的 `m^3` 成本；Kanamori 原子的 GW 在 RPA 极点附近（半填充 `U = 1`）Matsubara 循环在 `1e-13` 处停滞，报告项在该点用 `1e-12`。
+- 如实记录的近似误差：带 `U` 与 `V` 的二聚体上 TPP 在 `U = 2` 最接近 ED（`N` −1.0%，`E_int` +3.4%），`U = 3` 时 2B 的密度误差最小；Kanamori 原子上两条梯子从 `U = 1` 起落后于 2B（`U = 2` 的 `E_int` 误差：2B +15%，GW +3.1%，TPP +32%，TPH +32%）。
 
 ## 附录 A：HODLR 与 QTT 调研结论
 
@@ -478,7 +498,7 @@ elements = [{ k = 0, spin = 0, i = 0, j = 0 }]  # 可选，内联表数组（P15
 
 ```toml
 [cluster]
-approximation = "hf"                     # 可选：hf | 2b | gw | tpp | tph；缺省 hf（P15）
+approximation = "hf"                     # 可选：hf | 2b | gw | tpp | tph；缺省 hf（P15）；带 v 键时五个近似都可用，梯子走对基（P7 补全）
 sites = 2                              # 可选，整数 >= 1；缺省 1
 orbitals = 1                           # 可选，整数 >= 1；缺省 1
 onsite = [0.0, 0.0]                    # 可选，每个 site-orbital 一个浮点；缺省全 0
@@ -501,7 +521,7 @@ site-orbital 指标为 `site * orbitals + orbital`；`hopping.k`、`v.k` 按文�
 
 ```toml
 [kanamori]
-approximation = "hf"                     # 可选：hf | 2b；缺省 hf（P15）
+approximation = "hf"                     # 可选：hf | 2b | gw | tpp | tph；缺省 hf（P15；gw、tpp、tph 为 P8 补全）
 up = [1.2, 1.2]                          # 可选，每个 site-orbital 一个浮点；缺省全 0
 j = [0.3, 0.3]                           # 可选，每个 site-orbital 一个浮点；缺省全 0
 ```

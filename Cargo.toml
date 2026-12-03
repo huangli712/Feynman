@@ -12,6 +12,12 @@ kadanoffbaym = { path = "../KadanoffBaym" }
 name = "feynman"
 path = "src/app/feynman.rs"
 
+# the quick gate (`cargo test`) runs the debug profile with the assertions
+# on: without optimization the ladders spend most of their time in the
+# Matsubara solve
+[profile.dev]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "thin"
