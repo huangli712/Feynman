@@ -1,0 +1,384 @@
+# Feynman
+
+Nonequilibrium many-body perturbation theory on the Kadanoff-Baym contour,
+written in Rust on top of the numerical kernels of
+[KadanoffBaym](https://github.com/huangli712/KadanoffBaym): two-time Green's functions solved
+self-consistently (or in a one-shot mode) for clusters and lattices, with
+conservation laws, exact diagonalization and numerical golden standards as
+the acceptance evidence.
+
+| Model | Representation | Approximations (`approximation` key) |
+|---|---|---|
+| Hubbard cluster (`[cluster]`) | dense real-space block, explicit spins | `hf`, `2b`, `gw`, `tpp`, `tph` (non-local bonds `v` with `hf` and `2b`) |
+| Kanamori cluster (`[kanamori]`) | dense block, explicit spins and orbitals | `hf`, `2b` (density-density, spin-flip and pair-hopping terms) |
+| Lattice (`[lattice]`) | momentum space, one block per k point and spin | `hf`, `2b`, `gw`, `tpp`, `tph` |
+| Holstein lattice (`[holstein]`) | momentum space plus one bosonic mode per q point | `migdal` |
+| Hubbard-Holstein lattice (`[hubbard-holstein]`) | as above | `2b+migdal` (second Born for `U`, Migdal for the phonons) |
+
+Every approximation is documented in `docs/theory/` (equations, index
+conventions, `i` factors) and validated in `docs/acceptance/` (case tables
+with the measured numbers and the frozen thresholds).
+
+## Relation to KadanoffBaym and NESSi
+
+Feynman calls the library [KadanoffBaym](../KadanoffBaym) for everything
+numerical: the contour storage (`ContourGreen`, `TimeFunction`), the
+Dyson and VIE2 solvers of the Matsubara component, the start-up block and the
+time steps, the convolutions, the differentiation and integration weights and
+the text format of the Green's functions. KadanoffBaym ports the algorithms
+of the C++ library NESSi; in particular the start-up convention of the lesser
+convolution (the diagonal block of the start-up block taken as the adjoint)
+is inherited from NESSi 2.0, and Feynman's residuals are built from the same
+partial kernels (see `docs/theory/` and the remarks in
+`KadanoffBaym/src/convolution`).
+
+Feynman adds what the library leaves to its examples: the typed TOML
+configuration and the command line, the driver (the Matsubara, start-up and
+propagation loops with residual checks, Anderson acceleration and the one-shot
+mode), the approximations in their explicit-spin form (clusters) and in
+momentum space (lattices), the Kanamori and electron-phonon vertices, the
+observables (densities, energies and their conservation diagnostics, bond
+and total currents, phonon observables, the time-resolved spectral
+function), an exact-diagonalization reference module, and the acceptance
+suite (conservation laws, analytic limits, exact diagonalization at zero
+coupling, golden standards, thread equivalence).
+
+`scripts/` holds the report-only comparisons with the examples of
+KadanoffBaym (`chain_2b`, `chain_gw`, `chain_tpp`, `gw`) and the
+cross-check of the exact diagonalization against nQIST;
+`docs/acceptance/kb-comparison.md` collects the outcome.
+
+## Build
+
+KadanoffBaym is a path dependency at `../KadanoffBaym`; the versions used
+for the acceptance are recorded in `docs/acceptance/`.
+
+```sh
+cargo build --release            # the binary target/release/feynman
+cargo test                       # the quick profile (debug build)
+FEYNMAN_TEST_PROFILE=release cargo test --release   # the release profile
+cargo doc --no-deps              # the rustdoc of the library
+```
+
+The four gates of every stage are `cargo fmt --check`,
+`cargo clippy --all-targets -- -D warnings`, the quick test suite and the
+release test suite.
+
+## The binary
+
+```
+feynman <cluster|lattice|holstein|hubbard-holstein|kanamori> <config.toml>
+        [--profile quick|release] [--threads N] [--output-dir DIR] [--dry-run]
+```
+
+The binary prints the summary of the effective configuration (appendix C.6 of
+`PLAN.md`: the model, the preset, the approximation, the solver settings and
+the output directory), then runs the configuration and prints the report of
+the run; the tables go to `output.dir`. `--dry-run` stops after the summary.
+The residual events of the driver go to stderr, one line per accepted stage.
+
+Exit codes: 0 success, 1 configuration error (diagnostics with the key path
+and the line), 2 usage error, 3 a failed run (the driver did not converge,
+a residual above `residual_tol`, or an output that could not be written).
+
+The report lines are
+
+```
+run.n_matsubara = <N^M>        # equilibrium particle number, per cell on a lattice
+run.drift_n = <|dN|/N>         # max_t |N(t) - N^M| / N^M
+run.drift_e = <|dE|/N>         # max_t |E_tot(t) - E_tot(0)| / N^M
+run.file = <name>              # one line per file written
+```
+
+The drifts are diagnostics of the conservation: they are meaningful for a run
+without a drive and without a field (the energy) or without a change of the
+particle number (the quench examples below keep `N`), and they are large by
+design in the one-shot mode.
+
+## Configuration
+
+The configuration is a TOML subset (no multi-line arrays, no quoted keys);
+appendix C of `PLAN.md` is the reference. The essentials:
+
+```toml
+[cluster]                      # the model table of the subcommand
+approximation = "gw"           # the names of the table, see the table above
+sites = 2
+hopping = [{ i = 0, j = 1, t = 1.0 }]
+u = [0.0, 0.0]
+mu = 1.0
+
+[[cluster.drive]]              # U: 0 -> 2 at t = 0
+target = "u.0"
+v1 = 2.0
+t0 = 0.0
+
+[solver]
+nt = 200                       # real-time steps, >= order
+ntau = 200                     # Matsubara steps, even, >= max(4, order)
+tmax = 10.0
+beta = 10.0
+order = 5                      # 1..5
+# optional: threads, method, mode, the tolerances and the mixing, appendix C.2
+
+[output]
+dir = "out/run"
+blocks = [0]                   # optional: the k point 0 as g_k0_s{spin}.txt, the library format
+elements = [{ k = 0, spin = 0, i = 0, j = 0 }]   # optional: four tables of the element
+
+[profile.release.solver]       # optional presets: --profile release
+nt = 200
+ntau = 200
+```
+
+Base file, then the selected preset (`quick` by default when the file defines
+it), then `--threads` and `--output-dir`. `[solver] mode = "one-shot"`
+evaluates the self-energy once on the free propagator.
+
+## Examples
+
+Every example is a checked-in configuration with a quick grid as the base
+and a release preset on the production grid; `tests/examples.rs` runs all
+of them with the binary and checks the criteria below (the quick preset in
+both test profiles, the release preset of three examples under the release
+profile). All numbers were measured with KadanoffBaym at `9ba596d` on an
+Intel Core Ultra 5 125H (18 logical cores, 30 GB) with `--threads 4`; the
+release binary reproduces the quick-preset numbers of the debug build to
+rounding.
+
+### 1. Hubbard cluster: interaction quench in a dimer
+
+`cluster-hf.toml`, `cluster-2b.toml`, `cluster-gw.toml`, `cluster-tpp.toml`,
+`cluster-tph.toml`: two sites with hopping `t = 1`, `mu = 1`, and the
+interaction `U: 0 -> 2` switched on at `t = 0`, in the five approximations
+of the cluster (`hf` and `2b` accept bonds `v` as well).
+
+```sh
+./target/release/feynman cluster configs/cluster-2b.toml --threads 4
+./target/release/feynman cluster configs/cluster-2b.toml --profile release --threads 4
+```
+
+Files: `density.txt` (`t`, the density per site-orbital), `energy.txt`
+(`t`, `e_kin`, `e_pot`, `e_tot`), `current.txt` (`t`, the bond current
+`j_0_1`).
+
+Success criteria: exit code 0; `approximation` and the files as listed;
+`N^M = 3` (the dimer at `mu = 1` before the quench); the particle number is
+conserved through the quench and the energy after it:
+
+| config | quick preset: \|dN\|/N, \|dE\|/N (time, debug) | release preset: \|dN\|/N, \|dE\|/N (time) |
+|---|---|---|
+| `cluster-hf` | 5.6e-7, 1.4e-6 (2.4 s) | 1.0e-7, 2.5e-7 (7.5 s) |
+| `cluster-2b` | 2.2e-6, 5.2e-6 (3.6 s) | 7.2e-7, 1.3e-6 (6.9 s) |
+| `cluster-gw` | 2.4e-6, 4.2e-6 (8.2 s) | 1.1e-6, 1.4e-6 (16.1 s) |
+| `cluster-tpp` | 5.2e-6, 7.5e-6 (8.1 s) | 1.9e-6, 2.7e-6 (19.1 s) |
+| `cluster-tph` | 4.9e-6, 5.9e-6 (7.1 s) | 2.2e-6, 3.2e-6 (18.5 s) |
+
+### 2. Kanamori cluster: a two-orbital atom
+
+`kanamori-hf.toml`, `kanamori-2b.toml`: one site with two orbitals,
+`U = 2`, `U' = 1.2`, `J = 0.3`, `mu = 1.5`; no drive, so the run is
+stationary.
+
+```sh
+./target/release/feynman kanamori configs/kanamori-2b.toml --threads 4
+```
+
+Files: `density.txt` (`t`, `n0`, `n1`), `energy.txt`. Success criteria: exit
+code 0; `N^M = 1.5120040569` (`hf`) and `1.6736422529` (`2b`) on the quick
+grid; the drifts below the thresholds:
+
+| config | quick preset: \|dN\|/N, \|dE\|/N (time, debug) | release preset: \|dN\|/N, \|dE\|/N (time) |
+|---|---|---|
+| `kanamori-hf` | 4.8e-15, 7.5e-15 (6.5 s) | 8.4e-14, 1.3e-13 (7.1 s) |
+| `kanamori-2b` | 6.4e-6, 4.0e-4 (5.1 s) | 3.4e-6, 3.7e-6 (8.0 s) |
+
+### 3. Lattice in momentum space: interaction quench and laser pulse on the 4 x 4 square lattice
+
+`lattice-hf.toml`, `lattice-2b.toml`, `lattice-gw.toml`, `lattice-tpp.toml`,
+`lattice-tph.toml`: nearest-neighbour hopping `t = -1`, half filling
+(`mu = 0`), `U: 0 -> 2` at `t = 0`, sixteen k points.
+
+`lattice-gw-pulse.toml`: GW under a laser pulse. The same lattice at
+`mu = -1` with `U = 1` from the start (an interacting equilibrium state)
+is driven by the Gaussian-envelope sine pulse of `[lattice.field]`
+(`e0 = 1`, `omega = 6`, `t0 = 0.5`, `width = 0.25`), which enters the
+dispersion by the Peierls phase `A(t) = -int E dt` and leaves the vertex
+unchanged.
+
+```sh
+./target/release/feynman lattice configs/lattice-gw.toml --threads 4
+./target/release/feynman lattice configs/lattice-gw-pulse.toml --threads 4
+```
+
+Files: `density.txt` (`t`, the occupation `n_k{i}` of every k point summed
+over the spins, `n_cell`), `energy.txt` (per cell), `current.txt` (`t`,
+`j_plain`, `j_peierls`). `lattice-gw.toml` also selects the components of
+the Green's function: `g_k0_s0.txt` and `g_k0_s1.txt` are the two spin blocks
+of the k point 0 in the text format of KadanoffBaym (read back with
+`ContourGreen::from_str` or `feynman::output::read_block`), and
+`g_k0_s0_00_{mat,ret,less,lmix}.dat` are the four components of the element
+`(0, 0)` of the spin-up block as tables (`tau Re Im`, `t tp Re Im`,
+`t tau Re Im`).
+
+Success criteria: exit code 0; `N^M = 1` per cell; the particle number is
+conserved through the quench and the energy after it (the truncation error of
+order 4 on the lattice is larger than on the cluster):
+
+| config | quick preset: \|dN\|/N, \|dE\|/N (time, debug) | release preset: \|dN\|/N, \|dE\|/N (time) |
+|---|---|---|
+| `lattice-hf` | 3.8e-6, 1.1e-5 (0.7 s) | 4.0e-5, 1.2e-4 (1.2 s) |
+| `lattice-2b` | 3.2e-5, 6.1e-5 (1.4 s) | 1.3e-4, 4.7e-4 (2.2 s) |
+| `lattice-gw` | 3.4e-5, 5.9e-5 (2.5 s) | 1.3e-4, 4.7e-4 (3.7 s) |
+| `lattice-gw-pulse` | 9.0e-6, 1.0e-2 (5.0 s) | 6.4e-5, 1.0e-2 (5.0 s) |
+| `lattice-tpp` | 6.1e-5, 6.3e-5 (2.4 s) | 9.9e-5, 4.4e-4 (3.5 s) |
+| `lattice-tph` | 6.1e-5, 6.3e-5 (2.4 s) | 1.0e-4, 4.4e-4 (3.5 s) |
+
+For `lattice-gw-pulse` the success criteria are: exit code 0; `N^M =
+0.6245791911` per cell; the particle number is conserved through the pulse
+(`|dN|/N`); the energy changes by the work of the field, so `|dE|/N` is not
+a conservation criterion there, and stays constant after the pulse (to
+`2.1e-4` per particle over the remaining four time units on the release
+preset, the truncation error of order 4); `current.txt` carries the
+oscillating current during and after the pulse.
+
+### 4. Holstein lattice with the Migdal self-energy
+
+`holstein-migdal.toml`: the 4 x 4 square lattice at `mu = -1` (`N = 0.625`
+per cell), coupled to Einstein phonons `g = 0.3`, `Omega = 1`; no drive, so
+the run is stationary and the total energy is conserved.
+
+```sh
+./target/release/feynman holstein configs/holstein-migdal.toml --threads 4
+```
+
+Files: `density.txt` (`t`, `n_cell`), `phonon.txt` (`t`, the displacement
+`x`, its momentum `p`, the phonon number `n_ph`), `energy.txt` (`t`, `e_0`,
+`e_ep`, `e_ph`, `e_tot`), `current.txt`. Success criteria: exit code 0;
+`N^M = 0.6251432445` on the quick grid; the drifts:
+
+| preset | \|dN\|/N, \|dE\|/N (time) |
+|---|---|
+| quick (order 2, debug) | 9.1e-4, 3.5e-3 (2.1 s) |
+| release (order 4) | 8.6e-5, 3.5e-4 (3.9 s) |
+
+### 5. Hubbard-Holstein lattice and the one-shot mode
+
+`hubbard-holstein-2b-migdal.toml`: the lattice of example 4 with the on-site
+`U = 1` (second Born) and the phonons (Migdal); `energy.txt` has the extra
+column `e_u` (the potential energy of the Hubbard part: `t`, `e_0`, `e_u`,
+`e_ep`, `e_ph`, `e_tot`). Success criteria: exit code 0; `N^M = 0.6248978715`
+on the quick grid; the drifts 6.8e-4 / 2.3e-3 on the quick preset (3.2 s) and
+7.9e-5 / 3.2e-4 on the release preset (5.4 s).
+
+`lattice-oneshot.toml`: the quench of example 3 in the one-shot mode
+(`[solver] mode = "one-shot"`, `2b`). The self-energy is evaluated once on
+the free propagator, so the run is fast (0.4 s quick, 0.6 s release) and not
+conserving by construction: the report shows `solver.mode = one-shot` and
+drifts of 7.1e-2 / 3.2e-2 (quick) and 8.8e-2 / 4.2e-2 (release); the
+perturbative order shared with the self-consistent result is checked in
+`tests/oneshot.rs` (`docs/theory/oneshot.md`).
+
+## Output files
+
+Every file is written atomically (a temporary file renamed over the target)
+and starts with a `#` header line naming the columns; the cells are printed
+with 17 significant digits, the first column is the time `t` on the steps
+`0..=nt` (the equilibrium values are in the report as `N^M`).
+
+| file | columns | written by |
+|---|---|---|
+| `density.txt` | `t`, `n{i}` per site-orbital (cluster) or `n_k{i}` per k point and `n_cell` (lattice) or `n_cell` (phonons) | every run |
+| `energy.txt` | `t`, `e_kin`, `e_pot`, `e_tot` (electrons); `t`, `e_0`, `e_ep`, `e_ph`, `e_tot` (Holstein); `t`, `e_0`, `e_u`, `e_ep`, `e_ph`, `e_tot` (Hubbard-Holstein) | every run |
+| `current.txt` | `t`, `j_{i}_{j}` per bond (cluster, when the cluster has a hopping); `t`, `j_plain`, `j_peierls` (lattice) | clusters with bonds, lattices |
+| `phonon.txt` | `t`, `x`, `p`, `n_ph` | Holstein, Hubbard-Holstein |
+| `g_k{k}_s{spin}.txt` | the Green's function block in the text format of KadanoffBaym | `[output] blocks` |
+| `g_k{k}_s{spin}_{i}{j}_{mat,ret,less,lmix}.dat` | the four components of the element over the stored triangles | `[output] elements` |
+
+The cluster energies are those of `observables::energy` (the kinetic energy
+with the physical Hamiltonian, the Hartree-Fock part of the instantaneous
+self-energy and the correlation energy of the two-time self-energy); the
+lattice and phonon energies are per cell.
+
+## Scale limits
+
+The memory is dominated by the two-time functions: one scalar contour (one
+`ret` and one `less` triangle, `lmix` and the Matsubara blocks) takes
+`16 B` bytes with `B = (nt + 1)(nt + 2) + (ntau + 1)(nt + 2)`. Per k point
+the driver keeps `G` and `Sigma` for the two spins (four contours) and the
+approximation its own bosonic contours (GW: seven, the ladders: five, Migdal:
+seven, Hubbard-Holstein: nine), plus the Dyson workspaces; the memory grows
+linearly in the number of k points and quadratically in `nt`. The lower
+bounds of `PLAN.md` section 6.4 (five and six contours per k point, `ntau =
+400`, without the workspaces):
+
+| k points | `nt` | GW (five contours) | Migdal (six contours) |
+|---|---|---|---|
+| 16 x 16 | 400 | 6.6 GB | 7.9 GB |
+| 16 x 16 | 1000 | 28.8 GB | 34.5 GB |
+| 16 x 16 | 2000 | 98.5 GB | 118.2 GB |
+| 32 x 32 | 400 | 26.4 GB | 31.7 GB |
+| 32 x 32 | 1000 | 115.1 GB | 138.1 GB |
+| 64 x 64 | 400 | 105.7 GB | 126.8 GB |
+
+Measured configurations (release build, order 4, single thread unless
+stated; `PLAN.md` section 6.4 has the full table):
+
+| approximation | size | `nt`/`ntau` | time | peak memory |
+|---|---|---|---|---|
+| GW, TPP, TPH, 2B (`U` and `V`) | cluster dimer (`d = 4`) | 40/64 | 0.6-2.3 s | 14-25 MB |
+| 2B Kanamori | two-orbital dimer (`d = 8`) | 40/64 | 7.5 s | 24.5 MB |
+| GW | 8 x 8 k points | 400/400 | 17.8 min (7.1 min with 4 threads, 2.51x) | 5.84 GB |
+| GW | 12 x 12 k points | 400/400 | > 1 h single thread | 13.1 GB |
+| TPP, TPH, Migdal, Hubbard-Holstein | 4 x 4 k points | 100/100 | 9.6-12.1 s | 91-121 MB |
+
+The first target of the plan, 16 x 16 k points at `nt` about 1000, needs
+about 29 GB for the contours alone and has not been run here (the machine
+had 18 GB available); the threading over the k points shortens the time and
+does not change the memory.
+
+## Using the library
+
+The binary is a thin wrapper around `feynman::run::execute`, which takes the
+effective configuration of `feynman::config::resolve`:
+
+```rust
+let config = feynman::config::resolve(&root, model, preset, &overrides)?;
+let report = feynman::run::execute(&config, &mut |event| eprintln!("{event}"))?;
+println!("{report}");
+```
+
+The lower layers are public as well: `feynman::driver` (the self-consistent
+and the one-shot solvers, the log events, the residuals), `feynman::sigma`
+(the approximations behind the `SelfEnergy` trait), `feynman::greens` and
+`feynman::kernels`, `feynman::observables`, `feynman::ed` (exact
+diagonalization of the Hubbard, Kanamori and Holstein models with a Lehmann
+Green's function and the real-time evolution) and `feynman::output`. The
+rustdoc of every module states the conventions; the equations are in
+`docs/theory/`.
+
+## Tests
+
+Two numerical profiles share the same test code: the quick profile (debug
+build, coarse grids, `cargo test`) and the release profile
+(`FEYNMAN_TEST_PROFILE=release cargo test --release`, the production
+grids); each profile freezes its own thresholds in the case tables of
+`docs/acceptance/`. The suites cover the conservation laws and the analytic
+limits (`cluster`, `lattice`, `holstein`, `oneshot`), the exact
+diagonalization at zero coupling and the approximation-error curves at
+finite coupling (`kanamori`, `spectrum`, `docs/acceptance/approximation-error/`),
+the golden standards (`tests/golden/`, regenerated only with the consent of
+the owner), the thread equivalence (`threading`), the binary (`cli`,
+`examples`) and the unit tests of every module.
+
+## Documentation
+
+- `PLAN.md`: the plan, the conventions (appendix C: configuration, summary,
+  exit codes) and the measured table of section 6.4.
+- `docs/theory/`: `hf.md`, `born2.md`, `gw.md`, `vertex.md`, `kanamori.md`,
+  `kpoint_ladder.md`, `lattice.md`, `threading.md`, `migdal.md`,
+  `oneshot.md`, `spectrum.md`.
+- `docs/acceptance/`: the case table of every stage (`p1-cases.md` to
+  `p14-cases.md`), the golden standards (`golden.md`), the comparison with
+  the examples of KadanoffBaym (`kb-comparison.md`) and the approximation
+  errors (`approximation-error/`).

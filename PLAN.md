@@ -2,8 +2,8 @@
 
 | 项目 | 内容 |
 |---|---|
-| 状态 | 第 5 版草稿，待用户审阅（按 2026-11-27 四轮审查的结论及用户决定修订） |
-| 日期 | 2026-11-27 |
+| 状态 | 第 6 版（2026-12-03）：P0–P15 全部完成；按实际交付修订了文档漂移处（k 网格约定、6.4 汇总），并补全 P15 审计出的交付物缺口（见第 9 节） |
+| 日期 | 2026-12-03 |
 | KadanoffBaym 起始基线 | `c9155a1`（path 依赖，跟随最新 main）；技术审查时 HEAD 为 `6f529c8` |
 | 适用范围 | v1，共 16 个阶段（P0–P15） |
 
@@ -92,25 +92,27 @@ feynman/
   Cargo.toml
   LICENSE
   rust-toolchain.toml
+  PLAN.md           本文件（中文）
+  README.md         英文说明：构建、五组示例、输出、规模上限（P15）
   src/
     lib.rs
     config/          自写 TOML 解析器、类型化配置、profile 合并
-    model/           lattice、cluster、drive、vertex
+    model/           lattice、cluster、drive、vertex、kanamori、holstein
     greens.rs        GreenSet
-    kernels/         成对收缩泡、逐点乘积、动量求和的累加核
-    sigma/   trait SelfEnergy；hf、born2、gw、tpp、tph、migdal
-    driver/          Matsubara、启动步、预估-校正传播、one-shot
-    threading.rs     按 k 点的 std::thread 并行
-    observables/     density、energy、current、spectrum、phonon
-    output/          纯文本表格
+    kernels/         成对收缩泡、逐点乘积、动量求和的累加核、非局域交换核、日落核
+    sigma/           trait SelfEnergy；hf、born2、gw、tpp、tph、kanamori、kpoint_*（动量空间）、migdal、hubbard_holstein
+    driver/          Matsubara、启动步、预估-校正传播、one-shot、Anderson 加速、按 k 点并行
+    run/             由类型化配置执行一次运行：建模、求解、观测量、输出（二进制的库层，P15）
+    observables/     density、energy、lattice、phonon、spectrum、bond
+    output/          纯文本表格、选定分量
     ed/              小型精确对角化
-  src/app/feynman.rs 单一入口
-  configs/           示例 TOML
-  tests/             集成测试与数值金标准
-  scripts/           与 KadanoffBaym 对照用的开发脚本
+  src/app/feynman.rs 单一入口：摘要、运行、报告（--dry-run 只打印摘要）
+  configs/           五组示例 TOML 与 C.5 的最小输入
+  tests/             集成测试（含 examples）与数值金标准
+  scripts/           与 KadanoffBaym 对照、基准、nQIST 交叉验证的开发脚本
   docs/
-    plan.md          本文件（中文）
     theory/          英文理论推导
+    acceptance/      各阶段的验收用例表、金标准复核、与 KadanoffBaym 的对照表、近似误差曲线
 ```
 
 ### 4.2 核心抽象（草案，P1 定稿）
@@ -261,7 +263,7 @@ feynman/
 | 团簇，在位 `U` 加非局域 `V_ij` | HF、2B、GW；TPP、TPH 以 P7 验收时已批准并实现的通道清单为准 |
 | 团簇，Kanamori | HF、2B；GW、TPP、TPH 以 P8 验收时已批准并实现的通道清单为准 |
 | 晶格，在位 `U(q)` | HF、2B、GW、TPP、TPH |
-| 晶格，在位 `U(q)` 加非局域 `V(q)` | HF、2B、GW |
+| 晶格，在位 `U(q)` 加非局域 `V(q)` | HF、GW（P13 定版：k 空间 2B 只取在位 `U(q)`，带 `V(q)` 的晶格被该近似拒绝） |
 | 晶格，Holstein | Migdal |
 | 晶格，Hubbard-Holstein | 2B 加 Migdal |
 
@@ -274,7 +276,7 @@ feynman/
 
 - **任务**
   - `observables/spectrum.rs`：`A_ij(k, ω; t_avg)`，经 Wigner 变换与加窗傅里叶；支持同一 k 块内轨道间的非对角分量。
-  - `observables/current.rs`：实空间团簇的键电流。
+  - `observables/current.rs`：实空间团簇的键电流（P14 实现：文件名取 `bond.rs`，`current` 与 lattice 观模块导出的总电流函数重名）。
   - 声子谱复用谱函数模块。
 - **验收**：谱函数取变换后推迟函数的矩阵反厄米部分 `i(G^R_ω − G^{R†}_ω)/(2π)`。非相互作用时谱峰位于 `ω = ε_k`（用定态的无相互作用用例比较多带的本征值与投影权重，容差按窗的分辨率定）；费米子归一化的和规则 `∫A_ab dω = δ_ab` 成立到 10⁻⁶（窗、频率截断、端点权重、相对时间约定写明之后）；玻色部分单独检验：对 `X_q = b_q + b†_{−q}`、`A_D = −Im D^R/π`，用定态的自由声子用例检验全频零阶矩为 0、一阶矩为 `2Ω_q`（用例取互易的色散 `Ω_q = Ω_{−q}`；一般情形的一阶矩是 `Ω_q + Ω_{−q}`），并写明窗和频率截断如何恢复它们；键电流：所有耦合为零的二聚体与精确对角化一致，有限 `U` 时用连续性方程检验并报告与精确对角化的近似误差曲线；金标准回归通过。
 - **依赖**：P12。
@@ -352,9 +354,16 @@ P13 依赖 P8–P12；P14 依赖 P12；P15 依赖全部。P11 还直接依赖 P6
 | GW（k 空间） | 动量空间，每个 k 点两个 1×1 自旋块 | 在位 `U` | 8×8 k 网格（64 个 k 点，二维平方格）。测量用例 16×16 按预检降档：16×16 需约 23.3 GB，超过测量时机器可用的 18 GB（30 GB 中 12 GB 被其它进程占用）；12×12 实测峰值 13.1 GB、单线程超过 1 小时（第 195 步时 34.5 min）。8×8 是 P9、P10 共用的替代配置 | 驱动器 `G`、`Σ` 各 2 条标量轮廓；GW 工作区 7 条玻色标量轮廓（`P`、`F_s`、`F_s^cc`、`S`、`F_d`、`F_d^cc`、`W`）加原胞周期规范的 `G` 副本 2 条，共 13 条/k 点（实测 91 MB/k 点），另有共享的 VIE2 与 Dyson 工作区 | 400/400 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `scripts/lattice-bench`：`/usr/bin/time -v ./target/release/lattice-bench 8 400 400 4 gw` | 10.5 min | 5.84 GB | KadanoffBaym `9ba596d` | 是（P9，降档配置） |
 | GW（k 空间，4 线程） | 同上 | 在位 `U` | 同上（P9、P10 共用的 8×8 替代配置） | 同上；Dyson 工作区每块一个（与单线程相同），VIE2 工作区每个 k 块区段一个 | 400/400 | 4 | 4 | Intel Core Ultra 5 125H（4 个 P 核 × 2 线程加 10 个 E 核线程，共 18 逻辑核，30 GB） | `scripts/lattice-bench`：`/usr/bin/time -v ./target/release/lattice-bench 8 400 400 4 gw 4`，校正循环 `step_tol = 1e-10`（400 步网格上 `1e-12` 处在舍入地板）；单线程基线用同一配置、同一设置重测 | 7.1 min（Matsubara + 启动 84.6 s，传播 340.2 s、1572 次校正）；单线程基线 17.8 min（266.4 s，800.3 s），同一组 1572 次校正；加速比 2.51×（Matsubara + 启动 3.15×，传播 2.35×）；驱动器串行部分 1.8 s | 5.84 GB（与单线程相同） | KadanoffBaym `9ba596d` | 是（P10，降档配置）。测量时机器有约 5 个核的其它负载；同机同时的纯算术微基准 2/4 线程只有 1.4×/1.95×，加速比受全核频率与后台负载限制，不是循环的串行部分 |
 | TPP（k 空间） | 动量空间，每个 (q, 自旋) 一个 s×s 玻色块（单点原胞 s = 1） | 在位 `U(q) = U`（动量守恒近似；非局域 `V(q)` 的梯子通道不交付，带 `V` 的格子被拒绝） | 4×4 k 网格（16 个 k 点，二维平方格）。按用户要求缩小规模：不跑 P9/P10 的 8×8、400/400 配置 | 驱动器 `G`、`Σ` 各 2 条标量轮廓；梯子核心工作区 5 条玻色标量轮廓（`Φ`、`F`、`F^cc`、`T`、`W`）加原胞周期规范的 `G` 副本 2 条，共 13 条/k 点，另有每块区段一个的 VIE2 与每块一个的 Dyson 工作区 | 100/100 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `scripts/lattice-bench`：`/usr/bin/time -v ./target/release/lattice-bench 4 100 100 4 tpp 1` | 10.3 s（Matsubara + 启动 6.2 s，18 + 9 次迭代；传播 4.1 s，397 次校正） | 105 MB | KadanoffBaym `9ba596d` | 是（P11，缩小配置） |
+| Migdal（k 空间） | 动量空间，每个 k 点两个 1×1 自旋块；每个 q 点一个 1×1 玻色块 | Holstein 在位耦合 `g = 0.3`、`Omega = 1`（每个 q 点同一常数；不含电子-电子 `U`） | 4×4 k 网格（16 个 k 点，二维平方格）。按用户要求缩小规模：不跑 P9/P10 的 8×8、400/400 配置 | 驱动器 `G`、`Σ` 各 2 条标量轮廓；Migdal 工作区 7 条玻色标量轮廓（`D0`、`Π`、`F`、`F^cc`、`D`、`g g D`、`D ∗ Π`）加原胞周期规范的 `G` 副本 2 条，共 13 条/k 点，另有每块区段一个的 VIE2 与三个卷积工作区、每块一个的 Dyson 工作区 | 100/100 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `scripts/lattice-bench`：`/usr/bin/time -v ./target/release/lattice-bench 4 100 100 4 migdal 1` | 9.0 s（Matsubara + 启动 4.0 s，13 + 7 次迭代；传播 5.0 s，384 次校正） | 90.6 MB | KadanoffBaym `9ba596d` | 是（P12，缩小配置） |
+| Hubbard-Holstein（k 空间） | 同上 | 在位 `U = 1` 的 2B 加 Holstein `g = 0.3`、`Omega = 1`（两部分相加，不含交叉图） | 同上 | 驱动器与 Migdal 工作区同上，另加 2B 部分的 `P`、`W` 两条玻色标量轮廓与其原胞周期规范的 `G` 副本 | 100/100 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `scripts/lattice-bench`：`/usr/bin/time -v ./target/release/lattice-bench 4 100 100 4 hh 1` | 12.1 s（Matsubara + 启动 5.2 s，17 + 9 次迭代；传播 6.9 s，394 次校正） | 121.1 MB | KadanoffBaym `9ba596d` | 是（P12，缩小配置） |
 | TPH（k 空间） | 同上 | 同上（通道符号为负） | 同上 | 同上 | 100/100 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | `scripts/lattice-bench`：`/usr/bin/time -v ./target/release/lattice-bench 4 100 100 4 tph 1` | 9.6 s（Matsubara + 启动 5.3 s，16 + 9 次迭代；传播 4.3 s，399 次校正） | 105 MB | KadanoffBaym `9ba596d` | 是（P11，缩小配置） |
-| （待后续阶段继续填写） | | | | | | | | | | | | | | | |
+| HF（团簇） | 稠密自旋块（d = 4，二聚体） | 在位 `U`（淬灭 `U: 0 -> 2`） | 2 格点 | 驱动器 `G`、`Σ` 各 1 条 4×4 轮廓；HF 无工作区 | 40/48 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | 二进制：`/usr/bin/time -v ./target/release/feynman cluster configs/cluster-hf.toml --threads 1`（quick 预设；峰值驻留含二进制进程本身） | 0.14 s | 8.0 MB | KadanoffBaym `9ba596d` | 是（P15） |
+| 2B（团簇，仅 `U`） | 稠密自旋块（d = 4，二聚体） | 在位 `U`（淬灭 `U: 0 -> 2`） | 2 格点 | 驱动器 `G`、`Σ` 各 1 条 4×4 轮廓；2B 工作区 2 条玻色 4×4 轮廓 | 40/48 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | 二进制：`/usr/bin/time -v ./target/release/feynman cluster configs/cluster-2b.toml --threads 1`，同上 | 0.19 s | 9.9 MB | KadanoffBaym `9ba596d` | 是（P15） |
+| HF（k 空间） | 动量空间，每个 k 点两个 1×1 自旋块 | 在位 `U`（淬灭 `U: 0 -> 2`） | 4×4 k 网格（16 个 k 点，二维平方格） | 驱动器 `G`、`Σ` 各 2 条标量轮廓；HF 无工作区 | 20/32 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | 二进制：`/usr/bin/time -v ./target/release/feynman lattice configs/lattice-hf.toml --threads 1` | 0.17 s | 6.5 MB | KadanoffBaym `9ba596d` | 是（P15） |
+| 2B（k 空间，仅 `U`） | 同上 | 同上 | 同上 | 驱动器 `G`、`Σ` 各 2 条标量轮廓；2B 工作区 `P`、`W` 与原胞周期规范的 `G` 副本 | 20/32 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | 二进制：`/usr/bin/time -v ./target/release/feynman lattice configs/lattice-2b.toml --threads 1` | 0.18 s | 7.7 MB | KadanoffBaym `9ba596d` | 是（P15） |
+| 2B one-shot（k 空间） | 同上 | 同上 | 同上 | 驱动器 `G0`、`G`、`Σ` 各 2 条标量轮廓；2B 工作区同上 | 20/32 | 4 | 1 | Intel Core Ultra 5 125H（18 逻辑核，30 GB） | 二进制：`/usr/bin/time -v ./target/release/feynman lattice configs/lattice-oneshot.toml --threads 1`（`mode = "one-shot"`） | 0.09 s | 7.2 MB | KadanoffBaym `9ba596d` | 是（P15） |
 
+- P15 汇总（已验证可跑的配置，全部对照 KadanoffBaym `9ba596d`）：团簇（稠密自旋块 `d = 4` 到 `8`）在 40/64、阶数 4 下为 0.6–7.5 s、14–25 MB；动量空间 4×4 k 点在 100/100、阶数 4 下为 9.6–12.1 s、91–121 MB（TPP、TPH、Migdal、Hubbard-Holstein）；8×8 k 点在 400/400、阶数 4 下 GW 为 17.8 min 单线程、7.1 min 四线程（2.51×）、5.84 GB，是实测完成的最大配置；12×12 在 400/400 下需 13.1 GB、单线程超过 1 小时；16×16 在 400/400 的预检约 23.3 GB，超过测量时可用的 18 GB，未实测。计划的第一优先 16×16 配 `nt ≈ 1000`（下限约 29 GB，见上表）未实测：需要至少 50 GB 可用内存。耗时随 `nt`、`ntau`、k 点数与阶数增长；内存与 k 点数成正比、与 `(nt + 1)(nt + 2) + (ntau + 1)(nt + 2)` 成正比，多线程不减少内存。P15 新增的五行由二进制在 quick 网格上测得（`configs/` 的示例，单线程），峰值驻留含二进制进程本身。
 - 测量用例与降档规则：P9、P10 用同一个明确命名的测量用例（16×16、`nt = 400`）。分配前先按含工作区的峰值内存预检；预检超过预算时记录预检结果，并改测双方约定的缩小配置；发生降档时 P9、P10 用同一个替代配置，若只有 P10 的线程预检超预算，就在 P10 的缩小配置上重跑单线程基线，再报加速比。实测表里稠密自旋块的行要记下块维度。24 自旋轨道只作为输入边界验收，逐近似的可跑规模另列。
 - 多线程只缩短时间，不减少内存；每个线程另有独立的工作区。
 - 多轨道时 `d²` 指单条稠密轮廓的载荷，`d³` 指一次稠密矩阵乘；对空间的历史与收缩另有系数。
@@ -385,6 +394,18 @@ P13 依赖 P8–P12；P14 依赖 P12；P15 依赖全部。P11 还直接依赖 P6
 8. HODLR：v1 不做。P10 完成后安排秩诊断实验，再决定是否列为 v2（属 v2 调研，不作为 v1 的验收条件）。
 9. 近似误差曲线的具体配置：填充、耦合范围、驱动、时间区间与观测量。各负责阶段开工时写定。
 10. k 空间保持自旋块对角的判据。P1 定稿。
+
+## 9. P15 之后的补全（2026-12-03）
+
+P15 收尾后的只读审计发现 5 处交付物缺口、文档漂移和 2 组暂停通道，按用户指示补全；代码与门禁规则不变，各项的用例与数字见对应的验收用例表。
+
+- 近似误差曲线（6.1）：`tests/tpp.rs` 与 `tests/tph.rs` 的表改写到 `docs/acceptance/approximation-error/p6/{tpp,tph}/`。原先两者与 GW 同写 `p5/`，测试目标按字母序运行时后运行的覆盖先运行的，已提交的 `p5/` 里是 TPP 的数据；`p5/` 已重新生成为 GW 的表。
+- `μ(t)` 的晶格用例（P9 任务）：`tests/lattice.rs` 的 R14，`docs/acceptance/p9-cases.md`。
+- 示例程序“k 空间 GW 加激光脉冲”（2.1）：`configs/lattice-gw-pulse.toml`（示例 3f），`tests/examples.rs` 与 README。
+- k 空间 TPP、TPH 的近似误差曲线（P11 验收）：`tests/lattice.rs` 的 R15，表在 `docs/acceptance/approximation-error/p11/`，`docs/acceptance/p11-cases.md`。
+- 与 KadanoffBaym 示例对照的归档输入（6.2）：四个对照脚本的输入归档在 `scripts/<脚本>/inputs/`，每个耦合两份命名输入（quick 与 release 测试参数集），共 16 份；脚本以命令行参数选择参数集，两套参数下的偏差记在 `docs/acceptance/kb-comparison.md`。
+- 文档漂移：`docs/acceptance/p1-cases.md` 的 L、M 两行改为实际的测试名；`docs/acceptance/p9-cases.md` 的 L1 与附录 C.2 的 k 网格约定改为实际约定（`k = Σ_i m_i b_i / N_i`，Γ 在索引 0）；6.4 删去占位行。
+- P7 的 TPP/TPH（非局域 `V_ij`）与 P8 的 Kanamori GW/TPP/TPH：方程草案交用户审批后实现，结果记在本节与 P7、P8、P13 和 C.2 中。
 
 ## 附录 A：HODLR 与 QTT 调研结论
 
@@ -435,6 +456,7 @@ beta = 20.0              # 浮点，> 0
 order = 5                # 整数，1-5，无缺省值，必须显式填写
 threads = 8              # 可选，整数 >= 1；缺省取可用核心数
 method = "fixpoint"      # 可选：fixpoint | cg | fourier；缺省 fixpoint
+mode = "self-consistent" # 可选：self-consistent | one-shot；缺省 self-consistent（P13）
 mats_tol = 1e-10         # 可选，> 0；缺省 1e-10
 mats_max_iter = 200      # 可选，整数 >= 1；缺省 200
 mix = 0.5                # 可选，(0, 1]；缺省 0.5
@@ -448,12 +470,15 @@ residual_tol = 1e-8      # 可选，> 0；缺省 1e-8
 
 [output]          # 可选
 dir = "out"       # 字符串，缺省 "out"
+blocks = [0]      # 可选，k 点索引数组（P15）：按库的文本格式写出该 k 点的格林函数块 g_k{k}.txt
+elements = [{ k = 0, spin = 0, i = 0, j = 0 }]  # 可选，内联表数组（P15）：写出该元素的四个分量表；索引越界报错
 ```
 
 `[cluster]` 表（P7 登记；每个键都可选，空表等价于 `mu = 0` 的单个自由格点，所以 C.5 的最小输入仍有效）：
 
 ```toml
 [cluster]
+approximation = "hf"                     # 可选：hf | 2b | gw | tpp | tph；缺省 hf（P15）
 sites = 2                              # 可选，整数 >= 1；缺省 1
 orbitals = 1                           # 可选，整数 >= 1；缺省 1
 onsite = [0.0, 0.0]                    # 可选，每个 site-orbital 一个浮点；缺省全 0
@@ -476,6 +501,7 @@ site-orbital 指标为 `site * orbitals + orbital`；`hopping.k`、`v.k` 按文�
 
 ```toml
 [kanamori]
+approximation = "hf"                     # 可选：hf | 2b；缺省 hf（P15）
 up = [1.2, 1.2]                          # 可选，每个 site-orbital 一个浮点；缺省全 0
 j = [0.3, 0.3]                           # 可选，每个 site-orbital 一个浮点；缺省全 0
 ```
@@ -486,6 +512,7 @@ j = [0.3, 0.3]                           # 可选，每个 site-orbital 一个�
 
 ```toml
 [lattice]
+approximation = "hf"                          # 可选：hf | 2b | gw | tpp | tph；缺省 hf（P15）
 nk = [4]                                    # 可选，整数数组，每个轴一个 >= 1 的 k 点数；缺省 [1]
 lattice = [[1.0]]                           # 可选，方阵，每行一个格矢；缺省单位阵
 basis = [[0.0], [0.5]]                      # 可选，每行一个基矢位置；缺省一个位于原点的格点
@@ -510,7 +537,30 @@ t1 = 0.5                                    # 斜坡必填；step 不允许
 shape = "linear"                            # 可选：step（缺省）| linear | sin2
 ```
 
-k 网格是以 Γ 为中心的均匀网格，每个轴 `nk` 个点，权重 `1 / N_k`（`N_k` 为 k 点总数）；`nk` 的维数决定 `lattice`、`basis`、`r` 的维数，`lattice` 必须非奇异。site-orbital 指标为 `site * orbitals + orbital`；`hopping.k`、`v.k` 按文件顺序计数；反向跃迁与反向键是厄米共轭，不列出；`(oi, oj, r = 0)` 的自相互作用不允许，在位相互作用写在 `u`。`onsite`、`u` 的长度与键的指标范围在同一张表内对照 `sites * orbitals` 校验；行内表里不允许混入其它键。k 空间的二阶 Born 只取在位 `U`，带 `v` 的晶格由该近似拒绝。
+k 网格是均匀网格，`k = Σ_i m_i b_i / N_i`（`m_i = 0..N_i − 1`，Γ 在索引 0，`m_i ≥ N_i / 2` 的点代表负动量），每个轴 `nk` 个点，权重 `1 / N_k`（`N_k` 为 k 点总数），`k ± q` 的多指标按 `N_i` 取模折叠回网格；`nk` 的维数决定 `lattice`、`basis`、`r` 的维数，`lattice` 必须非奇异。site-orbital 指标为 `site * orbitals + orbital`；`hopping.k`、`v.k` 按文件顺序计数；反向跃迁与反向键是厄米共轭，不列出；`(oi, oj, r = 0)` 的自相互作用不允许，在位相互作用写在 `u`。`onsite`、`u` 的长度与键的指标范围在同一张表内对照 `sites * orbitals` 校验；行内表里不允许混入其它键。k 空间的二阶 Born 只取在位 `U`，带 `v` 的晶格由该近似拒绝。
+
+`[holstein]` 与 `[hubbard-holstein]` 表（P12 登记；`holstein`、`hubbard-holstein` 两个子命令的模型表，键相同：`[lattice]` 的全部键另加下面两个声子键，驱动目标另加 `g` 与 `g.i`；`[lattice]` 不接受这两个键和这两个驱动目标。约定见 `docs/theory/migdal.md`；每个键都可选，空表等价于 `g = 0`、`omega = 1` 的单个自由格点，所以 C.5 的最小输入仍有效）：
+
+```toml
+[holstein]
+approximation = "migdal"                       # 可选，唯一取值 migdal；缺省 migdal（P15）；[hubbard-holstein] 表的唯一取值为 2b+migdal
+nk = [4]                                    # 可选，同 [lattice]
+hopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]
+u = [1.0]                                   # 可选，同 [lattice]；hubbard-holstein 的在位 Hubbard 相互作用
+mu = 1.0
+g = 0.3                                     # 可选，浮点或每个 q 点一个浮点；缺省 0
+omega = 1.0                                 # 可选，浮点 > 0 或每个 q 点一个 > 0 的浮点；缺省 1
+
+[[holstein.drive]]
+# 可选，驱动目标同 [lattice]，另加下面两个
+target = "g"                                # 必填：g（常数耦合）| g.i（列表的第 i 个 q 点）
+v1 = 0.6                                    # 必填，浮点，驱动后的值
+t0 = 0.0                                    # 必填，浮点，驱动起点
+t1 = 0.5                                    # 斜坡必填；step 不允许
+shape = "linear"                            # 可选：step（缺省）| linear | sin2
+```
+
+`g`、`omega` 的列表长度是 1 或 q 点总数 `N_k`，否则报错；`g`、`omega` 不可驱动，只有 `g` 的耦合可驱动。
 
 - 每个子命令必须带自己的模型表，不允许出现别的子命令的模型表：`cluster` 用 `[cluster]`，`lattice` 用 `[lattice]`，`holstein` 用 `[holstein]`，`hubbard-holstein` 用 `[hubbard-holstein]`，`kanamori` 用 `[kanamori]`。P0 阶段模型表可以为空。
 - 联合校验（P1，在合并后的有效配置上做）：`nt >= order`（启动块需要 `order` 个实时间步）；`ntau` 为偶数且 `ntau >= max(4, order)`（Matsubara 种子、启动块、时间步进与三种 Matsubara 求解方法共同的下界）。诊断指向合并后取值所在的行。
@@ -553,7 +603,7 @@ order = 5
 
 - 用法：`feynman <子命令> <配置文件> [--profile quick|release] [--threads N] [--output-dir DIR]`。
 - 五份最小输入分别把模型表换成与命令同名的表。它们不写预设，按 C.3 生效的是基础配置，摘要里的预设名为 `base`。
-- 子命令解析后打印的摘要包括：模型表名、预设名、覆盖和缺省值生效后的 `nt`、`ntau`、`tmax`、`beta`、`order`、`threads`、`output.dir`。
+- 子命令解析后打印的摘要包括：模型表名、预设名、近似名（`approximation`，P15）、覆盖和缺省值生效后的 `nt`、`ntau`、`tmax`、`beta`、`order`、`threads`、`mode`、`output.dir`。P15 起二进制在摘要之后执行运行并把输出写到 `output.dir`（见 README）。
 
 ### C.7 P0 的验收层次
 
