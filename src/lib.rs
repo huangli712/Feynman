@@ -9,6 +9,7 @@
 //! Kadanoff-Baym contour, built on the `kadanoffbaym` numerical kernels.
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 pub mod config;
 pub mod driver;
@@ -18,4 +19,5 @@ pub mod kernels;
 pub mod model;
 pub mod observables;
 pub mod output;
+pub mod run;
 pub mod sigma;
