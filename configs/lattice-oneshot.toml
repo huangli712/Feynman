@@ -1,0 +1,33 @@
+# Example 5b: the one-shot mode (`mode = "one-shot"`): the self-energy is
+# evaluated once on the free propagator, with no self-consistency loop.
+# Interaction quench U: 0 -> 2 at t = 0 in the 4 x 4 square lattice at
+# half filling, second Born in momentum space. The base grid is the quick
+# one; `--profile release` takes the production grid.
+[lattice]
+approximation = "2b"
+nk = [4, 4]
+hopping = [{ oi = 0, oj = 0, r = [1, 0], t = -1.0 }, { oi = 0, oj = 0, r = [0, 1], t = -1.0 }]
+u = [0.0]
+mu = 0.0
+
+[[lattice.drive]]
+target = "u.0"
+v1 = 2.0
+t0 = 0.0
+
+[solver]
+mode = "one-shot"
+nt = 20
+ntau = 32
+tmax = 1.0
+beta = 10.0
+order = 4
+
+[output]
+dir = "out/lattice-oneshot"
+
+[profile.release.solver]
+nt = 100
+ntau = 100
+tmax = 5.0
+order = 4

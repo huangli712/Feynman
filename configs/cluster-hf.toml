@@ -1,0 +1,35 @@
+# Example 1a: interaction quench U: 0 -> 2 at t = 0 in a Hubbard dimer,
+# Hartree-Fock. The base grid is the quick one; `--profile release` takes
+# the production grid.
+[cluster]
+approximation = "hf"
+sites = 2
+hopping = [{ i = 0, j = 1, t = 1.0 }]
+u = [0.0, 0.0]
+mu = 1.0
+
+[[cluster.drive]]
+target = "u.0"
+v1 = 2.0
+t0 = 0.0
+
+[[cluster.drive]]
+target = "u.1"
+v1 = 2.0
+t0 = 0.0
+
+[solver]
+nt = 40
+ntau = 48
+tmax = 2.0
+beta = 10.0
+order = 4
+
+[output]
+dir = "out/cluster-hf"
+
+[profile.release.solver]
+nt = 200
+ntau = 200
+tmax = 10.0
+order = 5

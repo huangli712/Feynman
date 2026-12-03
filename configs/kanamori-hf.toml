@@ -1,0 +1,29 @@
+# Example 2a: a two-orbital atom with the Kanamori interaction
+# U = 2, U' = 1.2, J = 0.3 at mu = 1.5, Hartree-Fock; no drive, so the
+# run is stationary. The base grid is the quick one; `--profile release`
+# takes the production grid.
+[kanamori]
+approximation = "hf"
+sites = 1
+orbitals = 2
+onsite = [0.0, 0.0]
+u = [2.0, 2.0]
+up = [1.2, 1.2]
+j = [0.3, 0.3]
+mu = 1.5
+
+[solver]
+nt = 10
+ntau = 48
+tmax = 0.5
+beta = 10.0
+order = 4
+
+[output]
+dir = "out/kanamori-hf"
+
+[profile.release.solver]
+nt = 100
+ntau = 200
+tmax = 5.0
+order = 5
