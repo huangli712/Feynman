@@ -1,0 +1,26 @@
+//
+// Project : QuYuan (曲院)
+// File    : src/run/mod.rs
+// Author  : Li Huang (email: huangli at caep.cn)
+// Purpose : a run from the typed configuration
+//
+
+//! A run from the typed configuration: the model, the grid, the
+//! approximation, the driver (the self-consistent loops or the one-shot
+//! mode of `solver.mode`), the observables and the output files of the
+//! binary `feynman`. [`execute`] resolves nothing by itself: it takes
+//! the effective configuration of `config::resolve` and builds
+//! everything from it.
+
+mod approximation;
+mod cluster;
+mod error;
+mod execute;
+mod grid;
+mod holstein;
+mod lattice;
+mod output;
+
+pub use error::RunError;
+
+pub use execute::{RunReport, execute};
