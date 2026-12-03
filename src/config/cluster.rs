@@ -5,6 +5,7 @@
 // Purpose : the typed [cluster] table
 //
 
+//!
 //! The typed model table of the `cluster` and `kanamori` subcommands
 //! (PLAN.md, appendix C.2): a real-space cluster of `sites` sites with
 //! `orbitals` orbitals each, the on-site energies, the hoppings, the
@@ -46,11 +47,20 @@
 //! checked on their own, the lengths and ranges against the `sites` and
 //! `orbitals` it carries itself; the effective instance is validated in
 //! full after the merge.
+//!
 
 use crate::config::value::{Diag, Entry, Table, Value};
 use crate::model::{Cluster, ClusterError, Coupling, Drive, DriveShape};
 
 use crate::config::value::join_path;
+
+/// The names of the approximations of the `[cluster]` table, the first
+/// being the default.
+pub const CLUSTER_APPROXIMATIONS: &[&str] = &["hf", "2b", "gw", "tpp", "tph"];
+
+/// The names of the approximations of the `[kanamori]` table, the first
+/// being the default.
+pub const KANAMORI_APPROXIMATIONS: &[&str] = &["hf", "2b", "gw", "tpp", "tph"];
 
 /// The coupling a drive acts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +85,11 @@ pub enum Target {
 
     /// `mu`: the chemical potential.
     Mu,
+
+    /// `g`: the electron-phonon coupling of the `[holstein]` tables, a
+    /// constant coupling (`[holstein]` and `[hubbard-holstein]`);
+    /// `g.i`: the coupling of the q point `i`.
+    G(Option<usize>),
 }
 
 impl Target {
@@ -82,6 +97,9 @@ impl Target {
     pub fn parse(name: &str) -> Option<Target> {
         if name == "mu" {
             return Some(Target::Mu);
+        }
+        if name == "g" {
+            return Some(Target::G(None));
         }
         let (kind, index) = name.split_once('.')?;
         let index = index.parse::<usize>().ok()?;
@@ -92,6 +110,7 @@ impl Target {
             "up" => Some(Target::Up(index)),
             "j" => Some(Target::J(index)),
             "v" => Some(Target::V(index)),
+            "g" => Some(Target::G(Some(index))),
             _ => None,
         }
     }
@@ -106,6 +125,8 @@ impl Target {
             Target::J(i) => format!("j.{i}"),
             Target::V(k) => format!("v.{k}"),
             Target::Mu => "mu".to_string(),
+            Target::G(None) => "g".to_string(),
+            Target::G(Some(i)) => format!("g.{i}"),
         }
     }
 }
@@ -147,6 +168,10 @@ pub struct ClusterSpec {
 
     /// Orbitals per site.
     pub orbitals: usize,
+
+    /// The approximation: `hf`, `2b`, `gw`, `tpp` or `tph` (`hf` and `2b`
+    /// for `[kanamori]`); `hf` by default.
+    pub approximation: String,
 
     /// On-site energies per site-orbital.
     pub onsite: Vec<f64>,
@@ -223,9 +248,11 @@ impl ClusterSpec {
 /// Reads the model table at `path`: the spec when `required`, otherwise
 /// `None` after the validation; every problem is reported with its key
 /// path and line. Every key is optional: `sites` and `orbitals` default to
-/// 1, `onsite`, `u`, `up` and `j` to zeros, `mu` to 0. The Kanamori lists
-/// `up` and `j` and their drive targets belong to the `[kanamori]` table
-/// only (`kanamori` set); `[cluster]` reports them as unknown.
+/// 1, `onsite`, `u`, `up` and `j` to zeros, `mu` to 0, `approximation` to
+/// `hf`. The Kanamori lists `up` and `j` and their drive targets belong to
+/// the `[kanamori]` table only (`kanamori` set); `[cluster]` reports them as
+/// unknown. The names of the approximation are `hf`, `2b`, `gw`, `tpp` and
+/// `tph`, and `hf` and `2b` for the Kanamori table.
 pub fn read_cluster(
     table: &Table,
     path: &str,
@@ -241,6 +268,7 @@ pub fn read_cluster(
     let mut j = None;
     let mut mu = None;
     let mut drives = None;
+    let mut approximation = None;
     // the bonds are read once the sizes are known
     let mut hopping_entry = None;
     let mut v_entry = None;
@@ -249,6 +277,18 @@ pub fn read_cluster(
         match entry.key.as_str() {
             "sites" => sites = integer_at_least(entry, &key_path, 1, diags),
             "orbitals" => orbitals = integer_at_least(entry, &key_path, 1, diags),
+            "approximation" => {
+                approximation = name_value(
+                    entry,
+                    &key_path,
+                    if kanamori {
+                        KANAMORI_APPROXIMATIONS
+                    } else {
+                        CLUSTER_APPROXIMATIONS
+                    },
+                    diags,
+                )
+            }
             "onsite" => onsite = float_array(entry, &key_path, diags),
             "hopping" => hopping_entry = Some(entry),
             "u" => u = float_array(entry, &key_path, diags),
@@ -256,7 +296,7 @@ pub fn read_cluster(
             "j" if kanamori => j = float_array(entry, &key_path, diags),
             "v" => v_entry = Some(entry),
             "mu" => mu = float_value(entry, &key_path, diags),
-            "drive" => drives = drive_array(entry, &key_path, kanamori, diags),
+            "drive" => drives = drive_array(entry, &key_path, kanamori, false, diags),
             _ => diags.push(Diag::at(&key_path, entry.line, "unknown key")),
         }
     }
@@ -309,6 +349,7 @@ pub fn read_cluster(
     Some(ClusterSpec {
         sites,
         orbitals,
+        approximation: approximation.unwrap_or_else(|| CLUSTER_APPROXIMATIONS[0].to_string()),
         onsite,
         hopping: hopping
             .filter(|h| h.iter().all(|(_, j, _)| *j < n))
@@ -345,7 +386,7 @@ pub(crate) fn check_targets(
             Target::J(i) => j.is_some_and(|x| i >= x.len()),
             Target::Hopping(k) => hopping.is_some_and(|x| k >= x.len()),
             Target::V(k) => v.is_some_and(|x| k >= x.len()),
-            Target::Mu => false,
+            Target::Mu | Target::G(_) => false,
         };
         if out {
             diags.push(Diag::nowhere(
@@ -428,6 +469,33 @@ pub(crate) fn float_array(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> O
         }
     }
     ok.then_some(out)
+}
+
+/// A string among `names`; the message of a problem quotes the names.
+pub(crate) fn name_value(
+    entry: &Entry,
+    path: &str,
+    names: &[&str],
+    diags: &mut Vec<Diag>,
+) -> Option<String> {
+    let Value::String(s) = &entry.value else {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected string, found {}", entry.value.type_name()),
+        ));
+        return None;
+    };
+    if names.contains(&s.as_str()) {
+        Some(s.clone())
+    } else {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected one of {}, found \"{s}\"", names.join(", ")),
+        ));
+        None
+    }
 }
 
 /// An array of bonds, each an inline table `{ i, j, x }` with the two
@@ -536,11 +604,13 @@ pub(crate) fn table_index(
 
 /// The table array `[cluster.drive]`; `None` when not a table array or an
 /// element is invalid. The Kanamori targets `up.i` and `j.i` are accepted
-/// for the `kanamori` table only.
+/// for the `kanamori` table only, the electron-phonon targets `g` and
+/// `g.i` for the Holstein tables only.
 pub(crate) fn drive_array(
     entry: &Entry,
     path: &str,
     kanamori: bool,
+    phonons: bool,
     diags: &mut Vec<Diag>,
 ) -> Option<Vec<DriveSpec>> {
     let Value::TableArray(tables) = &entry.value else {
@@ -568,18 +638,17 @@ pub(crate) fn drive_array(
             match entry.key.as_str() {
                 "target" => match &entry.value {
                     Value::String(name) => {
-                        let expected = if kanamori {
-                            "onsite.i | hopping.k | u.i | v.k | up.i | j.i | mu"
-                        } else {
-                            "onsite.i | hopping.k | u.i | v.k | mu"
+                        let expected = match (kanamori, phonons) {
+                            (true, _) => "onsite.i | hopping.k | u.i | v.k | up.i | j.i | mu",
+                            (false, true) => "onsite.i | hopping.k | u.i | v.k | mu | g | g.i",
+                            (false, false) => "onsite.i | hopping.k | u.i | v.k | mu",
                         };
-                        match Target::parse(name) {
-                            Some(target_name)
-                                if kanamori
-                                    || !matches!(target_name, Target::Up(_) | Target::J(_)) =>
-                            {
-                                target = Some(target_name)
-                            }
+                        let accepted = |target: &Target| {
+                            (kanamori || !matches!(target, Target::Up(_) | Target::J(_)))
+                                && (phonons || !matches!(target, Target::G(_)))
+                        };
+                        match Target::parse(name).filter(|target| accepted(target)) {
+                            Some(target_name) => target = Some(target_name),
                             _ => diags.push(Diag::at(
                                 &key_path,
                                 entry.line,
