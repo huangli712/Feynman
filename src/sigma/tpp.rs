@@ -6,26 +6,35 @@
 //
 
 //!
+//!
 //! The T-matrix approximation of a real-space cluster in the
-//! particle-particle channel (`docs/theory/tpp.md`) with the on-site
-//! Hubbard interaction and explicit spin: the pair bubble
+//! particle-particle channel (`docs/theory/tpp.md`,
+//! `docs/theory/vertex.md`, section 5) with explicit spin. Without a
+//! `V_ij` bond the ladder is the on-site one: the pair bubble
 //! `Phi_ij = -i G_{ij up} G_{ij down}` (the same orientation, the two
 //! spins) as the pairwise contraction `bubble2` of the kernels with the
 //! lines of the two spins, replicated on the spin diagonal of the block;
 //! the ladder `T = (1 + Phi V)^{-1} Phi` solved by the VIE2 of the
 //! library through the ladder core (`src/sigma/ladder.rs`: the sign of
 //! the channel is positive, the vertex is diagonal in the spin, `V =
-//! U \otimes 1`, so that the rung returns the pair to itself); `W = V T V`; and
-//! the self-energy `Sigma_{a b} = i W_{a b} G_{b' a'}(t', t)` as the
+//! U \otimes 1`, so that the rung returns the pair to itself); `W = V T V`;
+//! and the self-energy `Sigma_{a b} = i W_{a b} G_{b' a'}(t', t)` as the
 //! pairwise contraction `bubble1` with the opposite-spin line at the
-//! reversed arguments. The Hartree term is the only instantaneous part
-//! and goes into `h_eff` as in `born2.rs`; the exchange channel vanishes
-//! for the on-site interaction.
+//! reversed arguments. With a `V_ij` bond the ladder is solved in the
+//! pair basis of the pairs that carry a bond (`src/sigma/pairs.rs`): the
+//! antisymmetric pair bubble, the diagonal rung `V_{a b}` and the
+//! self-energy of `docs/theory/vertex.md`, section 5, which reduce to the
+//! on-site equations for a spin-block-diagonal `G` when the bond is zero.
+//! The Hartree term is the only instantaneous part and goes into `h_eff`
+//! as in `born2.rs`; the exchange channel vanishes for the on-site
+//! interaction.
 //!
 //! *Remarks* : *Spin*
 //!
-//! In the spin-symmetric case the equations are those of the `chain_tpp`
-//! example of the library, `Phi = -i G_ij G_ij` per site and spin.
+//! In the spin-symmetric case the on-site equations are those of the
+//! `chain_tpp` example of the library, `Phi = -i G_ij G_ij` per site and
+//! spin.
+//!
 //!
 
 use kadanoffbaym::complex::Complex;
@@ -35,48 +44,80 @@ use kadanoffbaym::types::ContourGreen;
 use crate::driver::SolverContext;
 use crate::greens::{GreenSet, HamiltonianSet};
 use crate::kernels::Pair;
-use crate::model::Cluster;
-use crate::sigma::ladder::LadderCore;
+use crate::model::{Cluster, Vertex};
+use crate::sigma::ladder::{HartreeFock, LadderCore};
+use crate::sigma::pairs::{Channel, PairBasis, PairLists};
 use crate::sigma::{SelfEnergy, SolveError};
 
 use crate::greens::SPIN;
 
 use crate::kernels::{bubble1_step, bubble2_lines_step, clear_step};
 use crate::sigma::ladder::vertex_spin_diagonal;
+use crate::sigma::pairs::{
+    bubble as basis_bubble, rung_diagonal, self_energy as basis_self_energy,
+};
 
 /// The sign of the particle-particle channel: `F = +Phi V`.
 const SIGN: f64 = 1.0;
 
 /// The T-matrix approximation in the particle-particle channel: the
-/// Hartree-Fock term and the self-energy `i [V T V] G`. The non-local
-/// `V_ij` channel is deferred (`docs/theory/vertex.md`, section 5): the
-/// cluster must have no `V_ij` bond.
+/// Hartree-Fock term and the self-energy `i [V T V] G`, in the pair basis
+/// of `docs/theory/vertex.md`, section 5, when the cluster has a `V_ij`
+/// bond and on site otherwise.
 pub struct TMatrixPP {
     /// The per-step records and the workspace.
     core: LadderCore,
 
-    /// The pairs of the pair bubble.
+    /// The contraction lists of the pair basis when the cluster has a
+    /// `V_ij` bond; `None` selects the on-site lists below.
+    pair: Option<PairLists>,
+
+    /// The pairs of the on-site pair bubble.
     bubble_pairs: Vec<Pair>,
 
-    /// The pairs of the self-energy.
+    /// The pairs of the on-site self-energy.
     sigma_pairs: Vec<Pair>,
 }
 
 impl TMatrixPP {
     /// The approximation for `cluster` on a grid with `nt` real-time
-    /// steps of `hstep`; panics when the cluster has a `V_ij` bond or a
-    /// Kanamori `U'` or `J`.
+    /// steps of `hstep`: the ladder in the pair basis when the cluster has
+    /// a `V_ij` bond, the on-site ladder of `tpp.md` otherwise; panics when
+    /// the cluster carries a Kanamori `U'` or `J` (the channels of that
+    /// vertex are `KanamoriTPP` and the other approximations of
+    /// `docs/theory/kanamori.md`, section 6).
     pub fn new(cluster: &Cluster, nt: i64, hstep: f64) -> TMatrixPP {
         assert!(
             !cluster.has_kanamori(),
-            "TPP: the cluster carries a Kanamori U' or J, whose ladder channel is not delivered (docs/theory/kanamori.md, section 6)"
+            "TPP: the cluster carries a Kanamori U' or J; its particle-particle ladder is KanamoriTPP (docs/theory/kanamori.md, section 6)"
         );
-        assert!(
-            !cluster.has_v(),
-            "TPP: the cluster has a non-local V_ij bond, which the particle-particle ladder does not treat (docs/theory/vertex.md, section 5)"
-        );
+        if cluster.has_v() {
+            return TMatrixPP::pair_path(cluster, nt, hstep);
+        }
         TMatrixPP {
             core: LadderCore::new(cluster, nt, hstep, "TPP", vertex_spin_diagonal),
+            pair: None,
+            bubble_pairs: bubble_pairs(cluster.n_site_orbitals()),
+            sigma_pairs: sigma_pairs(cluster.n_site_orbitals()),
+        }
+    }
+
+    /// The ladder in the pair basis of the pairs that carry a bond of the
+    /// density-density vertex of `cluster` (`docs/theory/vertex.md`,
+    /// section 5), for a cluster with or without a `V_ij` bond: without a
+    /// bond the equations are those of the on-site ladder.
+    pub(crate) fn pair_path(cluster: &Cluster, nt: i64, hstep: f64) -> TMatrixPP {
+        assert!(
+            !cluster.has_kanamori(),
+            "TPP: the cluster carries a Kanamori U' or J; its particle-particle ladder is KanamoriTPP (docs/theory/kanamori.md, section 6)"
+        );
+        let d = cluster.n_spin_orbitals();
+        let vertex = Vertex::new(cluster, nt, hstep);
+        let basis = PairBasis::bonded(cluster, Channel::ParticleParticle);
+        let rung = rung_diagonal(vertex.blocks(), &basis);
+        TMatrixPP {
+            core: LadderCore::from_steps(nt, "TPP", d, rung, HartreeFock::Density(vertex)),
+            pair: Some(PairLists::new(&basis, d)),
             bubble_pairs: bubble_pairs(cluster.n_site_orbitals()),
             sigma_pairs: sigma_pairs(cluster.n_site_orbitals()),
         }
@@ -86,6 +127,31 @@ impl TMatrixPP {
     /// (`MATSUBARA` for the Matsubara slot) by the latest entry.
     pub fn sigma_hartree_at(&self, tstp: i64) -> &DenseMat {
         self.core.sigma_hartree_at(tstp)
+    }
+}
+
+impl TMatrixPP {
+    /// The bubble and the self-energy closures of the selected equations:
+    /// those of the pair basis when `pair` is given, the on-site ones
+    /// otherwise.
+    fn closures<'a>(
+        pair: Option<&'a PairLists>,
+        bubble_pairs: &'a [Pair],
+        sigma_pairs: &'a [Pair],
+    ) -> (
+        impl Fn(i64, &ContourGreen, &mut ContourGreen) + 'a,
+        impl Fn(i64, &ContourGreen, &ContourGreen, &mut ContourGreen) + 'a,
+    ) {
+        let bubble = move |tstp: i64, g: &ContourGreen, p: &mut ContourGreen| match pair {
+            Some(lists) => basis_bubble(tstp, Channel::ParticleParticle, lists, g, p),
+            None => pair_bubble(tstp, g, bubble_pairs, p),
+        };
+        let self_energy =
+            move |tstp: i64, g: &ContourGreen, w: &ContourGreen, s: &mut ContourGreen| match pair {
+                Some(lists) => basis_self_energy(tstp, Channel::ParticleParticle, lists, g, w, s),
+                None => self_energy(tstp, g, w, sigma_pairs, s),
+            };
+        (bubble, self_energy)
     }
 }
 
@@ -101,13 +167,8 @@ impl SelfEnergy for TMatrixPP {
         sigma: &mut GreenSet,
         h_eff: &mut HamiltonianSet,
     ) -> Result<(), SolveError> {
-        let (bubble_pairs, sigma_pairs) = (&self.bubble_pairs, &self.sigma_pairs);
-        let bubble = |tstp: i64, g: &ContourGreen, p: &mut ContourGreen| {
-            pair_bubble(tstp, g, bubble_pairs, p)
-        };
-        let self_energy = |tstp: i64, g: &ContourGreen, w: &ContourGreen, s: &mut ContourGreen| {
-            self_energy(tstp, g, w, sigma_pairs, s)
-        };
+        let (bubble, self_energy) =
+            TMatrixPP::closures(self.pair.as_ref(), &self.bubble_pairs, &self.sigma_pairs);
         self.core
             .write_matsubara(ctx, g, sigma, h_eff, &bubble, SIGN, &self_energy)
     }
@@ -119,13 +180,8 @@ impl SelfEnergy for TMatrixPP {
         sigma: &mut GreenSet,
         h_eff: &mut HamiltonianSet,
     ) -> Result<(), SolveError> {
-        let (bubble_pairs, sigma_pairs) = (&self.bubble_pairs, &self.sigma_pairs);
-        let bubble = |tstp: i64, g: &ContourGreen, p: &mut ContourGreen| {
-            pair_bubble(tstp, g, bubble_pairs, p)
-        };
-        let self_energy = |tstp: i64, g: &ContourGreen, w: &ContourGreen, s: &mut ContourGreen| {
-            self_energy(tstp, g, w, sigma_pairs, s)
-        };
+        let (bubble, self_energy) =
+            TMatrixPP::closures(self.pair.as_ref(), &self.bubble_pairs, &self.sigma_pairs);
         self.core
             .write_start(ctx, g, sigma, h_eff, &bubble, SIGN, &self_energy)
     }
@@ -138,13 +194,8 @@ impl SelfEnergy for TMatrixPP {
         sigma: &mut GreenSet,
         h_eff: &mut HamiltonianSet,
     ) -> Result<(), SolveError> {
-        let (bubble_pairs, sigma_pairs) = (&self.bubble_pairs, &self.sigma_pairs);
-        let bubble = |tstp: i64, g: &ContourGreen, p: &mut ContourGreen| {
-            pair_bubble(tstp, g, bubble_pairs, p)
-        };
-        let self_energy = |tstp: i64, g: &ContourGreen, w: &ContourGreen, s: &mut ContourGreen| {
-            self_energy(tstp, g, w, sigma_pairs, s)
-        };
+        let (bubble, self_energy) =
+            TMatrixPP::closures(self.pair.as_ref(), &self.bubble_pairs, &self.sigma_pairs);
         self.core
             .write_step(ctx, tstp, g, sigma, h_eff, &bubble, SIGN, &self_energy)
     }
@@ -246,6 +297,22 @@ mod tests {
         .unwrap()
     }
 
+    /// A dimer with hopping `t = 1`, the on-site `u` and the bond `v`
+    /// between the two sites; a bond of zero selects the pair basis with
+    /// the rungs of the on-site interaction.
+    fn bonded(u: f64, v: f64) -> Cluster {
+        Cluster::new(
+            2,
+            1,
+            vec![Coupling::constant(0.0); 2],
+            vec![(0, 1, Coupling::constant(1.0))],
+            vec![Coupling::constant(u); 2],
+            vec![(0, 1, Coupling::constant(v))],
+            Coupling::constant(0.5),
+        )
+        .unwrap()
+    }
+
     /// The context of a grid with `nt` steps, `h = 0.1` and the solver
     /// order 2.
     fn context(nt: i64) -> (Contour, Integrator, Solver) {
@@ -262,6 +329,7 @@ mod tests {
             mats_max_iter: 200,
             mix: 1.0,
             anderson: 5,
+            mode: Solver::DEFAULT_MODE,
             start_tol: 1e-13,
             start_max_iter: 200,
             step_tol: 1e-13,
@@ -565,20 +633,154 @@ mod tests {
         );
     }
 
-    /// A cluster with a `V_ij` bond is rejected.
+    /// A cluster with a `V_ij` bond takes the pair basis, a cluster
+    /// without one the on-site equations.
     #[test]
-    #[should_panic(expected = "non-local V_ij bond")]
-    fn rejects_non_local_bonds() {
+    fn selects_the_pair_basis_for_a_non_local_bond() {
+        let pair = TMatrixPP::new(&bonded(1.0, 0.5), 2, 0.1);
+        assert!(pair.pair.is_some());
+        let on_site = TMatrixPP::new(&dimer(Coupling::constant(1.0)), 2, 0.1);
+        assert!(on_site.pair.is_none());
+    }
+
+    /// A cluster with a Kanamori `U'` or `J` is rejected: the channels of
+    /// that vertex are the Kanamori approximations.
+    #[test]
+    #[should_panic(expected = "Kanamori U' or J")]
+    fn rejects_a_kanamori_cluster() {
         let cluster = Cluster::new(
-            2,
             1,
+            2,
             vec![Coupling::constant(0.0); 2],
             vec![],
             vec![Coupling::constant(1.0); 2],
-            vec![(0, 1, Coupling::constant(0.5))],
-            Coupling::constant(0.0),
+            vec![],
+            Coupling::constant(1.5),
+        )
+        .unwrap()
+        .with_kanamori(
+            vec![Coupling::constant(0.3); 2],
+            vec![Coupling::constant(1.2); 2],
         )
         .unwrap();
         let _ = TMatrixPP::new(&cluster, 2, 0.1);
+    }
+
+    /// The pair basis at `V_ij = 0` is the on-site ladder: with a bond of
+    /// zero the two paths of `new` agree on every stored element of
+    /// `Sigma` for a spin-block-diagonal input.
+    #[test]
+    fn pair_basis_reduces_to_the_on_site_ladder() {
+        let (contour, integ, solver) = context(4);
+        let h = HamiltonianSet::new(&contour, SpinLayout::Dense { n_orb: 2 }, 1, Complex::ZERO);
+        let ctx = SolverContext {
+            contour: &contour,
+            mu: 0.3,
+            h: &h,
+            integ: &integ,
+            solver: &solver,
+        };
+        let g = fixed_input(&contour, &hopping(&mut 3));
+        let on_site = run(
+            &mut TMatrixPP::new(&dimer(Coupling::constant(0.8)), 4, 0.1),
+            &ctx,
+            &g,
+            &h,
+            4,
+        );
+        let pair = run(
+            &mut TMatrixPP::new(&bonded(0.8, 0.0), 4, 0.1),
+            &ctx,
+            &g,
+            &h,
+            4,
+        );
+        let d = distance(&pair, &on_site);
+        eprintln!("TPP pair basis against the on-site ladder at V = 0: {d:.3e}");
+        assert!(d <= 1e-12, "the pair basis at V = 0: {d:.3e}");
+    }
+
+    /// With every coupling zero the two-time self-energy vanishes.
+    #[test]
+    fn zero_couplings_give_no_self_energy() {
+        let (contour, integ, solver) = context(4);
+        let h = HamiltonianSet::new(&contour, SpinLayout::Dense { n_orb: 2 }, 1, Complex::ZERO);
+        let ctx = SolverContext {
+            contour: &contour,
+            mu: 0.3,
+            h: &h,
+            integ: &integ,
+            solver: &solver,
+        };
+        let g = fixed_input(&contour, &hopping(&mut 3));
+        let sigma = run(
+            &mut TMatrixPP::new(&bonded(0.0, 0.0), 4, 0.1),
+            &ctx,
+            &g,
+            &h,
+            4,
+        );
+        assert_eq!(distance(&sigma, &scaled(&sigma, 0.0)), 0.0);
+    }
+
+    /// With `U` and `V_ij` scaled by `s` the ladder minus the second Born
+    /// falls as `s^3`: the pair basis carries the second Born with its
+    /// direct and its exchange term at order `v^2`.
+    #[test]
+    fn weak_coupling_with_v() {
+        let (contour, integ, solver) = context(4);
+        let h = HamiltonianSet::new(&contour, SpinLayout::Dense { n_orb: 2 }, 1, Complex::ZERO);
+        let ctx = SolverContext {
+            contour: &contour,
+            mu: 0.3,
+            h: &h,
+            integ: &integ,
+            solver: &solver,
+        };
+        let g = fixed_input(&contour, &hopping(&mut 3));
+        let mut previous = f64::MAX;
+        for s in [1.0, 0.5, 0.25] {
+            let cluster = bonded(0.3 * s, 0.2 * s);
+            let ladder = run(&mut TMatrixPP::new(&cluster, 4, 0.1), &ctx, &g, &h, 4);
+            let born = run(&mut SecondBorn::new(&cluster, 4, 0.1), &ctx, &g, &h, 4);
+            let d = distance(&ladder, &born) / (s * s);
+            eprintln!("TPP with U + V: |T-matrix - 2B| / s^2 at s = {s}: {d:.3e}");
+            assert!(d < 0.8 * previous, "s = {s}: {d:.3e} vs {previous:.3e}");
+            previous = d;
+        }
+    }
+
+    /// The ladder with `U` and `V_ij` solves `T + F * T = Phi` on every
+    /// stored element, in the convention of the solver.
+    #[test]
+    fn ladder_with_v_satisfies_its_equation() {
+        let (contour, integ, solver) = context(4);
+        let h = HamiltonianSet::new(&contour, SpinLayout::Dense { n_orb: 2 }, 1, Complex::ZERO);
+        let ctx = SolverContext {
+            contour: &contour,
+            mu: 0.3,
+            h: &h,
+            integ: &integ,
+            solver: &solver,
+        };
+        let g = fixed_input(&contour, &hopping(&mut 3));
+        let mut approx = TMatrixPP::new(&bonded(0.8, 0.5), 4, 0.1);
+        let _ = run(&mut approx, &ctx, &g, &h, 4);
+        let ws = approx.core.workspace.as_ref().unwrap();
+        let r = vie2_residual(
+            Rows::All,
+            &ws.solution,
+            &ws.kernel,
+            &ws.kernel_cc,
+            &ws.source,
+            &integ,
+            5.0,
+            0.1,
+        );
+        eprintln!(
+            "T + F*T - Phi with U and V: mat {:.3e}, ret {:.3e}, less {:.3e}, lmix {:.3e}",
+            r.mat, r.ret, r.less, r.lmix
+        );
+        assert!(r.mat <= 1e-9 && r.ret <= 1e-9 && r.less <= 1e-9 && r.lmix <= 1e-9);
     }
 }
