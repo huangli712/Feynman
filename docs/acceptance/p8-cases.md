@@ -237,7 +237,8 @@ oversampled frequencies, an `m x m` matrix product and a back
 substitution each), so the cost grows as the cube of the number of
 pairs `m`. Measured with the release binary and one thread (`U = 2`,
 `U' = 1.2`, `J = 0.3`, `mu = 1.5`, no drive; the chains with the hopping
-`t = 1`), the wall time and the peak resident memory:
+`t = 1`; the inputs are the files of `configs/scale/`), the wall time and
+the peak resident memory:
 
 | cluster | channel (pairs) | quick grid, order 2 | release grid, order 4 |
 |---|---|---|---|

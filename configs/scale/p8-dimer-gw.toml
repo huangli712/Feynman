@@ -1,0 +1,23 @@
+# Scale measurement of the Kanamori GW channel (dimer) on the release grid, no drive
+# (PLAN.md 6.4; docs/acceptance/p8-cases.md).
+# Run: ./target/release/feynman kanamori configs/scale/p8-dimer-gw.toml --threads 1
+[kanamori]
+approximation = "gw"
+sites = 2
+orbitals = 2
+onsite = [0.0, 0.0, 0.0, 0.0]
+u = [2.0, 2.0, 2.0, 2.0]
+up = [1.2, 1.2, 1.2, 1.2]
+j = [0.3, 0.3, 0.3, 0.3]
+hopping = [{ i = 0, j = 2, t = 1.0 }]
+mu = 1.5
+
+[solver]
+nt = 40
+ntau = 64
+tmax = 2.0
+beta = 5.0
+order = 4
+
+[output]
+dir = "out/scale/p8-dimer-gw"
