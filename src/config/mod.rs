@@ -9,6 +9,7 @@
 //! The modules are private; the public surface is re-exported here.
 
 mod cluster;
+mod holstein;
 mod lattice;
 mod merge;
 mod toml;
@@ -16,9 +17,10 @@ mod typed;
 mod value;
 
 pub use cluster::{ClusterSpec, DriveSpec, Target};
+pub use holstein::HolsteinSpec;
 pub use lattice::{LatticeSpec, LatticeTerm, PulseSpec};
-
-pub use typed::{Config, MatsubaraSolver, Model, Output, Overrides, Preset, Solver};
+pub use typed::{Config, ElementSpec, MatsubaraSolver};
+pub use typed::{Mode, Model, Output, Overrides, Preset, Solver};
 pub use value::Diag;
 
 pub use toml::parse;
