@@ -14,7 +14,13 @@
 //! `V`, where the Fock term and the second-order exchange are active; case
 //! W checks the weak-coupling scaling in `V`; case G is the golden standard
 //! of a quench with both couplings, `tests/golden/p7-2v-chain-quench.txt`,
-//! written by `write_golden_with_v` (ignored).
+//! written by `write_golden_with_v` (ignored). The ladders of P6 with the
+//! pair basis of `docs/theory/vertex.md`, section 5 (`TMatrixPP`,
+//! `TMatrixPH`), run the same stationarity and conservation cases with
+//! `V`: the conservation of the particle-hole ladder in the pure-`V`
+//! quench is the gate of its acceptance, and case E tabulates the
+//! equilibrium dimer with `U` and `V` against the exact thermal state
+//! (`docs/acceptance/approximation-error/p7/`).
 
 // the shared helpers of `util` are used in full by the other test binaries
 #![allow(dead_code, unused_imports)]
@@ -31,10 +37,11 @@ use kadanoffbaym::types::MATSUBARA;
 use kadanoffbaym::io::fmt_g17;
 use kadanoffbaym::observables::density_matrix;
 
+use feynman::ed::{KanamoriModel, SectorModel, ThermalState};
 use feynman::greens::GreenSet;
 use feynman::model::{Cluster, Coupling, Drive};
 use feynman::output::write_table;
-use feynman::sigma::{GW, HartreeFock, SecondBorn};
+use feynman::sigma::{GW, HartreeFock, SecondBorn, TMatrixPH, TMatrixPP};
 
 use util::{HSTEP, K, Run, Solved, ZeroSelfEnergy, is_release};
 
@@ -54,6 +61,12 @@ const GOLDEN_GW: &str = concat!(
 const GOLDEN_V: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/golden/p7-2v-chain-quench.txt"
+);
+
+/// The directory of the approximation-error tables of P7.
+const ERROR_DIR: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/docs/acceptance/approximation-error/p7"
 );
 
 /// A dimer with hopping `t = 1`, the on-site `u` on both sites, the bond
@@ -102,6 +115,56 @@ fn series_2b(run: &Run, g: &GreenSet, sigma: &GreenSet, born: &SecondBorn) -> So
 /// The observables of a GW run.
 fn series_gw(run: &Run, g: &GreenSet, sigma: &GreenSet, gw: &GW) -> Solved {
     Solved::new(run, g, sigma, &|tstp| gw.sigma_hartree_at(tstp).clone())
+}
+
+/// Solves `cluster` with the particle-particle ladder on `run`.
+fn solve_tpp(run: &Run, cluster: &Cluster) -> (GreenSet, GreenSet, TMatrixPP) {
+    let mut tpp = TMatrixPP::new(cluster, run.contour.nt, run.contour.dt());
+    let (g, sigma) = run.solve(&mut tpp);
+    (g, sigma, tpp)
+}
+
+/// Solves `cluster` with the particle-hole ladder on `run`.
+fn solve_tph(run: &Run, cluster: &Cluster) -> (GreenSet, GreenSet, TMatrixPH) {
+    let mut tph = TMatrixPH::new(cluster, run.contour.nt, run.contour.dt());
+    let (g, sigma) = run.solve(&mut tph);
+    (g, sigma, tph)
+}
+
+/// The observables of a particle-particle ladder run.
+fn series_tpp(run: &Run, g: &GreenSet, sigma: &GreenSet, tpp: &TMatrixPP) -> Solved {
+    Solved::new(run, g, sigma, &|tstp| tpp.sigma_hartree_at(tstp).clone())
+}
+
+/// The observables of a particle-hole ladder run.
+fn series_tph(run: &Run, g: &GreenSet, sigma: &GreenSet, tph: &TMatrixPH) -> Solved {
+    Solved::new(run, g, sigma, &|tstp| tph.sigma_hartree_at(tstp).clone())
+}
+
+/// `N` and the interaction energy of the exact thermal state, at `beta`,
+/// of the dimer with the on-site `u`, the bond `v` and hopping `t = 1`:
+/// the Kanamori image of one site with two orbitals (`U' = v`, `J = 0`).
+fn ed_dimer(u: f64, v: f64, mu: f64, beta: f64) -> (f64, f64) {
+    let model = KanamoriModel::new(
+        1,
+        2,
+        vec![0.0; 2],
+        vec![(0, 1, 1.0)],
+        vec![u; 2],
+        vec![v; 2],
+        vec![0.0; 2],
+        mu,
+    );
+    let state = ThermalState::new(&model, beta);
+    let e_int: f64 = (0..=model.n_spin_orbitals())
+        .map(|p| {
+            let sector = &model.sectors()[p];
+            state.expectation(p, &model.interaction_matrix(sector))
+        })
+        .sum();
+    let n = model.n_spin_orbitals();
+    let rho = state.density_matrix(&model);
+    ((0..n).map(|a| rho[a * n + a]).sum(), e_int)
 }
 
 /// Solves `cluster` with Hartree-Fock: `G` and the observables.
@@ -405,4 +468,145 @@ fn golden_with_v_converges() {
     let cluster = quench(0.5, 0.5, 1.0);
     let run = Run::new(&cluster, 4, 0.5);
     let _ = solve_2b(&run, &cluster);
+}
+
+/// Case S-L: the undriven `V`-only dimer of case S is stationary under the
+/// two ladders in the pair basis.
+#[test]
+fn s_ladders_only_v_undriven_is_stationary() {
+    let cluster = dimer(Coupling::constant(0.0), Some(Coupling::constant(0.5)), 1.0);
+    for order in [2, 4] {
+        let run = Run::new(&cluster, order, 0.5);
+        let tol = stationarity_tolerance(order);
+        let (g, sigma, tpp) = solve_tpp(&run, &cluster);
+        let s = series_tpp(&run, &g, &sigma, &tpp);
+        let (dn, de, ds) = stationarity(&run, &g, &s);
+        eprintln!("S: TPP order {order} |dN|/N {dn:.3e} |dE|/N {de:.3e} |dn_i| {ds:.3e}");
+        assert!(
+            dn <= tol && de <= tol && ds <= tol,
+            "TPP order {order}: {dn:.3e} {de:.3e} {ds:.3e}"
+        );
+        let (g, sigma, tph) = solve_tph(&run, &cluster);
+        let s = series_tph(&run, &g, &sigma, &tph);
+        let (dn, de, ds) = stationarity(&run, &g, &s);
+        eprintln!("S: TPH order {order} |dN|/N {dn:.3e} |dE|/N {de:.3e} |dn_i| {ds:.3e}");
+        assert!(
+            dn <= tol && de <= tol && ds <= tol,
+            "TPH order {order}: {dn:.3e} {de:.3e} {ds:.3e}"
+        );
+    }
+}
+
+/// Case C-L: the quench of `V` alone of case C conserves the particle
+/// number and the total energy under the two ladders; the particle-hole
+/// ladder in the pair basis passes its gate here.
+#[test]
+fn c_ladders_only_v_quench_conserves() {
+    let cluster = dimer(
+        Coupling::constant(0.0),
+        Some(Coupling::driven(0.2, 1.0, Drive::step(0.0))),
+        1.0,
+    );
+    for order in [2, 4] {
+        let run = Run::new(&cluster, order, 0.5);
+        let tol = conservation_tolerance(order);
+        let (g, sigma, tpp) = solve_tpp(&run, &cluster);
+        let s = series_tpp(&run, &g, &sigma, &tpp);
+        let (dn, de) = s.conservation(run.contour.dt(), 0.0);
+        eprintln!("C: TPP order {order} |dN|/N {dn:.3e} |dE|/N {de:.3e}");
+        assert!(
+            dn <= tol && de <= tol,
+            "TPP order {order}: {dn:.3e} {de:.3e}"
+        );
+        let (g, sigma, tph) = solve_tph(&run, &cluster);
+        let s = series_tph(&run, &g, &sigma, &tph);
+        let (dn, de) = s.conservation(run.contour.dt(), 0.0);
+        eprintln!("C: TPH order {order} |dN|/N {dn:.3e} |dE|/N {de:.3e}");
+        assert!(
+            dn <= tol && de <= tol,
+            "TPH order {order}: {dn:.3e} {de:.3e}"
+        );
+    }
+}
+
+/// Case C'-L: as case C' with both couplings, `U = 1` and `V: 0 -> 0.6`,
+/// under the two ladders.
+#[test]
+fn c_prime_ladders_u_and_v_quench_conserves() {
+    let cluster = dimer(
+        Coupling::constant(1.0),
+        Some(Coupling::driven(0.0, 0.6, Drive::step(0.0))),
+        1.0,
+    );
+    for order in [2, 4] {
+        let run = Run::new(&cluster, order, 0.5);
+        let tol = conservation_tolerance(order);
+        let (g, sigma, tpp) = solve_tpp(&run, &cluster);
+        let s = series_tpp(&run, &g, &sigma, &tpp);
+        let (dn, de) = s.conservation(run.contour.dt(), 0.0);
+        eprintln!("C': TPP order {order} |dN|/N {dn:.3e} |dE|/N {de:.3e}");
+        assert!(
+            dn <= tol && de <= tol,
+            "TPP order {order}: {dn:.3e} {de:.3e}"
+        );
+        let (g, sigma, tph) = solve_tph(&run, &cluster);
+        let s = series_tph(&run, &g, &sigma, &tph);
+        let (dn, de) = s.conservation(run.contour.dt(), 0.0);
+        eprintln!("C': TPH order {order} |dN|/N {dn:.3e} |dE|/N {de:.3e}");
+        assert!(
+            dn <= tol && de <= tol,
+            "TPH order {order}: {dn:.3e} {de:.3e}"
+        );
+    }
+}
+
+/// Case E (report only): the equilibrium dimer with `U` and `V = U / 2`
+/// at `mu = 1` against the exact thermal state: `N` and the interaction
+/// energy per site under the Hartree-Fock theory, the second Born, GW and
+/// the two ladders, on a fixed grid (the quick profile, solver order 2),
+/// written to
+/// `docs/acceptance/approximation-error/p7/dimer-u+v-equilibrium.txt`.
+#[test]
+fn e_approximation_error_tables_with_v() {
+    fs::create_dir_all(ERROR_DIR).unwrap();
+    let (beta, mu) = (5.0, 1.0);
+    let mut text = String::from(
+        "# dimer with U and V = U / 2 at mu = 1, beta = 5, order 2\n# U V mu | N: HF 2B GW TPP TPH ED | E_int per site: HF 2B GW TPP TPH ED\n",
+    );
+    let mut worst = 0.0f64;
+    for u in [0.5, 1.0, 2.0, 3.0] {
+        let v = 0.5 * u;
+        let cluster = dimer(Coupling::constant(u), Some(Coupling::constant(v)), mu);
+        let run = Run::with_grid(&cluster, 2, 0.5, 3, 24, beta, HSTEP);
+        let (_, s_hf) = solve_hf(&run, &cluster);
+        let (g, sigma, born) = solve_2b(&run, &cluster);
+        let s_2b = series_2b(&run, &g, &sigma, &born);
+        let (g, sigma, gw) = solve_gw(&run, &cluster);
+        let s_gw = series_gw(&run, &g, &sigma, &gw);
+        let (g, sigma, tpp) = solve_tpp(&run, &cluster);
+        let s_tpp = series_tpp(&run, &g, &sigma, &tpp);
+        let (g, sigma, tph) = solve_tph(&run, &cluster);
+        let s_tph = series_tph(&run, &g, &sigma, &tph);
+        let (n_ed, e_ed) = ed_dimer(u, v, mu, beta);
+        let approximations: [&Solved; 5] = [&s_hf, &s_2b, &s_gw, &s_tpp, &s_tph];
+        let n: Vec<f64> = approximations.iter().map(|s| s.n_m).collect();
+        let e: Vec<f64> = approximations.iter().map(|s| s.epot[0] / 2.0).collect();
+        worst = worst.max(n.iter().map(|x| (x - n_ed).abs()).fold(0.0, f64::max));
+        text.push_str(&format!("{u} {v} {mu} "));
+        for x in n.iter().chain(std::iter::once(&n_ed)) {
+            text.push_str(&format!("{} ", fmt_g17(*x)));
+        }
+        text.push_str("| ");
+        let e_ed = e_ed / 2.0;
+        for x in e.iter().chain(std::iter::once(&e_ed)) {
+            text.push_str(&format!("{} ", fmt_g17(*x)));
+        }
+        text.push('\n');
+        eprintln!(
+            "E: U = {u}, V = {v}, mu = {mu:.6}: N TPP {:.6} TPH {:.6} ED {n_ed:.6}; E_int/site TPP {:.6} TPH {:.6} ED {:.6}",
+            n[3], n[4], e[3], e[4], e_ed
+        );
+    }
+    fs::write(Path::new(ERROR_DIR).join("dimer-u+v-equilibrium.txt"), text).unwrap();
+    eprintln!("E: worst |N_approx - N_exact| over the table {worst:.3e}");
 }

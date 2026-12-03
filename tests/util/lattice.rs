@@ -9,8 +9,8 @@
 //! lattice on the grid of the active test profile (the contour, the
 //! vector potential, the Hamiltonians of every k point, the integrator
 //! and the solver settings), the periodic ring and its real-space
-//! cluster, and the Fourier transform of the k-space functions of a ring
-//! onto the cluster.
+//! cluster, the Fourier transform of the k-space functions of a ring
+//! onto the cluster, and the phonon observables of a Migdal run.
 
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::types::{Contour, ContourGreen, Sign, TimeFunction};
@@ -19,11 +19,15 @@ use kadanoffbaym::weights::Integrator;
 use feynman::config::{MatsubaraSolver, Solver};
 use feynman::driver::SolverContext;
 use feynman::greens::{GreenSet, HamiltonianSet, KPointIdx, SPIN, SpinLayout};
-use feynman::model::{Cluster, Coupling, Lattice, Term};
-use feynman::sigma::SelfEnergy;
+use feynman::model::{Cluster, Coupling, Holstein, Lattice, Term};
+use feynman::sigma::{KPointMigdal, SelfEnergy};
 
 use feynman::driver::solve_with_sigma;
 use feynman::greens::cluster_index;
+use feynman::observables::{
+    cell_particle_number, interaction_energy, momentum_fluctuation, phonon_energy, phonon_number,
+    total_kinetic_energy,
+};
 
 use crate::util::{Grid, Run};
 
@@ -155,6 +159,7 @@ impl LatticeRun {
             mats_max_iter: 500,
             mix,
             anderson: 5,
+            mode: Solver::DEFAULT_MODE,
             start_tol: 1e-13,
             start_max_iter: 200,
             step_tol: 1e-12,
@@ -373,4 +378,99 @@ pub fn fourier_to_cluster_general(run: &LatticeRun, g: &GreenSet) -> ContourGree
         }
     }
     out
+}
+
+/// The Holstein model of `lattice`: the couplings `g_q` and the
+/// frequencies `Omega_q`, one entry per q point.
+pub fn holstein(lattice: &Lattice, g: Vec<Coupling>, omega: Vec<f64>) -> Holstein {
+    Holstein::new(lattice.clone(), g, omega).unwrap()
+}
+
+/// The scratch of the phonon derivatives: two bosonic `1 x 1` functions
+/// of the grid of the run (the block of a phonon mode).
+pub fn phonon_scratch(run: &LatticeRun) -> [ContourGreen; 2] {
+    let contour = Contour::new(
+        run.contour.nt,
+        run.contour.ntau,
+        1,
+        1,
+        run.contour.tmax(),
+        run.contour.beta,
+    );
+    [
+        ContourGreen::new(&contour, Sign::Bose, Complex::ZERO),
+        ContourGreen::new(&contour, Sign::Bose, Complex::ZERO),
+    ]
+}
+
+/// The observables of a Migdal run per cell on the library steps `0..=nt`.
+pub struct PhononSeries {
+    /// `N(t)`, the cell particle number.
+    pub n: Vec<f64>,
+
+    /// `x(t)`, the displacement.
+    pub x: Vec<f64>,
+
+    /// `p(t)`, the momentum of the displacement.
+    pub p: Vec<f64>,
+
+    /// `n_ph(t)`, the phonon number.
+    pub n_ph: Vec<f64>,
+
+    /// `E_0(t)`, the one-particle energy.
+    pub e0: Vec<f64>,
+
+    /// `E_ep(t)`, the electron-phonon interaction energy.
+    pub e_ep: Vec<f64>,
+
+    /// `E_ph(t)`, the phonon energy.
+    pub e_ph: Vec<f64>,
+}
+
+/// The phonon observables of a solved run whose Migdal part is `migdal`
+/// (`docs/theory/migdal.md`, section 5), per cell on the steps `0..=nt`.
+pub fn phonon_series(run: &LatticeRun, g: &GreenSet, migdal: &KPointMigdal) -> PhononSeries {
+    let nt = run.contour.nt;
+    let (model, lattice) = (migdal.model(), &run.lattice);
+    let (dt, weight) = (run.contour.tmax() / nt as f64, migdal.model().weight());
+    let omega: Vec<f64> = (0..model.nq()).map(|q| model.omega(q)).collect();
+    let mut s = PhononSeries {
+        n: Vec::new(),
+        x: Vec::new(),
+        p: Vec::new(),
+        n_ph: Vec::new(),
+        e0: Vec::new(),
+        e_ep: Vec::new(),
+        e_ph: Vec::new(),
+    };
+    for tstp in 0..=nt {
+        let (x, p) = migdal.displacement_at(tstp);
+        let n = cell_particle_number(tstp, lattice, g);
+        let x2: Vec<f64> = (0..omega.len())
+            .map(|q| migdal.fluctuation_at(tstp, q))
+            .collect();
+        let p2: Vec<f64> = (0..omega.len())
+            .map(|q| momentum_fluctuation(tstp, migdal.phonon_at(q), dt) / (omega[q] * omega[q]))
+            .collect();
+        let t = tstp as f64 * dt;
+        // the second moments of the local oscillator
+        let (sx2, sp2) = (
+            x * x + weight * x2.iter().sum::<f64>(),
+            p * p + weight * p2.iter().sum::<f64>(),
+        );
+        s.n.push(n);
+        s.x.push(x);
+        s.p.push(p);
+        s.n_ph.push(phonon_number(sx2, sp2));
+        s.e0.push(total_kinetic_energy(tstp, lattice, g, &run.a_field, dt));
+        s.e_ep.push(interaction_energy(
+            model.g_at(0, t),
+            x,
+            n,
+            migdal.interaction_correlation_at(tstp),
+        ));
+        s.e_ph
+            .push(phonon_energy(omega[0], x, p, &omega, weight, &x2, &p2));
+    }
+    s
 }

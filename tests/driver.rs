@@ -101,6 +101,7 @@ impl Fixture {
                 mats_max_iter: 200,
                 mix: 1.0,
                 anderson: 5,
+                mode: Solver::DEFAULT_MODE,
                 start_tol: 1e-13,
                 start_max_iter: 200,
                 step_tol: 1e-13,

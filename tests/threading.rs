@@ -8,8 +8,9 @@
 //! The acceptance cases of the threads over the k points
 //! (`docs/acceptance/p10-cases.md`): the runs with `threads = 1` and
 //! `threads = 4` agree bit for bit (the same accepted iterations, the
-//! same events) for the momentum-space HF, 2B and GW, and a real-space
-//! cluster with `threads = 4` takes the single-thread path.
+//! same events) for the momentum-space HF, 2B, GW, TPP, TPH, Migdal
+//! and Hubbard-Holstein, and a real-space cluster with `threads = 4`
+//! takes the single-thread path.
 
 // the shared helpers of `util` are used in full by the other test binaries
 #![allow(dead_code, unused_imports)]
@@ -20,9 +21,10 @@ use std::time::Instant;
 
 use feynman::driver::{LogEvent, Phase, Stage, solve_with_sigma};
 use feynman::greens::GreenSet;
-use feynman::model::{Cluster, Coupling, Drive, Lattice, Term};
+use feynman::model::{Cluster, Coupling, Drive, Holstein, Lattice, Term};
 use feynman::sigma::{
-    GW, KPointGW, KPointHartreeFock, KPointSecondBorn, KPointTPH, KPointTPP, SelfEnergy,
+    GW, KPointGW, KPointHartreeFock, KPointHubbardHolstein, KPointMigdal, KPointSecondBorn,
+    KPointTPH, KPointTPP, SelfEnergy,
 };
 
 use crate::util::{HSTEP, K, LatticeRun, Run, max_abs_difference};
@@ -157,22 +159,37 @@ fn key(e: &LogEvent) -> (Stage, Phase, i64, i64, i64, f64) {
     )
 }
 
+/// The Holstein model of `lattice`: the coupling `0.3` and the frequency
+/// `1` at every q point.
+fn holstein(lattice: &Lattice) -> Holstein {
+    let n = lattice.nk();
+    Holstein::new(
+        lattice.clone(),
+        vec![Coupling::constant(0.3); n],
+        vec![1.0; n],
+    )
+    .unwrap()
+}
+
 /// The momentum-space approximation named `"hf"`, `"2b"`, `"gw"`,
-/// `"tpp"` or `"tph"` for `lattice` on a grid of `nt` steps.
+/// `"tpp"`, `"tph"`, `"migdal"` or `"hh"` for `lattice` on a grid of
+/// `nt` steps.
 fn make(lattice: &Lattice, approx: &str, nt: i64, hstep: f64) -> Box<dyn SelfEnergy> {
     match approx {
         "hf" => Box::new(KPointHartreeFock::new(lattice, nt)),
         "2b" => Box::new(KPointSecondBorn::new(lattice, nt, hstep)),
         "gw" => Box::new(KPointGW::new(lattice, nt, hstep)),
         "tpp" => Box::new(KPointTPP::new(lattice, nt, hstep)),
+        "migdal" => Box::new(KPointMigdal::new(&holstein(lattice), nt, hstep)),
+        "hh" => Box::new(KPointHubbardHolstein::new(&holstein(lattice), nt, hstep)),
         _ => Box::new(KPointTPH::new(lattice, nt, hstep)),
     }
 }
 
-/// Case T1: the k-space HF, 2B, GW, TPP and TPH with `threads = 1` and
-/// `threads = 4` agree bit for bit in `G` and `Sigma` and take the same
-/// iterations, on the ring of `4` k points, the `4 x 4` square lattice
-/// and the two-site basis.
+/// Case T1: the k-space HF, 2B, GW, TPP, TPH, Migdal and Hubbard-Holstein
+/// with `threads = 1` and `threads = 4` agree bit for bit in `G` and
+/// `Sigma` and take the same iterations, on the ring of `4` k points, the
+/// `4 x 4` square lattice and the two-site basis.
 #[test]
 fn t1_threads_agree_with_one_thread() {
     let (nt, ntau, beta, hstep) = (5, 8, 5.0, 0.05);
@@ -182,7 +199,7 @@ fn t1_threads_agree_with_one_thread() {
         ("dimerized", dimerized()),
     ] {
         let mut run = LatticeRun::with_grid(&lattice, 2, 0.5, nt, ntau, beta, hstep);
-        for approx in ["hf", "2b", "gw", "tpp", "tph"] {
+        for approx in ["hf", "2b", "gw", "tpp", "tph", "migdal", "hh"] {
             let mut a = make(&lattice, approx, nt, hstep);
             let mut b = make(&lattice, approx, nt, hstep);
             let (g1, s1, e1) = solve_lattice(&mut run, 1, a.as_mut());

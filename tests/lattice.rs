@@ -24,9 +24,10 @@ use kadanoffbaym::complex::Complex;
 use kadanoffbaym::linalg::DenseMat;
 use kadanoffbaym::types::{ContourGreen, MATSUBARA};
 
+use kadanoffbaym::io::fmt_g17;
 use kadanoffbaym::observables::density_matrix;
 
-use feynman::ed::{HubbardModel, ThermalState};
+use feynman::ed::{HubbardModel, RealTimeEvolution, ThermalState};
 use feynman::greens::{GreenSet, HamiltonianSet, KPointIdx, SPIN, SpinLayout};
 use feynman::model::{Cluster, Coupling, Drive, Lattice, Pulse, Term, gregory_integral};
 use feynman::observables::{
@@ -703,6 +704,99 @@ fn r9_selected_components_round_trip() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The ring of `n` sites with the on-site energies `eps`, the on-site
+/// `u` and the chemical potential `mu` as given couplings (they may be
+/// driven).
+fn ring_with(n: usize, eps: Vec<Coupling>, u: Coupling, mu: Coupling) -> Lattice {
+    Lattice::new(
+        vec![n],
+        vec![vec![1.0]],
+        vec![vec![0.0]],
+        1,
+        eps,
+        vec![Term {
+            a: 0,
+            b: 0,
+            r: vec![1],
+            c: Coupling::constant(-1.0),
+        }],
+        vec![u],
+        vec![],
+        mu,
+    )
+    .unwrap()
+}
+
+/// Case R14: a `mu(t)` drive is the diagonal shift of `h_k`; the physics
+/// is unchanged by it (`[N, H_phys] = 0`), under Hartree-Fock as well.
+#[test]
+fn r14_mu_shift_is_diagonal_and_physical() {
+    let u = Coupling::constant(2.0);
+    // (i) mu: 1 -> 1.3 at t = 0 under Hartree-Fock
+    let driven = ring_with(
+        4,
+        vec![Coupling::constant(0.0)],
+        u,
+        Coupling::driven(1.0, 1.3, Drive::step(0.0)),
+    );
+    // (ii) the same shift moved into the on-site energies, fixed mu: the
+    // same discrete equation
+    let shifted = ring_with(
+        4,
+        vec![Coupling::driven(0.0, -0.3, Drive::step(0.0))],
+        u,
+        Coupling::constant(1.0),
+    );
+    // (iii) no mu drive: the occupations agree with (i)
+    let plain = ring_with(4, vec![Coupling::constant(0.0)], u, Coupling::constant(1.0));
+    for order in [2, 4] {
+        let (r1, r2, r3) = (
+            LatticeRun::new(&driven, order, 1.0),
+            LatticeRun::new(&shifted, order, 1.0),
+            LatticeRun::new(&plain, order, 1.0),
+        );
+        let (g1, _) = r1.solve(&mut KPointHartreeFock::new(&driven, r1.contour.nt));
+        let (g2, _) = r2.solve(&mut KPointHartreeFock::new(&shifted, r2.contour.nt));
+        let (g3, _) = r3.solve(&mut KPointHartreeFock::new(&plain, r3.contour.nt));
+        let (nk, nt) = (r1.lattice.nk(), r1.contour.nt);
+        let mut diff = 0.0f64;
+        let mut worst = 0.0f64;
+        for k in 0..nk {
+            for spin in 0..SPIN {
+                let (a, b, c) = (
+                    g1.get(KPointIdx(k), spin),
+                    g2.get(KPointIdx(k), spin),
+                    g3.get(KPointIdx(k), spin),
+                );
+                diff = diff.max(max_abs_difference(a, b));
+                for tstp in 0..=nt {
+                    let (x, y) = (
+                        density_matrix(a, tstp).get(0, 0).re,
+                        density_matrix(c, tstp).get(0, 0).re,
+                    );
+                    worst = worst.max((x - y).abs());
+                }
+            }
+        }
+        eprintln!(
+            "R14: order {order}, (i) vs (ii) {diff:.3e}, (i) vs (iii) occupation drift {worst:.3e}"
+        );
+        // measured (order 2 / order 4): quick 5.2e-4 / 3.6e-6, release
+        // 1.3e-3 / 1.2e-5; the step at t = 0 costs one order
+        let tol = match (is_release(), order) {
+            (false, 2) => 2e-3,
+            (false, _) => 2e-5,
+            (true, 2) => 5e-3,
+            _ => 5e-5,
+        };
+        assert!(diff <= 1e-12, "order {order}, (i) vs (ii): {diff:.3e}");
+        assert!(
+            worst <= tol,
+            "order {order}, (i) vs (iii): occupation drift {worst:.3e}"
+        );
+    }
+}
+
 /// Case R10: the rings `N = 2, 3, 4`, the quench `U: 0 -> 2` at
 /// `mu = 1`, order 2, a short grid; TPP and TPH: `G` and `Sigma` of the
 /// k-space run against the real-space cluster run of the same
@@ -882,4 +976,99 @@ fn write_golden_tpp_ring_quench() {
         &golden_rows(&run, &g, &ser),
     )
     .unwrap();
+}
+
+/// The directory of the approximation-error tables of the ladders.
+const ERROR_DIR_LADDER: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/docs/acceptance/approximation-error/p11"
+);
+
+/// Case R15 (report): the ring of `N = 4` at `mu = 1` with TPP and TPH
+/// against the exact diagonalization: the quench `U: 0 -> 2` in time (the
+/// density per site and the double occupancy per site against the exact
+/// real-time evolution) and the equilibrium densities and double
+/// occupancies as functions of `U`. The grid is fixed (the quick grid,
+/// solver order 4) so that the tables do not depend on the active
+/// profile; written to `docs/acceptance/approximation-error/p11/`.
+#[test]
+fn r15_ladder_approximation_error_tables() {
+    let (nt, ntau, beta, hstep) = (20, 24, 5.0, 0.05);
+    let dir = PathBuf::from(ERROR_DIR_LADDER);
+    fs::create_dir_all(&dir).unwrap();
+    let mut worst = 0.0f64;
+
+    // the quench U: 0 -> 2 against the exact real-time evolution
+    let lattice = ring(4, -1.0, quench_u(), 1.0);
+    let run = LatticeRun::with_grid(&lattice, 4, 0.5, nt, ntau, beta, hstep);
+    let model1 = ed_ring(4, -1.0, 2.0, 1.0);
+    let evolution = RealTimeEvolution::new(&ed_ring(4, -1.0, 0.0, 1.0), &model1, beta);
+    let mut tpp = KPointTPP::new(&lattice, nt, hstep);
+    let (g, s) = run.solve(&mut tpp);
+    let sp = series(&run, &g, &s, &|t, k, spin| tpp.sigma_at(t, k, spin).clone());
+    let mut tph = KPointTPH::new(&lattice, nt, hstep);
+    let (g, s) = run.solve(&mut tph);
+    let sh = series(&run, &g, &s, &|t, k, spin| tph.sigma_at(t, k, spin).clone());
+    let mut text =
+        String::from("# t approximation observable approximation reference difference\n");
+    for (name, ser) in [("tpp", &sp), ("tph", &sh)] {
+        for tstp in 0..=nt {
+            let t = tstp as f64 * hstep;
+            // E_pot = U sum_i <n_iup n_idown> after the step: d per site
+            let n = ser.n[tstp as usize];
+            let d = ser.epot[tstp as usize] / 2.0;
+            let n_ref = evolution.density(&model1, 0, 0, t) + evolution.density(&model1, 0, 1, t);
+            let d_ref = evolution.double_occupancy(&model1, 0, t);
+            for (observable, x, y) in [("n", n, n_ref), ("d", d, d_ref)] {
+                text.push_str(&format!(
+                    "{t} {name} {observable} {} {} {}\n",
+                    fmt_g17(x),
+                    fmt_g17(y),
+                    fmt_g17(x - y)
+                ));
+            }
+            worst = worst.max((n - n_ref).abs());
+        }
+    }
+    fs::write(dir.join("ring-4-quench.txt"), text).unwrap();
+
+    // the equilibrium ring as a function of U against the exact thermal state
+    let solve = |lattice: &Lattice, pp: bool| {
+        let run = LatticeRun::with_grid(lattice, 4, 0.5, 4, 24, beta, hstep);
+        if pp {
+            let mut tpp = KPointTPP::new(lattice, 4, hstep);
+            let (g, s) = run.solve(&mut tpp);
+            series(&run, &g, &s, &|t, k, spin| tpp.sigma_at(t, k, spin).clone())
+        } else {
+            let mut tph = KPointTPH::new(lattice, 4, hstep);
+            let (g, s) = run.solve(&mut tph);
+            series(&run, &g, &s, &|t, k, spin| tph.sigma_at(t, k, spin).clone())
+        }
+    };
+    let mut text =
+        String::from("# U approximation observable approximation reference difference\n");
+    for u in [0.5, 1.0, 2.0, 3.0] {
+        let lattice = ring(4, -1.0, Coupling::constant(u), 1.0);
+        let ed = ed_ring(4, -1.0, u, 1.0);
+        let state = ThermalState::new(&ed, beta);
+        let rho = state.density_matrix(&ed);
+        let n_ed = (0..4)
+            .map(|i| rho[8 * (2 * i) + 2 * i] + rho[8 * (2 * i + 1) + 2 * i + 1])
+            .sum::<f64>()
+            / 4.0;
+        let d_ed = (0..4).map(|i| state.double_occupancy(&ed, i)).sum::<f64>() / 4.0;
+        for (name, pp) in [("tpp", true), ("tph", false)] {
+            let s = solve(&lattice, pp);
+            for (observable, x, y) in [("n", s.n[0], n_ed), ("d", s.epot[0] / u, d_ed)] {
+                text.push_str(&format!(
+                    "{u} {name} {observable} {} {} {}\n",
+                    fmt_g17(x),
+                    fmt_g17(y),
+                    fmt_g17(x - y)
+                ));
+            }
+        }
+    }
+    fs::write(dir.join("ring-4-equilibrium.txt"), text).unwrap();
+    eprintln!("R15: worst |n_approx - n_exact| over the quench {worst:.3e}");
 }

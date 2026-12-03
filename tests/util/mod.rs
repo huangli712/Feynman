@@ -9,7 +9,8 @@
 //! acceptance case tables (`input`), the self-energy approximations that
 //! validate the driver (`sigma`), the run harness of the cluster
 //! acceptance cases (`cluster`) and the run harness of the k-space
-//! acceptance cases (`lattice`).
+//! acceptance cases (`lattice`), with the phonon observables of a Migdal
+//! run.
 
 mod cluster;
 mod input;
@@ -18,7 +19,9 @@ mod sigma;
 
 pub use cluster::{Grid, Run, Solved};
 pub use input::TestGrid;
-pub use lattice::{LatticeRun, ring, ring_cluster};
+pub use lattice::{
+    LatticeRun, PhononSeries, holstein, phonon_scratch, phonon_series, ring, ring_cluster,
+};
 pub use sigma::{
     AuxiliarySelfEnergy, GivenSelfEnergy, InstantaneousSelfEnergy, NonConvergingSelfEnergy,
     ZeroSelfEnergy,

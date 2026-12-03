@@ -52,7 +52,7 @@ const GOLDEN: &str = concat!(
 /// The directory of the approximation-error tables.
 const ERROR_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/docs/acceptance/approximation-error/p5"
+    "/docs/acceptance/approximation-error/p6/tph"
 );
 
 /// The Hubbard dimer: hopping `t = 1`, the on-site `u` on both sites,
