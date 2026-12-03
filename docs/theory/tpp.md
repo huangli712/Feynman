@@ -106,7 +106,10 @@ and of the energy after a quench as diagnostics.
 ## 7. Implementation notes
 
 `src/sigma/tpp.rs`: `TMatrixPP` implements `SelfEnergy` on a
-`LadderCore` with the spin-diagonal vertex; the two pair lists of the
-bubble and of the self-energy; the workspace of the core (five bosonic
-`d x d` contours and the VIE2 workspace) next to the driver's `G` and
-`Sigma`. A cluster with a non-local `V_ij` bond is rejected until P7.
+`LadderCore`: the on-site channel of this document on a cluster without a
+`V_ij` bond, and the ladder of the pair basis otherwise (`vertex.md`,
+section 5, the pairs that carry a bond in `src/sigma/pairs.rs`); the two
+pair lists of the bubble and of the self-energy; the workspace of the core
+(five bosonic `m x m` contours and the VIE2 workspace, `m` the number of
+pairs) next to the driver's `G` and `Sigma`. The cost of a run grows as
+`m^3` per Matsubara iteration (`p7-cases.md`, section 3).

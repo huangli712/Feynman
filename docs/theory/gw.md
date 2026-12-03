@@ -149,9 +149,9 @@ discretization.
 
 ## 7. Implementation notes
 
-`src/sigma/gw.rs`: `GW` implements `SelfEnergy`; the workspace holds the
-vertex per step (`Vec<DenseMat>`), the bosonic blocks `P`, `F`, `F^{cc}`,
-`chi`, `\delta W` of the block size, and the `Vie2Workspace` of the
-library; the Hartree block is recorded as in `born2.rs`. A cluster with a
-non-local `V_ij` bond is rejected until P7. The peak memory of a run is
-reported in the acceptance material (`PLAN.md`, 6.4).
+`src/sigma/gw.rs`: `GW` implements `SelfEnergy` through the vertex matrix
+of `vertex.md` (the on-site `U` and the non-local `V_ij`); the workspace
+holds the vertex per step (`Vec<DenseMat>`), the bosonic blocks `P`, `F`,
+`F^{cc}`, `chi`, `\delta W` of the block size, and the `Vie2Workspace` of
+the library; the Hartree block is recorded as in `born2.rs`. The peak
+memory of a run is reported in the acceptance material (`PLAN.md`, 6.4).

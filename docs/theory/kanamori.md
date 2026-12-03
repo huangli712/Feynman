@@ -8,8 +8,8 @@ spin-orbital `a = (m, sigma)` at `2 m + sigma`, `m = site * n_orb + orb`
 the site-orbital, the cluster is one dense block, `rho_ab = <c^dag_b c_a>`
 is the library's `density_matrix`, and the signs and the factors of `i`
 are those of the library's `bubble1` and `bubble2`. The GW, TPP and TPH
-channels of the Kanamori vertex are drafted in section 6 and wait for
-approval; they are not implemented.
+channels of the Kanamori vertex are defined in section 6 and implemented
+as `KanamoriGW`, `KanamoriTPP` and `KanamoriTPH` (section 7).
 
 ## 1. The interaction
 
@@ -257,3 +257,15 @@ of the Kanamori vertex are `KanamoriHartreeFock` and `KanamoriSecondBorn`.
 - `[kanamori]` of the configuration: the keys of `[cluster]` and the
   optional lists `up` and `j` per site-orbital (default zero), with the
   drive targets `up.i` and `j.i`; `[cluster]` does not know them.
+- `src/sigma/pairs.rs`: the pair basis of the ladders (the canonical
+  pairs `a < b`, the ladder matrices of the three channels and the
+  contraction lists); `src/sigma/kanamori_ladder.rs`:
+  `KanamoriGW`, `KanamoriTPP` and `KanamoriTPH` as `SelfEnergy` on the
+  ladder core of `ladder.rs`, the keys `gw`, `tpp` and `tph` of
+  `[kanamori]`; the acceptance cases are `tests/kanamori_ladder.rs`
+  (`p8-cases.md`, section 4).
+- Cost: a ladder of the pair basis has `m` pairs per site, `m = 6`
+  (particle-particle) and `m = 12` (particle-hole) for two orbitals, and
+  the Matsubara solve of the ladder grows as `m^3`; the second Born runs
+  over the `80` tuples of the dimer pairwise instead. The measured run
+  times and the peak memory are in `p8-cases.md`, section 5.

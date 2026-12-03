@@ -94,5 +94,6 @@ As in `born2.md`.
 ## 7. Implementation notes
 
 `src/sigma/tph.rs`: `TMatrixPH` implements `SelfEnergy` on a
-`LadderCore` with the spin-diagonal vertex and the negative sign of the
-channel. A cluster with a non-local `V_ij` bond is rejected until P7.
+`LadderCore`: the on-site channel of this document on a cluster without a
+`V_ij` bond, and the particle-hole ladder of the pair basis otherwise
+(`vertex.md`, section 5), with the negative sign of the channel.

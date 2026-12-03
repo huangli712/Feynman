@@ -333,3 +333,13 @@ replaced by the two matrix multiplications. The weak-coupling check of the
 non-local vertex compares `Sigma^{(2)}` at fixed input `G` with the
 scaling `V -> s V`, `Sigma^{(2)} -> s^2 Sigma^{(2)}`, and the on-site
 reduction with the arithmetic of P3 to `10^-12`.
+The T-matrix channels of section 5 run in the pair basis of
+`src/sigma/pairs.rs` (`PairBasis::bonded`: the pairs that carry a bond,
+the ladder matrices and the contraction lists); `TMatrixPP` and
+`TMatrixPH` take it when the cluster has a `V_ij` bond and keep the
+on-site channel of P6 otherwise. `tests/vertex.rs` checks the reduction
+to the P6 ladders at `V_ij = 0` (elementwise to `10^-17`), the weak
+coupling limit against the second Born, the stationarity and the
+conservation of the quench, and compares the equilibrium densities and
+interaction energies of a dimer with `U` and `V_ij` against the exact
+diagonalization (`p7-cases.md`, cases S, C, C' and E of the ladders).
