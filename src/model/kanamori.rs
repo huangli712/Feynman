@@ -646,4 +646,70 @@ mod tests {
             assert!(diff < 1e-14, "two orbitals, tstp = {tstp}: {diff:.3e}");
         }
     }
+
+    /// Case U1: the Hartree-Fock block of a spin-block-diagonal `rho`
+    /// with equal-spin coherences between the two orbitals carries the
+    /// Hund coupling of the spin-flip and pair-hopping terms: next to the
+    /// Fock term `-(U' - J) rho_{(m sigma)(m' sigma)}` the `J` terms add
+    /// `J (rho_{(m' -sigma)(m -sigma)} + rho_{(m -sigma)(m' -sigma)})` to
+    /// `Sigma^{HF}_{(m sigma)(m' sigma)}` (`docs/theory/kanamori.md`,
+    /// section 3); the opposite-spin elements vanish.
+    #[test]
+    fn hartree_fock_carries_the_hund_coupling() {
+        let (u, up, j) = (2.0, 1.2, 0.3);
+        let c = cluster(1, 2)
+            .with_kanamori(
+                vec![Coupling::constant(j); 2],
+                vec![Coupling::constant(up); 2],
+            )
+            .unwrap();
+        let bare = BareVertex::new(&c, 2, 0.25);
+        // the spin-orbitals: 0 = (0 up), 1 = (0 down), 2 = (1 up), 3 = (1 down)
+        let density = [0.31, 0.42, 0.53, 0.64];
+        let mut rho = DenseMat::zeros(4);
+        for (a, &n) in density.iter().enumerate() {
+            rho.set(a, a, Complex::new(n, 0.0));
+        }
+        // equal-spin coherences between the orbitals, hermitian
+        let up_c = Complex::new(0.12, 0.05);
+        let down_c = Complex::new(-0.07, 0.02);
+        rho.set(0, 2, up_c);
+        rho.set(2, 0, up_c.conj());
+        rho.set(1, 3, down_c);
+        rho.set(3, 1, down_c.conj());
+        for tstp in [MATSUBARA, 1] {
+            let s = bare.hartree_fock(tstp, &rho);
+            // the diagonal: the Hartree term
+            for (a, other) in [(0, [2, 3]), (1, [3, 2]), (2, [0, 1]), (3, [1, 0])] {
+                let want =
+                    u * density[a ^ 1] + (up - j) * density[other[0]] + up * density[other[1]];
+                let got = s.get(a, a);
+                assert!(
+                    close(got.re, want) && got.im.abs() < 1e-14,
+                    "({a},{a}) at {tstp}: {got} vs {want}"
+                );
+            }
+            // the equal-spin coherences: the Fock term and the Hund coupling
+            let hund_up = j * (down_c + down_c.conj());
+            let hund_down = j * (up_c + up_c.conj());
+            for (a, b, fock, hund) in [
+                (0, 2, up_c, hund_up),
+                (2, 0, up_c.conj(), hund_up),
+                (1, 3, down_c, hund_down),
+                (3, 1, down_c.conj(), hund_down),
+            ] {
+                let want = -(up - j) * fock + hund;
+                let got = s.get(a, b);
+                assert!(
+                    (got - want).abs() < 1e-14,
+                    "({a},{b}) at {tstp}: {got} vs {want}"
+                );
+            }
+            // the opposite-spin elements vanish
+            for (a, b) in [(0, 1), (1, 0), (0, 3), (3, 0), (1, 2), (2, 1)] {
+                let got = s.get(a, b);
+                assert!(got.abs() < 1e-14, "({a},{b}) at {tstp}: {got}");
+            }
+        }
+    }
 }

@@ -8,17 +8,19 @@
 //! The models: the real-space cluster (`cluster`), the density-density
 //! vertex matrix of a cluster (`vertex`), the antisymmetrized bare vertex
 //! of the Kanamori interaction (`kanamori`), the k-space lattice
-//! (`lattice`) and the time-dependent drives shared by every model
-//! (`drive`).
+//! (`lattice`), the lattice Holstein model (`holstein`) and the
+//! time-dependent drives shared by every model (`drive`).
 
 mod cluster;
 mod drive;
+mod holstein;
 mod kanamori;
 mod lattice;
 mod vertex;
 
 pub use cluster::{Cluster, ClusterError};
 pub use drive::{Coupling, Drive, DriveShape};
+pub use holstein::{Holstein, HolsteinError};
 pub use kanamori::{BareVertex, Tuple};
 pub use lattice::{Lattice, LatticeError, Pulse, Term};
 pub use vertex::Vertex;
