@@ -56,11 +56,11 @@ pub struct GW {
 impl GW {
     /// The approximation for `cluster` on a grid with `nt` real-time
     /// steps of `hstep`; panics when the cluster carries a Kanamori `U'`
-    /// or `J`, whose GW channel is not delivered.
+    /// or `J`, whose GW channel is `KanamoriGW`.
     pub fn new(cluster: &Cluster, nt: i64, hstep: f64) -> GW {
         assert!(
             !cluster.has_kanamori(),
-            "GW: the cluster carries a Kanamori U' or J, whose GW channel is not delivered (docs/theory/kanamori.md, section 6)"
+            "GW: the cluster carries a Kanamori U' or J; its GW channel is KanamoriGW (docs/theory/kanamori.md, section 6)"
         );
         GW {
             core: LadderCore::from_vertex(cluster, nt, "GW", Vertex::new(cluster, nt, hstep)),
@@ -144,7 +144,7 @@ impl SelfEnergy for GW {
 /// The polarization pairs of every element `(a, b)`: the line `G_{a b}`
 /// and the partner line `G_{b a}(t', t)`, which `bubble1` reads swapped
 /// as `B[b2, b1]` with `(b1, b2) = (a, b)`.
-fn polarization_pairs(d: usize) -> Vec<Pair> {
+pub(crate) fn polarization_pairs(d: usize) -> Vec<Pair> {
     let mut out = Vec::with_capacity(d * d);
     for a in 0..d {
         for b in 0..d {
@@ -162,14 +162,14 @@ fn polarization_pairs(d: usize) -> Vec<Pair> {
 }
 
 /// `P = -i G G` of the step: the pairwise contraction of the kernels.
-fn polarization(tstp: i64, g: &ContourGreen, pairs: &[Pair], p: &mut ContourGreen) {
+pub(crate) fn polarization(tstp: i64, g: &ContourGreen, pairs: &[Pair], p: &mut ContourGreen) {
     clear_step(tstp, p);
     bubble1_step(tstp, p, g, g, g, g, pairs, Complex::new(-1.0, 0.0));
 }
 
 /// `Sigma = i G W` of the step: the pairwise contraction of the kernels,
 /// into a cleared step.
-fn self_energy(
+pub(crate) fn self_energy(
     tstp: i64,
     g: &ContourGreen,
     w: &ContourGreen,
@@ -232,6 +232,7 @@ mod tests {
             mats_max_iter: 200,
             mix: 1.0,
             anderson: 5,
+            mode: Solver::DEFAULT_MODE,
             start_tol: 1e-13,
             start_max_iter: 200,
             step_tol: 1e-13,
