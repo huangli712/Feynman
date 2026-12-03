@@ -28,7 +28,7 @@ use crate::ed::basis::Sector;
 use crate::ed::model::{SectorEig, SectorModel};
 
 use crate::ed::jacobi::eigh_symmetric;
-use crate::ed::model::annihilation;
+use crate::ed::model::{annihilation, trace_product};
 
 /// The maximal number of sites of the reference (sector sizes at most
 /// `C(8, 4) = 70`).
@@ -182,13 +182,14 @@ impl ThermalState {
     pub fn new(model: &impl SectorModel, beta: f64) -> ThermalState {
         let sectors = model.sectors();
         let mut diag = Vec::new();
-        for sector in &sectors {
+        for (n, sector) in sectors.iter().enumerate() {
             let k = model.sector_matrix(sector);
-            let (values, vectors) = eigh_symmetric(&k, sector.len());
+            let dim = model.sector_dim(n);
+            let (values, vectors) = eigh_symmetric(&k, dim);
             diag.push(SectorEig {
                 values,
                 vectors,
-                dim: sector.len(),
+                dim,
             });
         }
         // one energy reference for all sectors
@@ -219,20 +220,30 @@ impl ThermalState {
         }
     }
 
-    /// `< A >` for the sector matrix `a` of the sector `particles`.
+    /// `< A > = Tr[rho A]` for the sector matrix `a` of the sector
+    /// `particles`.
     pub fn expectation(&self, particles: usize, a: &[f64]) -> f64 {
+        let rho = self.density_operator(particles);
+        trace_product(&rho, a, self.diag[particles].dim)
+    }
+
+    /// The density operator `rho_{q p} = < q | e^{-beta K} | p > / Z` of
+    /// the sector `particles` (row major): `V w V^t`, `w` the weights.
+    pub fn density_operator(&self, particles: usize) -> Vec<f64> {
         let d = &self.diag[particles];
-        let mut out = 0.0;
-        for m in 0..d.dim {
-            let mut amp = 0.0;
-            for p in 0..d.dim {
-                for q in 0..d.dim {
-                    amp += d.vectors[p * d.dim + m] * a[p * d.dim + q] * d.vectors[q * d.dim + m];
+        let w = &self.weights[particles];
+        let dim = d.dim;
+        let mut rho = vec![0.0; dim * dim];
+        for q in 0..dim {
+            for p in 0..dim {
+                let mut x = 0.0;
+                for (m, &wm) in w.iter().enumerate() {
+                    x += d.vectors[q * dim + m] * wm * d.vectors[p * dim + m];
                 }
+                rho[q * dim + p] = x;
             }
-            out += self.weights[particles][m] * amp;
         }
-        out
+        rho
     }
 
     /// The density `< n_{i sigma} >`.
@@ -257,8 +268,8 @@ impl ThermalState {
 
     /// The matrix `c^a_{m n} = < m | c_a | n >` between the eigenstates
     /// of the sectors `particles` and `particles + 1`.
-    fn link(&self, particles: usize, a: usize) -> Vec<f64> {
-        annihilation(&self.sectors, &self.diag, particles, a)
+    fn link(&self, model: &impl SectorModel, particles: usize, a: usize) -> Vec<f64> {
+        annihilation(model, &self.diag, particles, a)
     }
 
     /// The density matrix `rho_{a b} = < c^dag_b c_a >` (row major).
@@ -267,7 +278,7 @@ impl ThermalState {
         let mut rho = vec![0.0; n * n];
         for particles in 0..n {
             // the matrices < m | c_a | n > of every spin-orbital, built once
-            let links: Vec<Vec<f64>> = (0..n).map(|a| self.link(particles, a)).collect();
+            let links: Vec<Vec<f64>> = (0..n).map(|a| self.link(model, particles, a)).collect();
             let (nm, nn) = (self.diag[particles].dim, self.diag[particles + 1].dim);
             for (a, ca) in links.iter().enumerate() {
                 for (b, cb) in links.iter().enumerate() {
@@ -288,10 +299,26 @@ impl ThermalState {
     /// The Matsubara Green's function `G_{a b}(tau)` for
     /// `0 <= tau <= beta`.
     pub fn green(&self, model: &impl SectorModel, a: usize, b: usize, tau: f64) -> f64 {
+        self.green_values(model, a, b, &[tau])[0]
+    }
+
+    /// The Matsubara Green's function `G_{a b}(tau)` at the points `taus`
+    /// in `0 <= tau <= beta`: the matrices of the annihilation operators
+    /// are built once for all the points.
+    pub fn green_values(
+        &self,
+        model: &impl SectorModel,
+        a: usize,
+        b: usize,
+        taus: &[f64],
+    ) -> Vec<f64> {
         let n = model.n_spin_orbitals();
-        let mut out = 0.0;
+        let mut out = vec![0.0; taus.len()];
         for particles in 0..n {
-            let (ca, cb) = (self.link(particles, a), self.link(particles, b));
+            let (ca, cb) = (
+                self.link(model, particles, a),
+                self.link(model, particles, b),
+            );
             let (e0, e1) = (
                 &self.diag[particles].values,
                 &self.diag[particles + 1].values,
@@ -299,14 +326,18 @@ impl ThermalState {
             let nn = e1.len();
             for m in 0..e0.len() {
                 for q in 0..nn {
-                    out += self.weights[particles][m]
-                        * ((e0[m] - e1[q]) * tau).exp()
-                        * ca[m * nn + q]
-                        * cb[m * nn + q];
+                    let amp = self.weights[particles][m] * ca[m * nn + q] * cb[m * nn + q];
+                    if amp == 0.0 {
+                        continue;
+                    }
+                    let d = e0[m] - e1[q];
+                    for (i, &tau) in taus.iter().enumerate() {
+                        out[i] -= amp * (d * tau).exp();
+                    }
                 }
             }
         }
-        -out
+        out
     }
 }
 
@@ -344,10 +375,14 @@ impl RealTimeEvolution {
         let mut initial = Vec::new();
         for (n, sector) in sectors.iter().enumerate() {
             let k = model1.sector_matrix(sector);
-            let (values, vectors) = eigh_symmetric(&k, sector.len());
-            let dim = sector.len();
+            let dim = model1.sector_dim(n);
+            let (values, vectors) = eigh_symmetric(&k, dim);
             // the eigenvectors of K_0 in the eigenbasis of K_1
             let d0 = &state0.diag[n];
+            assert_eq!(
+                d0.dim, dim,
+                "RealTimeEvolution: the models must share the sector dimensions"
+            );
             let mut m = vec![0.0; dim * dim];
             for s in 0..d0.dim {
                 let mut c = vec![0.0; dim];
@@ -376,24 +411,48 @@ impl RealTimeEvolution {
         }
     }
 
-    /// `< A(t) >` for the sector matrix `a` of the sector `particles`.
+    /// `< A(t) > = Tr[rho(t) A]` for the sector matrix `a` of the sector
+    /// `particles`.
     pub fn expectation(&self, particles: usize, a: &[f64], t: f64) -> f64 {
+        let rho = self.density_operator(particles, t);
+        trace_product(&rho, a, self.diag[particles].dim)
+    }
+
+    /// The density operator `rho(t)_{q p} = < q | e^{-i K_1 t} rho_0 e^{i K_1 t} | p >`
+    /// of the sector `particles` (row major): `V f(t) V^t` in the
+    /// eigenbasis of `K_1`, with `f_{k l}(t) = M_{k l} cos[(E_k - E_l) t]`.
+    pub fn density_operator(&self, particles: usize, t: f64) -> Vec<f64> {
         let d = &self.diag[particles];
         let m = &self.initial[particles];
-        let mut out = 0.0;
-        for k in 0..d.dim {
-            for l in 0..d.dim {
-                let mut amp = 0.0;
-                for p in 0..d.dim {
-                    for q in 0..d.dim {
-                        amp +=
-                            d.vectors[p * d.dim + k] * a[p * d.dim + q] * d.vectors[q * d.dim + l];
-                    }
-                }
-                out += m[k * d.dim + l] * amp * ((d.values[k] - d.values[l]) * t).cos();
+        let dim = d.dim;
+        let mut f = vec![0.0; dim * dim];
+        for k in 0..dim {
+            for l in 0..dim {
+                f[k * dim + l] = m[k * dim + l] * ((d.values[k] - d.values[l]) * t).cos();
             }
         }
-        out
+        // w = V f, rho = w V^t
+        let mut w = vec![0.0; dim * dim];
+        for p in 0..dim {
+            for l in 0..dim {
+                let mut x = 0.0;
+                for k in 0..dim {
+                    x += d.vectors[p * dim + k] * f[k * dim + l];
+                }
+                w[p * dim + l] = x;
+            }
+        }
+        let mut rho = vec![0.0; dim * dim];
+        for p in 0..dim {
+            for q in 0..dim {
+                let mut x = 0.0;
+                for l in 0..dim {
+                    x += w[p * dim + l] * d.vectors[q * dim + l];
+                }
+                rho[p * dim + q] = x;
+            }
+        }
+        rho
     }
 
     /// The density `< n_{i sigma} >(t)`.
