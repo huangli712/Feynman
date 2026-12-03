@@ -17,10 +17,16 @@ use std::thread::available_parallelism;
 use kadanoffbaym::io::fmt_g17;
 
 use crate::config::cluster::ClusterSpec;
+use crate::config::holstein::HolsteinSpec;
 use crate::config::lattice::LatticeSpec;
 use crate::config::value::{Diag, Entry, Table, Value};
 
+use crate::config::holstein::{HOLSTEIN_APPROXIMATIONS, HUBBARD_HOLSTEIN_APPROXIMATIONS};
+
+use crate::config::lattice::LATTICE_APPROXIMATIONS;
+
 use crate::config::cluster::read_cluster;
+use crate::config::holstein::read_holstein;
 use crate::config::lattice::read_lattice;
 use crate::config::merge::merge;
 use crate::config::value::join_path;
@@ -120,6 +126,35 @@ impl MatsubaraSolver {
     }
 }
 
+/// Mode of the solve, selected by `solver.mode`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// The self-consistent loops of the driver (`solve_with_sigma`).
+    SelfConsistent,
+
+    /// One evaluation of the self-energy on the free propagator
+    /// (`oneshot`).
+    OneShot,
+}
+
+impl Mode {
+    /// Every mode, in the order of the configuration documentation.
+    pub const ALL: [Mode; 2] = [Mode::SelfConsistent, Mode::OneShot];
+
+    /// Name of the mode in the configuration file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::SelfConsistent => "self-consistent",
+            Mode::OneShot => "one-shot",
+        }
+    }
+
+    /// Mode with this name, if any.
+    pub fn from_name(name: &str) -> Option<Mode> {
+        Mode::ALL.into_iter().find(|mode| mode.name() == name)
+    }
+}
+
 /// Effective `[solver]` values.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Solver {
@@ -143,6 +178,9 @@ pub struct Solver {
 
     /// Matsubara solver, `fixpoint` by default.
     pub method: MatsubaraSolver,
+
+    /// Mode of the solve, `self-consistent` by default.
+    pub mode: Mode,
 
     /// Convergence threshold of the Matsubara loop.
     pub mats_tol: f64,
@@ -179,6 +217,9 @@ pub struct Solver {
 impl Solver {
     /// Default Matsubara solver.
     pub const DEFAULT_METHOD: MatsubaraSolver = MatsubaraSolver::Fixpoint;
+
+    /// Default of `mode`.
+    pub const DEFAULT_MODE: Mode = Mode::SelfConsistent;
 
     /// Default of the three convergence thresholds `mats_tol`, `start_tol`
     /// and `step_tol`.
@@ -227,6 +268,8 @@ struct PartialSolver {
 
     method: Option<MatsubaraSolver>,
 
+    mode: Option<Mode>,
+
     mats_tol: Option<f64>,
 
     mats_max_iter: Option<i64>,
@@ -266,6 +309,7 @@ impl PartialSolver {
             order: self.order?,
             threads: self.threads.unwrap_or_else(default_threads),
             method: self.method.unwrap_or(Solver::DEFAULT_METHOD),
+            mode: self.mode.unwrap_or(Solver::DEFAULT_MODE),
             mats_tol: self.mats_tol.unwrap_or(Solver::DEFAULT_TOL),
             mats_max_iter: self.mats_max_iter.unwrap_or(Solver::DEFAULT_MATS_MAX_ITER),
             mix: self.mix.unwrap_or(Solver::DEFAULT_MIX),
@@ -280,11 +324,36 @@ impl PartialSolver {
     }
 }
 
+/// One selected element of `[output]`: the element `(i, j)` of the spin
+/// block `spin` of the k point `k`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ElementSpec {
+    /// The k point.
+    pub k: usize,
+
+    /// The spin block.
+    pub spin: usize,
+
+    /// The row of the element.
+    pub i: usize,
+
+    /// The column of the element.
+    pub j: usize,
+}
+
 /// Effective `[output]` values.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Output {
     /// Output directory, `"out"` by default.
     pub dir: String,
+
+    /// The k points whose Green's block is written in the text format of
+    /// the library (`g_k{k}.txt`); none by default.
+    pub blocks: Vec<usize>,
+
+    /// The elements whose four components are written as tables
+    /// (`g_k{k}_s{spin}_{i}{j}_{component}.txt`); none by default.
+    pub elements: Vec<ElementSpec>,
 }
 
 /// Effective configuration of one run.
@@ -307,6 +376,27 @@ pub struct Config {
 
     /// The typed model table of the `lattice` subcommand.
     pub lattice: Option<LatticeSpec>,
+
+    /// The chemical-potential shift, the phonon keys `g` and `omega`
+    /// (`[holstein]` and `[hubbard-holstein]` only).
+    pub holstein: Option<HolsteinSpec>,
+}
+
+impl Config {
+    /// The name of the approximation of the model table (`hf` by default
+    /// for the electron tables, `migdal` for `[holstein]` and `2b+migdal`
+    /// for `[hubbard-holstein]`).
+    pub fn approximation(&self) -> &str {
+        self.cluster
+            .as_ref()
+            .map(|c| c.approximation.as_str())
+            .or(self.lattice.as_ref().map(|l| l.approximation.as_str()))
+            .or(self
+                .holstein
+                .as_ref()
+                .map(|h| h.lattice.approximation.as_str()))
+            .unwrap_or("hf")
+    }
 }
 
 impl Display for Config {
@@ -315,12 +405,14 @@ impl Display for Config {
         let s = &self.solver;
         writeln!(f, "model = {}", self.model.name())?;
         writeln!(f, "profile = {}", self.preset)?;
+        writeln!(f, "approximation = {}", self.approximation())?;
         writeln!(f, "solver.nt = {}", s.nt)?;
         writeln!(f, "solver.ntau = {}", s.ntau)?;
         writeln!(f, "solver.tmax = {}", fmt_g17(s.tmax))?;
         writeln!(f, "solver.beta = {}", fmt_g17(s.beta))?;
         writeln!(f, "solver.order = {}", s.order)?;
         writeln!(f, "solver.threads = {}", s.threads)?;
+        writeln!(f, "solver.mode = {}", s.mode.name())?;
         writeln!(f, "output.dir = {}", self.output.dir)
     }
 }
@@ -344,6 +436,8 @@ struct Instance {
     cluster: Option<ClusterSpec>,
 
     lattice: Option<LatticeSpec>,
+
+    holstein: Option<HolsteinSpec>,
 }
 
 /// Number of threads when neither the file nor the command line says.
@@ -384,30 +478,121 @@ pub fn resolve(
         output,
         cluster,
         lattice,
+        holstein,
     } = instance;
-    let (Some(mut solver), output, cluster) = (solver, output, cluster) else {
+    let (Some(mut solver), output, cluster, lattice, holstein) =
+        (solver, output, cluster, lattice, holstein)
+    else {
         return Err(diags);
     };
     if let Some(threads) = threads {
         solver.threads = threads;
     }
     check_grid(&solver, &merged, &mut diags);
+    let mut output = output.unwrap_or(Output {
+        dir: "out".to_string(),
+        blocks: Vec::new(),
+        elements: Vec::new(),
+    });
+    if let Some(dir) = overrides.output_dir.clone() {
+        output.dir = dir;
+    }
+    check_selection(
+        &output,
+        cluster.as_ref(),
+        lattice.as_ref(),
+        holstein.as_ref(),
+        &merged,
+        &mut diags,
+    );
     if !diags.is_empty() {
         return Err(diags);
     }
-    let dir = match (overrides.output_dir.clone(), output) {
-        (Some(dir), _) => dir,
-        (None, Some(output)) => output.dir,
-        (None, None) => "out".to_string(),
-    };
     Ok(Config {
         model,
         preset: name,
         solver,
-        output: Output { dir },
+        output,
         cluster,
         lattice,
+        holstein,
     })
+}
+
+/// Checks the selected blocks and elements of `[output]` against the k
+/// points and the block of the model: a cluster is one k point with one
+/// dense block of the two spins, a lattice has `nk` k points and two spin
+/// blocks of the size of the site-orbitals.
+fn check_selection(
+    output: &Output,
+    cluster: Option<&ClusterSpec>,
+    lattice: Option<&LatticeSpec>,
+    holstein: Option<&HolsteinSpec>,
+    root: &Table,
+    diags: &mut Vec<Diag>,
+) {
+    let (nk, block, spins) = match lattice.or(holstein.map(|h| &h.lattice)) {
+        Some(spec) => (spec.nk.iter().product(), spec.n_site_orbitals(), 2),
+        None => (1, cluster.map_or(0, |c| 2 * c.n_site_orbitals()), 1),
+    };
+    let lines = |key: &str| {
+        root.entry("output")
+            .and_then(|e| e.value.as_table())
+            .map(|t| t.line_of(key))
+    };
+    let report = |path: String, line: Option<usize>, msg: String, diags: &mut Vec<Diag>| {
+        diags.push(match line {
+            Some(line) => Diag::at(&path, line, msg),
+            None => Diag::nowhere(&path, msg),
+        });
+    };
+    let line = lines("blocks");
+    for (n, k) in output.blocks.iter().enumerate() {
+        if *k >= nk {
+            report(
+                format!("output.blocks.{n}"),
+                line,
+                format!("k point {k} out of range: the model has {nk} k point(s)"),
+                diags,
+            );
+        }
+    }
+    let line = lines("elements");
+    for (n, e) in output.elements.iter().enumerate() {
+        let path = format!("output.elements.{n}");
+        if e.k >= nk {
+            report(
+                format!("{path}.k"),
+                line,
+                format!(
+                    "k point {} out of range: the model has {nk} k point(s)",
+                    e.k
+                ),
+                diags,
+            );
+        }
+        if e.spin >= spins {
+            report(
+                format!("{path}.spin"),
+                line,
+                format!(
+                    "spin block {} out of range: the model has {spins} spin block(s)",
+                    e.spin
+                ),
+                diags,
+            );
+        }
+        for (key, index) in [("i", e.i), ("j", e.j)] {
+            if index >= block {
+                report(
+                    format!("{path}.{key}"),
+                    line,
+                    format!("index {index} out of range: the block has the size {block}"),
+                    diags,
+                );
+            }
+        }
+    }
 }
 
 /// Returns the `[profile]` table when present.
@@ -509,6 +694,7 @@ fn read_instance(
         output: None,
         cluster: None,
         lattice: None,
+        holstein: None,
     };
     let mut model_seen = false;
     for entry in &table.entries {
@@ -527,9 +713,7 @@ fn read_instance(
                 };
             }
             ("output", Some(output)) => {
-                instance.output = read_output(output, &path, diags).map(|dir| Output {
-                    dir: dir.unwrap_or_else(|| "out".to_string()),
-                });
+                instance.output = read_output(output, &path, diags);
             }
             (_, Some(table)) if name == model.name() => {
                 match model {
@@ -538,9 +722,28 @@ fn read_instance(
                             read_cluster(table, &path, required, model == Model::Kanamori, diags);
                     }
                     Model::Lattice => {
-                        instance.lattice = read_lattice(table, &path, required, diags);
+                        instance.lattice = read_lattice(
+                            table,
+                            &path,
+                            required,
+                            false,
+                            LATTICE_APPROXIMATIONS,
+                            diags,
+                        );
                     }
-                    _ => check_model_table(&entry.value, &path, diags),
+                    Model::Holstein => {
+                        instance.holstein =
+                            read_holstein(table, &path, required, HOLSTEIN_APPROXIMATIONS, diags);
+                    }
+                    Model::HubbardHolstein => {
+                        instance.holstein = read_holstein(
+                            table,
+                            &path,
+                            required,
+                            HUBBARD_HOLSTEIN_APPROXIMATIONS,
+                            diags,
+                        );
+                    }
                 }
                 model_seen = true;
             }
@@ -582,21 +785,6 @@ fn is_schema_table(name: &str, model: Model) -> bool {
     matches!(name, "solver" | "output") || name == model.name()
 }
 
-/// The Holstein and Hubbard-Holstein tables declare no fields yet:
-/// every key of the model table is unknown.
-fn check_model_table(model: &Value, path: &str, diags: &mut Vec<Diag>) {
-    let Some(table) = model.as_table() else {
-        return;
-    };
-    for entry in &table.entries {
-        diags.push(Diag::at(
-            &join_path(path, &entry.key),
-            entry.line,
-            "unknown key",
-        ));
-    }
-}
-
 /// Reads the solver fields; returns them together with the names of the
 /// known keys that are present.
 fn read_solver<'a>(
@@ -619,6 +807,7 @@ fn read_solver<'a>(
             "tmax" => partial.tmax = positive_float(entry, &key_path, diags),
             "beta" => partial.beta = positive_float(entry, &key_path, diags),
             "method" => partial.method = method_value(entry, &key_path, diags),
+            "mode" => partial.mode = mode_value(entry, &key_path, diags),
             "mats_tol" => partial.mats_tol = positive_float(entry, &key_path, diags),
             "mats_max_iter" => partial.mats_max_iter = integer_at_least(entry, &key_path, 1, diags),
             "mix" => partial.mix = unit_fraction(entry, &key_path, diags),
@@ -643,29 +832,144 @@ fn read_solver<'a>(
     (partial, present)
 }
 
-/// Reads `[output]`; `None` when the table itself is invalid, otherwise
-/// the `dir` value, which is optional.
-fn read_output(table: &Table, path: &str, diags: &mut Vec<Diag>) -> Option<Option<String>> {
-    let mut dir = None;
+/// Reads `[output]`: the directory (`"out"` by default), the k points
+/// `blocks` whose Green's block is written in the text format of the
+/// library, and the elements `elements = [{ k, spin, i, j }]` whose four
+/// components are written as tables; `None` when a list is invalid.
+fn read_output(table: &Table, path: &str, diags: &mut Vec<Diag>) -> Option<Output> {
+    let mut output = Output {
+        dir: "out".to_string(),
+        blocks: Vec::new(),
+        elements: Vec::new(),
+    };
+    let mut ok = true;
     for entry in &table.entries {
-        if entry.key == "dir" {
-            match &entry.value {
-                Value::String(s) => dir = Some(s.clone()),
+        let key_path = join_path(path, &entry.key);
+        match entry.key.as_str() {
+            "dir" => match &entry.value {
+                Value::String(s) => output.dir = s.clone(),
                 other => diags.push(Diag::at(
-                    &join_path(path, "dir"),
+                    &key_path,
                     entry.line,
                     format!("expected string, found {}", other.type_name()),
                 )),
-            }
-        } else {
-            diags.push(Diag::at(
-                &join_path(path, &entry.key),
-                entry.line,
-                "unknown key",
-            ));
+            },
+            "blocks" => match index_array(entry, &key_path, diags) {
+                Some(list) => output.blocks = list,
+                None => ok = false,
+            },
+            "elements" => match element_array(entry, &key_path, diags) {
+                Some(list) => output.elements = list,
+                None => ok = false,
+            },
+            _ => diags.push(Diag::at(&key_path, entry.line, "unknown key")),
         }
     }
-    Some(dir)
+    ok.then_some(output)
+}
+
+/// An array of indices, integers of at least zero; `None` when not an
+/// array or an element is invalid.
+fn index_array(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Vec<usize>> {
+    let Value::Array(items) = &entry.value else {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected array, found {}", entry.value.type_name()),
+        ));
+        return None;
+    };
+    let mut out = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for (k, item) in items.iter().enumerate() {
+        match item {
+            Value::Integer(n) if *n >= 0 => out.push(*n as usize),
+            Value::Integer(n) => {
+                diags.push(Diag::nowhere(
+                    &join_path(path, &k.to_string()),
+                    format!("expected an integer >= 0, found {n}"),
+                ));
+                ok = false;
+            }
+            other => {
+                diags.push(Diag::nowhere(
+                    &join_path(path, &k.to_string()),
+                    format!("expected integer, found {}", other.type_name()),
+                ));
+                ok = false;
+            }
+        }
+    }
+    ok.then_some(out)
+}
+
+/// An array of inline tables `{ k, spin, i, j }` of indices; `None` when
+/// not an array or an element is invalid.
+fn element_array(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Vec<ElementSpec>> {
+    let Value::Array(items) = &entry.value else {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected array, found {}", entry.value.type_name()),
+        ));
+        return None;
+    };
+    let mut out = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for (k, item) in items.iter().enumerate() {
+        let item_path = join_path(path, &k.to_string());
+        let Value::Table(table) = item else {
+            diags.push(Diag::nowhere(
+                &item_path,
+                format!(
+                    "expected an inline table {{ k, spin, i, j }}, found {}",
+                    item.type_name()
+                ),
+            ));
+            ok = false;
+            continue;
+        };
+        for sub in &table.entries {
+            if !["k", "spin", "i", "j"].contains(&sub.key.as_str()) {
+                diags.push(Diag::nowhere(
+                    &join_path(&item_path, &sub.key),
+                    "unknown key",
+                ));
+                ok = false;
+            }
+        }
+        let mut index = |key: &str| -> Option<usize> {
+            let sub_path = join_path(&item_path, key);
+            match table.entry(key) {
+                Some(sub) => match sub.value {
+                    Value::Integer(n) if n >= 0 => Some(n as usize),
+                    Value::Integer(n) => {
+                        diags.push(Diag::nowhere(
+                            &sub_path,
+                            format!("expected an integer >= 0, found {n}"),
+                        ));
+                        None
+                    }
+                    ref other => {
+                        diags.push(Diag::nowhere(
+                            &sub_path,
+                            format!("expected integer, found {}", other.type_name()),
+                        ));
+                        None
+                    }
+                },
+                None => {
+                    diags.push(Diag::nowhere(&sub_path, "missing required key"));
+                    None
+                }
+            }
+        };
+        match (index("k"), index("spin"), index("i"), index("j")) {
+            (Some(k), Some(spin), Some(i), Some(j)) => out.push(ElementSpec { k, spin, i, j }),
+            _ => ok = false,
+        }
+    }
+    ok.then_some(out)
 }
 
 fn integer_at_least(entry: &Entry, path: &str, min: i64, diags: &mut Vec<Diag>) -> Option<i64> {
@@ -757,8 +1061,15 @@ fn float_value(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<f64> 
     }
 }
 
-/// The value of `solver.method`: one of the three method names.
-fn method_value(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<MatsubaraSolver> {
+/// The value of a field naming one of `names`: the string is looked up
+/// by `from_name`.
+fn named_value<T>(
+    entry: &Entry,
+    path: &str,
+    diags: &mut Vec<Diag>,
+    names: &str,
+    from_name: impl Fn(&str) -> Option<T>,
+) -> Option<T> {
     let Value::String(name) = &entry.value else {
         diags.push(Diag::at(
             path,
@@ -767,14 +1078,36 @@ fn method_value(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Mats
         ));
         return None;
     };
-    MatsubaraSolver::from_name(name).or_else(|| {
+    from_name(name).or_else(|| {
         diags.push(Diag::at(
             path,
             entry.line,
-            format!("expected one of fixpoint, cg, fourier, found \"{name}\""),
+            format!("expected one of {names}, found \"{name}\""),
         ));
         None
     })
+}
+
+/// The value of `solver.method`: one of the three method names.
+fn method_value(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<MatsubaraSolver> {
+    named_value(
+        entry,
+        path,
+        diags,
+        "fixpoint, cg, fourier",
+        MatsubaraSolver::from_name,
+    )
+}
+
+/// The value of `solver.mode`: one of the two mode names.
+fn mode_value(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Mode> {
+    named_value(
+        entry,
+        path,
+        diags,
+        "self-consistent, one-shot",
+        Mode::from_name,
+    )
 }
 
 /// Checks the grid of the merged `[solver]` table against the solver
@@ -810,6 +1143,8 @@ fn check_grid(solver: &Solver, merged: &Table, diags: &mut Vec<Diag>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::config::cluster::{CLUSTER_APPROXIMATIONS, KANAMORI_APPROXIMATIONS};
 
     use crate::config::toml::parse;
 
@@ -862,6 +1197,7 @@ mod tests {
                 mats_max_iter: 200,
                 mix: 0.5,
                 anderson: 5,
+                mode: Solver::DEFAULT_MODE,
                 start_tol: 1e-10,
                 start_max_iter: 100,
                 step_tol: 1e-10,
@@ -879,11 +1215,127 @@ mod tests {
         assert_eq!(
             ok(MINIMAL).to_string(),
             format!(
-                "model = cluster\nprofile = base\nsolver.nt = 200\nsolver.ntau = 200\n\
+                "model = cluster\nprofile = base\napproximation = hf\nsolver.nt = 200\nsolver.ntau = 200\n\
                  solver.tmax = 5\nsolver.beta = 10\nsolver.order = 5\nsolver.threads = {threads}\n\
-                 output.dir = out\n"
+                 solver.mode = self-consistent\noutput.dir = out\n"
             )
         );
+    }
+
+    /// The `[solver]` table of `MINIMAL` on its own, for the other models.
+    const SOLVER_TABLE: &str =
+        "[solver]\nnt = 200\nntau = 200\ntmax = 5.0\nbeta = 10.0\norder = 5\n";
+
+    /// Resolves `text` as `model` with the defaults of the command line.
+    fn resolve_as(text: &str, model: Model) -> Result<Config, Vec<Diag>> {
+        resolve(
+            &parse(text).unwrap(),
+            model,
+            Preset::Default,
+            &Overrides::default(),
+        )
+    }
+
+    /// The key `approximation` of the model tables: the default is the
+    /// first name of the table, every name of the table is accepted, a
+    /// name of another table or an unknown name is reported.
+    #[test]
+    fn approximation_names() {
+        assert_eq!(ok(MINIMAL).approximation(), "hf");
+        for (model, table, names) in [
+            (Model::Cluster, "cluster", CLUSTER_APPROXIMATIONS),
+            (Model::Kanamori, "kanamori", KANAMORI_APPROXIMATIONS),
+            (Model::Lattice, "lattice", LATTICE_APPROXIMATIONS),
+            (Model::Holstein, "holstein", HOLSTEIN_APPROXIMATIONS),
+            (
+                Model::HubbardHolstein,
+                "hubbard-holstein",
+                HUBBARD_HOLSTEIN_APPROXIMATIONS,
+            ),
+        ] {
+            for name in names {
+                let text = format!("[{table}]\napproximation = \"{name}\"\n{SOLVER_TABLE}");
+                let config = resolve_as(&text, model).unwrap();
+                assert_eq!(config.approximation(), *name);
+            }
+            let text = format!("[{table}]\napproximation = \"bogus\"\n{SOLVER_TABLE}");
+            let diags = resolve_as(&text, model).unwrap_err();
+            assert!(
+                diags
+                    .iter()
+                    .any(|d| d.path == format!("{table}.approximation")
+                        && d.message.contains("expected one of")),
+                "{table}: {diags:?}"
+            );
+        }
+    }
+
+    /// The selected blocks and elements of `[output]`: read with their
+    /// defaults, and checked against the k points and the block of the model.
+    #[test]
+    fn output_selection() {
+        // a cluster: one k point, one dense block of the two spins
+        let text = format!(
+            "[cluster]\nsites = 2\n{SOLVER_TABLE}\n[output]\ndir = \"run\"\nblocks = [0]\nelements = [{{ k = 0, spin = 0, i = 0, j = 3 }}]\n"
+        );
+        let config = resolve_as(&text, Model::Cluster).unwrap();
+        assert_eq!(config.output.dir, "run");
+        assert_eq!(config.output.blocks, vec![0]);
+        assert_eq!(
+            config.output.elements,
+            vec![ElementSpec {
+                k: 0,
+                spin: 0,
+                i: 0,
+                j: 3
+            }]
+        );
+        for (selection, key, message) in [
+            ("blocks = [1]", "output.blocks.0", "k point 1 out of range"),
+            (
+                "elements = [{ k = 0, spin = 1, i = 0, j = 0 }]",
+                "output.elements.0.spin",
+                "spin block 1 out of range",
+            ),
+            (
+                "elements = [{ k = 0, spin = 0, i = 0, j = 4 }]",
+                "output.elements.0.j",
+                "index 4 out of range",
+            ),
+            (
+                "elements = [{ k = 0, spin = 0, i = 0 }]",
+                "output.elements.0.j",
+                "missing required key",
+            ),
+            (
+                "elements = [{ k = 0, spin = 0, i = 0, j = 0, x = 1 }]",
+                "output.elements.0.x",
+                "unknown key",
+            ),
+            (
+                "blocks = [-1]",
+                "output.blocks.0",
+                "expected an integer >= 0",
+            ),
+        ] {
+            let text = format!("[cluster]\nsites = 2\n{SOLVER_TABLE}\n[output]\n{selection}\n");
+            let diags = resolve_as(&text, Model::Cluster).unwrap_err();
+            assert!(
+                diags
+                    .iter()
+                    .any(|d| d.path == key && d.message.contains(message)),
+                "{selection}: {diags:?}"
+            );
+        }
+        // a lattice: two k points, two spin blocks of the size of a site-orbital
+        let text = format!(
+            "[lattice]\nnk = [2]\n{SOLVER_TABLE}\n[output]\nblocks = [0, 1]\nelements = [{{ k = 1, spin = 1, i = 0, j = 0 }}]\n"
+        );
+        let config = resolve_as(&text, Model::Lattice).unwrap();
+        assert_eq!(config.output.blocks, vec![0, 1]);
+        let text = format!("[lattice]\nnk = [2]\n{SOLVER_TABLE}\n[output]\nblocks = [2]\n");
+        let diags = resolve_as(&text, Model::Lattice).unwrap_err();
+        assert!(diags.iter().any(|d| d.path == "output.blocks.0"));
     }
 
     #[test]
@@ -1363,6 +1815,28 @@ mod tests {
         for (line, message) in cases {
             let diags = errs(&format!("{MINIMAL}{line}\n"));
             assert_eq!(diags, vec![Diag::at("solver.method", 9, message)], "{line}");
+        }
+    }
+
+    /// `solver.mode` accepts the two names, defaults to the self-consistent
+    /// loops and reports other values.
+    #[test]
+    fn mode_names() {
+        assert_eq!(ok(MINIMAL).solver.mode, Mode::SelfConsistent);
+        for mode in Mode::ALL {
+            let text = format!("{MINIMAL}mode = \"{}\"\n", mode.name());
+            assert_eq!(ok(&text).solver.mode, mode);
+        }
+        let cases = [
+            (
+                "mode = \"linear\"",
+                "expected one of self-consistent, one-shot, found \"linear\"",
+            ),
+            ("mode = 1", "expected string, found integer"),
+        ];
+        for (line, message) in cases {
+            let diags = errs(&format!("{MINIMAL}{line}\n"));
+            assert_eq!(diags, vec![Diag::at("solver.mode", 9, message)], "{line}");
         }
     }
 
