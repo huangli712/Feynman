@@ -21,12 +21,24 @@
 //! are the same equations. The alignment of the chemical potential, the
 //! hopping and the Hartree term is that of `chain-2b-vs-kb`; the energies
 //! of the example are per spin.
+//!
+//! *Remarks* : *Inputs*
+//!
+//! The inputs of the example are archived under `inputs/`, one file per
+//! coupling and test parameter set of Feynman (`chain_tpp-u1-quick.toml`,
+//! `chain_tpp-u1-release.toml`, `chain_tpp-u2-quick.toml`,
+//! `chain_tpp-u2-release.toml`); the script takes the set from the command
+//! line (`quick`, the default, or `release`), runs the example with the
+//! archived file and Feynman on the same grid. The output of the example
+//! goes to `inputs/out/` (KadanoffBaym resolves `dir` relative to the
+//! input file).
 
 // the shared helpers of `util` are used in full by the other scripts
 #![allow(dead_code, unused_imports)]
 
 mod util;
 
+use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -46,41 +58,39 @@ const HERE: &str = env!("CARGO_MANIFEST_DIR");
 /// The KadanoffBaym repository.
 const KB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../KadanoffBaym");
 
-/// The parameters of the comparison: the quick grid of Feynman.
-const NT: i64 = 20;
-const NTAU: i64 = 24;
+/// The time step, the inverse temperature, the solver order and the bare
+/// chemical potential of the comparison.
 const H: f64 = 0.05;
 const BETA: f64 = 5.0;
 const ORDER: i64 = 4;
 const MU: f64 = 0.0;
 
-fn main() {
-    for u in [1.0, 2.0] {
-        compare(u);
+/// The test parameter set of the comparison from the command line
+/// (`quick`, the default, or `release`): its name and the grid of Feynman.
+fn profile() -> (&'static str, i64, i64) {
+    match env::args().nth(1).as_deref() {
+        None | Some("quick") => ("quick", 20, 24),
+        Some("release") => ("release", 40, 64),
+        Some(other) => panic!("usage: cargo run --release -- [quick|release], got {other}"),
     }
 }
 
-/// Runs both codes at the coupling `u` and reports the deviations.
-fn compare(u: f64) {
-    let out = Path::new(HERE).join("out");
-    fs::create_dir_all(&out).unwrap();
-    let config = out.join(format!("chain-u{u}.toml"));
-    fs::write(
-        &config,
-        format!(
-            "[contour]\nnt = {NT}\nntau = {NTAU}\nh = {H}\nbeta = {BETA}\nsolve_order = {ORDER}\n\n\
-             [solver]\nmats_max_iter = 200\nmats_max_error = 1e-12\nbootstrap_max_iter = 100\n\
-             bootstrap_max_error = 1e-12\ncorrector_steps = 20\n\n\
-             [model]\nNsites = 2\nHoppingT = 1.0\nHubbardU = {u}\nMuChem = {MU}\nRampSite = 1\nRampW0 = 0.0\n\n\
-             [output]\ndir = \"{}\"\nprefix = \"chain\"\nsave_green_components = false\n\n\
-             [profile.quick]\ncontour = {{ nt = {NT}, ntau = {NTAU}, solve_order = {ORDER} }}\n\
-             solver = {{ mats_max_iter = 200, bootstrap_max_iter = 100, corrector_steps = 20 }}\n\n\
-             [profile.release]\ncontour = {{ nt = {NT}, ntau = {NTAU}, solve_order = {ORDER} }}\n\
-             solver = {{ mats_max_iter = 200, bootstrap_max_iter = 100, corrector_steps = 20 }}\n",
-            out.display()
-        ),
-    )
-    .unwrap();
+fn main() {
+    let (profile, nt, ntau) = profile();
+    println!("parameter set {profile}: nt = {nt}, ntau = {ntau}");
+    for u in [1.0, 2.0] {
+        compare(u, profile, nt, ntau);
+    }
+}
+
+/// Runs both codes at the coupling `u` on the grid of the parameter set
+/// and reports the deviations.
+fn compare(u: f64, profile: &str, nt: i64, ntau: i64) {
+    // the archived input of the example; its output goes to `inputs/out/`
+    let config = Path::new(HERE)
+        .join("inputs")
+        .join(format!("chain_tpp-u{u}-{profile}.toml"));
+    let out = config.parent().unwrap().join("out");
     let status = Command::new("cargo")
         .args([
             "run",
@@ -102,14 +112,14 @@ fn compare(u: f64) {
     // Feynman: the free density per site and spin at the bare mu fixes
     // the chemical potential of the aligned equations
     let free = cluster(0.0, MU);
-    let run = Run::with_grid(&free, ORDER, 1.0, NT, NTAU, BETA, H);
+    let run = Run::with_grid(&free, ORDER, 1.0, nt, ntau, BETA, H);
     let mut zero = ZeroSelfEnergy;
     let (g_free, _) = run.solve(&mut zero);
     let n_free = density_matrix(g_free.get(util::K, 0), MATSUBARA).trace().re / 4.0;
     let mu = MU + u * n_free;
     let cluster = cluster(u, mu);
-    let run = Run::with_grid(&cluster, ORDER, 0.5, NT, NTAU, BETA, H);
-    let mut tpp = TMatrixPP::new(&cluster, NT, H);
+    let run = Run::with_grid(&cluster, ORDER, 0.5, nt, ntau, BETA, H);
+    let mut tpp = TMatrixPP::new(&cluster, nt, H);
     let (g, sigma) = run.solve(&mut tpp);
     let s = Solved::new(&run, &g, &sigma, &|tstp| tpp.sigma_hartree_at(tstp).clone());
 

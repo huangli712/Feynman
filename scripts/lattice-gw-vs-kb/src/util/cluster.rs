@@ -130,6 +130,7 @@ impl Run {
             mats_max_iter: 500,
             mix,
             anderson: 5,
+            mode: Solver::DEFAULT_MODE,
             start_tol: 1e-13,
             start_max_iter: 200,
             // the corrector of a long run stalls at the round-off of the

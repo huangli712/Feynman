@@ -12,9 +12,11 @@
 //! `nt x ntau` of the solver order `order`, and prints the wall time of
 //! the solve; the peak resident memory is read from `/usr/bin/time -v`.
 //! The measurement case of PLAN.md 6.4 is `16 400 400 4 gw`; the memory
-//! scales linearly with the number of k points.
+//! scales linearly with the number of k points. The phonon cases
+//! `migdal` and `hh` take the Holstein model of the constant coupling
+//! `0.3` and the frequency `1` at every q point.
 //!
-//! Usage: `cargo run --release -- <n> <nt> <ntau> <order> <hf|2b|gw|tpp|tph> [threads]`
+//! Usage: `cargo run --release -- <n> <nt> <ntau> <order> <hf|2b|gw|tpp|tph|migdal|hh> [threads]`
 
 // the shared helpers of `util` are used in full by the other scripts
 #![allow(dead_code, unused_imports)]
@@ -25,9 +27,10 @@ use std::time::Instant;
 
 use feynman::driver::{LogEvent, Phase, Stage, solve_with_sigma};
 use feynman::greens::GreenSet;
-use feynman::model::{Coupling, Lattice, Term};
+use feynman::model::{Coupling, Holstein, Lattice, Term};
 use feynman::sigma::{
-    KPointGW, KPointHartreeFock, KPointSecondBorn, KPointTPH, KPointTPP, SelfEnergy,
+    KPointGW, KPointHartreeFock, KPointHubbardHolstein, KPointMigdal, KPointSecondBorn, KPointTPH,
+    KPointTPP, SelfEnergy,
 };
 
 use util::LatticeRun;
@@ -75,7 +78,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     assert!(
         (5..=6).contains(&args.len()),
-        "usage: lattice-bench <n> <nt> <ntau> <order> <hf|2b|gw|tpp|tph> [threads]"
+        "usage: lattice-bench <n> <nt> <ntau> <order> <hf|2b|gw|tpp|tph|migdal|hh> [threads]"
     );
     let n: usize = args[0].parse().unwrap();
     let (nt, ntau, order): (i64, i64, i64) = (
@@ -121,11 +124,22 @@ fn main() {
         lattice.nk()
     );
     let start = Instant::now();
+    let holstein = || {
+        let n = lattice.nk();
+        Holstein::new(
+            lattice.clone(),
+            vec![Coupling::constant(0.3); n],
+            vec![1.0; n],
+        )
+        .unwrap()
+    };
     let g = match approx {
         "hf" => solve(&run, &mut KPointHartreeFock::new(&lattice, nt)),
         "2b" => solve(&run, &mut KPointSecondBorn::new(&lattice, nt, h)),
         "tpp" => solve(&run, &mut KPointTPP::new(&lattice, nt, h)),
         "tph" => solve(&run, &mut KPointTPH::new(&lattice, nt, h)),
+        "migdal" => solve(&run, &mut KPointMigdal::new(&holstein(), nt, h)),
+        "hh" => solve(&run, &mut KPointHubbardHolstein::new(&holstein(), nt, h)),
         _ => solve(&run, &mut KPointGW::new(&lattice, nt, h)),
     };
     let elapsed = start.elapsed();

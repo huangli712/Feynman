@@ -22,12 +22,23 @@
 //! Feynman are summed over the spins and divided by two here. The k grid
 //! of the example is Gamma-centered, the one of Feynman starts at Gamma;
 //! the observables summed over the grid do not depend on the order.
+//!
+//! *Remarks* : *Inputs*
+//!
+//! The inputs of the example are archived under `inputs/`, one file per
+//! couplings and test parameter set of Feynman (`gw-u0-v0-quick.toml`,
+//! `gw-u0-v0-release.toml`, `gw-u1-v0.25-quick.toml`, ...); the script
+//! takes the set from the command line (`quick`, the default, or
+//! `release`), runs the example with the archived file and Feynman on the
+//! same grid. The output of the example goes to `inputs/out/`
+//! (KadanoffBaym resolves `dir` relative to the input file).
 
 // the shared helpers of `util` are used in full by the other scripts
 #![allow(dead_code, unused_imports)]
 
 mod util;
 
+use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -49,14 +60,23 @@ const HERE: &str = env!("CARGO_MANIFEST_DIR");
 /// The KadanoffBaym repository.
 const KB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../KadanoffBaym");
 
-/// The parameters of the comparison: the quick grid of Feynman.
+/// The k points, the time step, the inverse temperature, the solver order
+/// and the bare chemical potential of the comparison.
 const NK: usize = 4;
-const NT: i64 = 20;
-const NTAU: i64 = 24;
 const H: f64 = 0.05;
 const BETA: f64 = 5.0;
 const ORDER: i64 = 4;
 const MU: f64 = 0.0;
+
+/// The test parameter set of the comparison from the command line
+/// (`quick`, the default, or `release`): its name and the grid of Feynman.
+fn profile() -> (&'static str, i64, i64) {
+    match env::args().nth(1).as_deref() {
+        None | Some("quick") => ("quick", 20, 24),
+        Some("release") => ("release", 40, 64),
+        Some(other) => panic!("usage: cargo run --release -- [quick|release], got {other}"),
+    }
+}
 
 /// The pulse of both codes.
 const PULSE: Pulse = Pulse {
@@ -67,39 +87,24 @@ const PULSE: Pulse = Pulse {
 };
 
 fn main() {
+    let (profile, nt, ntau) = profile();
+    println!("parameter set {profile}: nt = {nt}, ntau = {ntau}");
     // the free case: the exact check of the pulse, the grid and the observables
-    compare(0.0, 0.0, "hf");
+    compare(0.0, 0.0, "hf", profile, nt, ntau);
     // the interacting cases: report only
-    compare(1.0, 0.25, "gw");
-    compare(2.0, 0.25, "gw");
+    compare(1.0, 0.25, "gw", profile, nt, ntau);
+    compare(2.0, 0.25, "gw", profile, nt, ntau);
 }
 
-/// Runs both codes at the on-site `u` and the nearest-neighbour `v` and
-/// reports the deviations; `approx` is the approximation of Feynman
-/// (`hf` or `gw`).
-fn compare(u: f64, v: f64, approx: &str) {
-    let out = Path::new(HERE).join("out");
-    fs::create_dir_all(&out).unwrap();
-    let config = out.join(format!("gw-u{u}-v{v}.toml"));
-    fs::write(
-        &config,
-        format!(
-            "[model]\nNk = {NK}\nHoppingT = 1.0\nHubbardU = {u}\nV = {v}\nMuChem = {MU}\nbeta = {BETA}\n\n\
-             [contour]\nNt = {NT}\nNtau = {}\nh = {H}\n\n\
-             [solver]\nSolveOrder = {ORDER}\nMatsMaxIter = 200\nMatsMaxErr = 1e-12\n\
-             BootstrapMaxIter = 100\nBootstrapMaxErr = 1e-12\nTimeMaxErr = 1e-12\n\
-             CorrectorSteps = 20\nparallel_axis = \"serial\"\ncurrent_mode = \"peierls_corrected\"\n\n\
-             [pulse]\nE0 = {}\nomega = {}\nt0 = {}\nwidth = {}\n\n\
-             [output]\ndir = \"{}\"\nprefix = \"gw\"\n",
-            NTAU + 1,
-            PULSE.e0,
-            PULSE.omega,
-            PULSE.t0,
-            PULSE.width,
-            out.display()
-        ),
-    )
-    .unwrap();
+/// Runs both codes at the on-site `u` and the nearest-neighbour `v` on
+/// the grid of the parameter set and reports the deviations; `approx` is
+/// the approximation of Feynman (`hf` or `gw`).
+fn compare(u: f64, v: f64, approx: &str, profile: &str, nt: i64, ntau: i64) {
+    // the archived input of the example; its output goes to `inputs/out/`
+    let config = Path::new(HERE)
+        .join("inputs")
+        .join(format!("gw-u{u}-v{v}-{profile}.toml"));
+    let out = config.parent().unwrap().join("out");
     let status = Command::new("cargo")
         .args(["run", "--release", "--example", "gw", "--"])
         .arg(&config)
@@ -137,8 +142,8 @@ fn compare(u: f64, v: f64, approx: &str) {
     )
     .unwrap()
     .with_pulse(PULSE);
-    let run = LatticeRun::with_grid(&lattice, ORDER, 0.5, NT, NTAU, BETA, H);
-    let (nt, nk, dt) = (NT, lattice.nk(), H);
+    let run = LatticeRun::with_grid(&lattice, ORDER, 0.5, nt, ntau, BETA, H);
+    let (nk, dt) = (lattice.nk(), H);
     // the observables per spin channel on the library steps 0..=nt
     let (mut n, mut ekin, mut epot, mut j_plain, mut j_peierls) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());

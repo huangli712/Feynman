@@ -1,0 +1,39 @@
+# Archived input of `scripts/lattice-gw-vs-kb`: the gw example of
+# KadanoffBaym (the ring of `Nk = 4` k points under the Peierls pulse
+# `E0 = 1`, `omega = 6`, `t0 = 0.5`, `width = 0.25`) on the release test
+# parameter set of Feynman (`Nt = 40`, `Ntau = 65`, `h = 0.05`, `beta = 5`,
+# solver order 4) at `U = 0`, `V = 0`; the quick input of the same couplings
+# carries the quick set. The output goes to `out/` next to this file.
+[model]
+Nk = 4
+HoppingT = 1.0
+HubbardU = 0.0
+V = 0.0
+MuChem = 0.0
+beta = 5.0
+
+[contour]
+Nt = 40
+Ntau = 65
+h = 0.05
+
+[solver]
+SolveOrder = 4
+MatsMaxIter = 200
+MatsMaxErr = 1e-12
+BootstrapMaxIter = 100
+BootstrapMaxErr = 1e-12
+TimeMaxErr = 1e-12
+CorrectorSteps = 20
+parallel_axis = "serial"
+current_mode = "peierls_corrected"
+
+[pulse]
+E0 = 1.0
+omega = 6.0
+t0 = 0.5
+width = 0.25
+
+[output]
+dir = "out"
+prefix = "gw"

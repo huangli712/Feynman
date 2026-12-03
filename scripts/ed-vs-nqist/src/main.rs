@@ -1,7 +1,9 @@
-use feynman::ed::{HubbardModel, ThermalState};
-use nqist::ed::{BathCoupling, EdReference};
+use feynman::ed::{HolsteinModel, HubbardModel, ThermalState};
+use nqist::ed::{BathCoupling, EdReference, PhononCoupling, PhononSpec};
 use nqist::hamilton::LocalHamiltonian;
 use nqist::hilbert::{SectorClass, build};
+
+use feynman::ed::thermal_values;
 
 fn report(name: &str, a: f64, b: f64, worst: &mut f64) {
     let d = (a - b).abs();
@@ -96,6 +98,109 @@ fn main() {
             .re,
         &mut worst,
     );
+    for tau in [0.0, 0.37, 1.1, 2.5, beta] {
+        report(
+            &format!("G_00({tau})"),
+            st.green(&fey, 0, 0, tau),
+            ed.greens_tau(0, tau),
+            &mut worst,
+        );
+        report(
+            &format!("G_11({tau})"),
+            st.green(&fey, 2, 2, tau),
+            ed.greens_tau(2, tau),
+            &mut worst,
+        );
+    }
+    // the Holstein atom: the phonon couples to the impurity density
+    let (g, w, m) = (0.5f64, 1.0f64, 12usize);
+    println!("holstein atom: U {u}, mu {mu}, g {g}, omega {w}, M {m}, beta {beta}");
+    let fey = HolsteinModel::new(1, vec![0.0], vec![], vec![u], mu, vec![g], vec![w], m);
+    let st = ThermalState::new(&fey, beta);
+    let v = thermal_values(&st, &fey);
+    // the isolated atom: eps = 0
+    let ham_atom = LocalHamiltonian::SingleBand {
+        mu,
+        u: vec![u],
+        eps_up: vec![u / 2.0],
+        eps_do: vec![u / 2.0],
+    };
+    let phonon = |g: f64, m: usize| PhononSpec {
+        nph: m + 1,
+        omega: w,
+        // g (n_up + n_dn) (b + b^dag), the lambda of the equilibrium slice
+        couplings: [0usize, 1]
+            .into_iter()
+            .map(|mode| PhononCoupling {
+                ops: vec![(mode, true), (mode, false)],
+                lambda: vec![g],
+            })
+            .collect(),
+    };
+    let ed = EdReference::build_with_phonon(&ham_atom, &hs, &[], &[], beta, Some(&phonon(g, m)));
+    report(
+        "n_up",
+        v.density[0],
+        ed.expectation(&[(0, true), (0, false)]).re,
+        &mut worst,
+    );
+    report(
+        "n_dn",
+        v.density[1],
+        ed.expectation(&[(1, true), (1, false)]).re,
+        &mut worst,
+    );
+    report("n_ph", v.phonon[0], ed.phonon_number(), &mut worst);
+    for tau in [0.0, 0.37, 1.1, 2.5, beta] {
+        report(
+            &format!("G_up({tau})"),
+            st.green(&fey, 0, 0, tau),
+            ed.greens_tau(0, tau),
+            &mut worst,
+        );
+    }
+    // the Holstein dimer: the phonon sits on site 0 only, the bath site
+    // carries no U and no phonon
+    let (g, m) = (0.4f64, 6usize);
+    println!("holstein dimer: g {g} on site 0, M {m}, U {u} on site 0");
+    let fey = HolsteinModel::new(
+        2,
+        vec![e0, e1],
+        vec![(0, 1, t)],
+        vec![u, 0.0],
+        mu,
+        vec![g, 0.0],
+        vec![w, w],
+        m,
+    );
+    let st = ThermalState::new(&fey, beta);
+    let v = thermal_values(&st, &fey);
+    let ed = EdReference::build_with_phonon(&ham, &hs, &bath, &[], beta, Some(&phonon(g, m)));
+    report(
+        "n_0up",
+        v.density[0],
+        ed.expectation(&[(0, true), (0, false)]).re,
+        &mut worst,
+    );
+    report(
+        "n_0dn",
+        v.density[1],
+        ed.expectation(&[(1, true), (1, false)]).re,
+        &mut worst,
+    );
+    report(
+        "n_1up",
+        v.density[2],
+        ed.expectation(&[(2, true), (2, false)]).re,
+        &mut worst,
+    );
+    report(
+        "n_1dn",
+        v.density[3],
+        ed.expectation(&[(3, true), (3, false)]).re,
+        &mut worst,
+    );
+    report("n_ph", v.phonon[0], ed.phonon_number(), &mut worst);
     for tau in [0.0, 0.37, 1.1, 2.5, beta] {
         report(
             &format!("G_00({tau})"),

@@ -1,0 +1,40 @@
+# Archived input of `scripts/chain-gw-vs-kb`: the chain_gw example of
+# KadanoffBaym on the release test parameter set of Feynman (`nt = 40`,
+# `ntau = 64`, `h = 0.05`, `beta = 5`, solver order 4) at `U = 2`; the
+# quick input of the same coupling carries the quick set. Both profiles of
+# the example hold the parameters of the file and the script runs it with
+# `--profile quick`; the output goes to `out/` next to this file.
+[contour]
+nt = 40
+ntau = 64
+h = 0.05
+beta = 5.0
+solve_order = 4
+
+[solver]
+mats_max_iter = 200
+mats_max_error = 1e-12
+bootstrap_max_iter = 100
+bootstrap_max_error = 1e-12
+corrector_steps = 20
+
+[model]
+Nsites = 2
+HoppingT = 1.0
+HubbardU = 2.0
+MuChem = 0.0
+RampSite = 1
+RampW0 = 0.0
+
+[output]
+dir = "out"
+prefix = "chain"
+save_green_components = false
+
+[profile.quick]
+contour = { nt = 40, ntau = 64, solve_order = 4 }
+solver = { mats_max_iter = 200, bootstrap_max_iter = 100, corrector_steps = 20 }
+
+[profile.release]
+contour = { nt = 40, ntau = 64, solve_order = 4 }
+solver = { mats_max_iter = 200, bootstrap_max_iter = 100, corrector_steps = 20 }
