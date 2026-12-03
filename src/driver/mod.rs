@@ -62,6 +62,7 @@ mod anderson;
 mod context;
 mod error;
 mod event;
+mod oneshot;
 mod residual;
 mod solve;
 mod steps;
@@ -75,6 +76,7 @@ pub use residual::{DysonResidual, Rows, Vie2Residual};
 pub use solve::MATSUBARA_CG_TOL;
 pub use steps::KB_MATSUBARA;
 
+pub use oneshot::{solve_free, solve_one_shot};
 pub use residual::{dyson_residual, vie2_residual};
 pub use solve::{solve, solve_with_sigma};
 pub use steps::{kb_step, library_step};
