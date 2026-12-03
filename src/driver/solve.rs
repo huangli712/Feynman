@@ -36,7 +36,7 @@ use crate::driver::{for_chunks, for_chunks_zip, library_step};
 pub const MATSUBARA_CG_TOL: f64 = 1e-12;
 
 /// The error of an inner solve at the stage and the KB step.
-fn inner(stage: Stage, kb: i64) -> impl Fn(SolveError) -> DriverError {
+pub(super) fn inner(stage: Stage, kb: i64) -> impl Fn(SolveError) -> DriverError {
     move |err| DriverError::Inner(stage, kb, err)
 }
 
@@ -101,7 +101,11 @@ fn set_matsubara_vector(g: &mut GreenSet, v: &[Complex]) {
 /// `h_eff[t] = h[t]` at the steps `tstps` for every block: the
 /// approximation adds its term to the blocks a call is about to write
 /// and keeps the terms it wrote at the other steps.
-fn copy_hamiltonian_at(h_eff: &mut HamiltonianSet, h: &HamiltonianSet, tstps: RangeInclusive<i64>) {
+pub(super) fn copy_hamiltonian_at(
+    h_eff: &mut HamiltonianSet,
+    h: &HamiltonianSet,
+    tstps: RangeInclusive<i64>,
+) {
     for (dst, src) in h_eff.iter_mut().zip(h.iter()) {
         for t in tstps.clone() {
             dst.block_mut(t).copy_from_slice(src.block(t));
@@ -110,7 +114,7 @@ fn copy_hamiltonian_at(h_eff: &mut HamiltonianSet, h: &HamiltonianSet, tstps: Ra
 }
 
 /// The event of one iteration.
-fn iteration(stage: Stage, kb: i64, tstp: i64, t: f64, iter: i64, err: f64) -> LogEvent {
+pub(super) fn iteration(stage: Stage, kb: i64, tstp: i64, t: f64, iter: i64, err: f64) -> LogEvent {
     LogEvent {
         stage,
         phase: Phase::Iteration,
