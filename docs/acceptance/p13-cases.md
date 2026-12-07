@@ -64,13 +64,13 @@ are listed at the scales `1 / 1/2 / 1/4`.
 | | | 2B | `3.919e-4 / 9.583e-5 / 2.372e-5`, 2.014 | `3.322e-4 / 4.150e-5 / 5.187e-6`, 3.000 |
 | | | GW | the same as 2B, 2.014 | the same as 2B, 3.000 |
 | | | TPP | `3.920e-4 / 9.584e-5 / 2.372e-5`, 2.014 | `3.310e-4 / 4.142e-5 / 5.182e-6`, 2.999 |
-| | | TPH | the same as TPP, 2.014 | `3.293e-4 / 4.132e-5 / 5.176e-6`, 2.997 |
+| | | TPH (the alternating ladder since 2026-12-03) | `3.919e-4 / 9.583e-5 / 2.372e-5`, 2.014 | `3.351e-4 / 4.169e-5 / 5.198e-6`, 3.003 |
 | S2 | the same ring with the bonds `V_ij: 0.2 -> 0.4` scaled by `lambda` | HF | `2.964e-3 / 6.882e-4 / 1.671e-4`, 2.042 | - |
 | | | 2B | `2.956e-3 / 6.876e-4 / 1.671e-4`, 2.041 | `7.604e-4 / 9.037e-5 / 1.104e-5`, 3.033 |
 | | | GW | `2.956e-3 / 6.875e-4 / 1.671e-4`, 2.041 | `7.910e-4 / 9.447e-5 / 1.157e-5`, 3.029 |
 | S3 | the two-site Kanamori cluster with two orbitals (`U = 0.5`, `U' = 0.3`, `J = 0.15`, scaled by `lambda`) | HF | `8.141e-2 / 2.140e-2 / 5.459e-3`, 1.971 | - |
 | | | 2B | `8.164e-2 / 2.145e-2 / 5.466e-3`, 1.972 | `1.561e-3 / 2.049e-4 / 2.627e-5`, 2.963 |
-| S4 | the ring of `N = 4` k points at `mu = 1`, the quench `U: 0.5 -> 1` scaled by `lambda` | HF, 2B, GW, TPP, TPH | the distances and the exponents of S1 (the real-space ring and its momentum-space form are the same system) | the exponents of S1: 3.000, 3.000, 2.999, 2.997 |
+| S4 | the ring of `N = 4` k points at `mu = 1`, the quench `U: 0.5 -> 1` scaled by `lambda` | HF, 2B, GW, TPP, TPH | the distances and the exponents of S1 (the real-space ring and its momentum-space form are the same system) | the exponents of S1: 3.000, 3.000, 2.999, 3.003 |
 | S5 | the same lattice with the bond `V: 0.2 -> 0.4` scaled by `lambda` | HF | `2.964e-3 / 6.882e-4 / 1.671e-4`, 2.042 | - |
 | | | GW | `2.956e-3 / 6.875e-4 / 1.671e-4`, 2.041 | `7.910e-4 / 9.447e-5 / 1.157e-5`, 3.029 |
 | S6 | the ring of `N = 4` k points at `mu = 1`, the quench `g: 0.2 -> 0.4` scaled by `lambda`, `Omega = 1` | Migdal | `9.280e-7 / 1.554e-7 / 3.568e-8`, 2.123 (report, see the notes) | `9.575e-6 / 5.983e-7 / 3.740e-8`, 4.000 |

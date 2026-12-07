@@ -25,13 +25,18 @@ memory and cores with other processes): every case runs on the rings of
 
 ## 2. Integration tests: `tests/lattice.rs`
 
+*Correction of 2026-12-03.* The momentum-space particle-hole ladder is
+the alternating series since 2026-12-03 (`tph.md`, section 2): the TPH
+numbers of R11, R12, R15 and of the equilibrium table below are those
+measured after the correction.
+
 | Case | Configuration | Check | Measured (quick) | Threshold |
 |---|---|---|---|---|
 | R10 | the rings `N = 2, 3, 4`, the quench `U: 0 -> 2` at `mu = 1`, order 2, `nt = 5`, `ntau = 8`; TPP and TPH | `G` and `Sigma` of the k-space run against the real-space cluster run of `TMatrixPP` and `TMatrixPH`, component by component after the Fourier transform (`docs/theory/kpoint_ladder.md`, section 4: the cluster matrices are circulant, their eigenvalues are the momentum-space quantities) | `G <= 1.4e-15`, `Sigma <= 5.9e-15` (six configurations) | `1e-10` |
-| R11 | the ring of `N = 4`, the quench of `U: 1 -> 2`, TPP and TPH, a grid of `10` steps (order 2 quick, order 4 release) | `N` and `E_tot` are conserved | TPP `|dN| / N 1.2e-4`, `|dE| / N 3.0e-4`; TPH `1.7e-4`, `1.4e-4` | `2e-3`, `3e-3` (quick) / `1e-4`, `3e-4` (release) |
-| R12 | the ring of `N = 4` at `mu = 1`, the free Green's function as the input, `U` in `{0.2, 0.1}` (`ntau = 32`, order 1) | the weak-coupling coefficient: the Matsubara component of `Sigma` of a ladder minus the one of the second Born starts at `U^3` (the `U^2` term is the second Born, the `U^4` term vanishes for the spin-symmetric input), so halving `U` divides it by `8` | TPP `1.694e-4 -> 2.172e-5`, ratio `0.128`; TPH `1.528e-4 -> 1.941e-5`, ratio `0.127` | the ratio in `[0.10, 0.14]` |
+| R11 | the ring of `N = 4`, the quench of `U: 1 -> 2`, TPP and TPH, a grid of `10` steps (order 2 quick, order 4 release) | `N` and `E_tot` are conserved | TPP `|dN| / N 1.2e-4`, `|dE| / N 3.0e-4`; TPH `2.5e-4`, `1.5e-4` | `2e-3`, `3e-3` (quick) / `1e-4`, `3e-4` (release) |
+| R12 | the ring of `N = 4` at `mu = 1`, the free Green's function as the input, `U` in `{0.2, 0.1}` (`ntau = 32`, order 1) | the weak-coupling coefficient: the Matsubara component of `Sigma` of a ladder minus the one of the second Born starts at `U^3` (the `U^2` term is the second Born, the `U^4` term vanishes for the spin-symmetric input), so halving `U` divides it by `8` | TPP `1.694e-4 -> 2.172e-5`, ratio `0.128`; TPH `1.634e-4 -> 2.007e-5`, ratio `0.123` | the ratio in `[0.10, 0.14]` |
 | R13 | the ring of `N = 4`, `U: 0 -> 2` quench, TPP, order 4, the quick grid | the golden standard `tests/golden/p11-tpp-ring-quench.txt` | `0.0` | `1e-12` |
-| R15 | the ring of `N = 4`, `mu = 1`: (a) the quench `U: 0 -> 2` in time and (b) the equilibrium at `U` in `{0.5, 1, 2, 3}`; TPP and TPH, the solver order 4 on the fixed quick grid (`nt = 20`, `ntau = 24`; `nt = 4` in (b)), delivered after P15 | the approximation-error tables against the exact diagonalization (report): (a) `n` and `d` per site against the exact real-time evolution, (b) against the exact thermal state; `docs/acceptance/approximation-error/p11/ring-4-quench.txt` and `ring-4-equilibrium.txt`, the columns `x approximation observable approximation reference difference` with `x` the time or `U` | (a) worst `|n_approx - n_exact|`: TPP `2.9e-5`, TPH `2.6e-5`; (b) below | report |
+| R15 | the ring of `N = 4`, `mu = 1`: (a) the quench `U: 0 -> 2` in time and (b) the equilibrium at `U` in `{0.5, 1, 2, 3}`; TPP and TPH, the solver order 4 on the fixed quick grid (`nt = 20`, `ntau = 24`; `nt = 4` in (b)), delivered after P15 | the approximation-error tables against the exact diagonalization (report): (a) `n` and `d` per site against the exact real-time evolution, (b) against the exact thermal state; `docs/acceptance/approximation-error/p11/ring-4-quench.txt` and `ring-4-equilibrium.txt`, the columns `x approximation observable approximation reference difference` with `x` the time or `U` | (a) worst `|n_approx - n_exact|`: TPP `2.9e-5`, TPH `9.4e-6`; (b) below | report |
 
 The equilibrium table of R15 (b) (the density per site, summed over the
 spins, and the double occupancy `d = E_U / U`; the exact diagonalization of
@@ -39,10 +44,10 @@ the four-site ring):
 
 | `U` | `n` TPP | `n` TPH | `n` ED | `d` TPP | `d` TPH | `d` ED |
 |---|---|---|---|---|---|---|
-| 0.5 | 1.458971 | 1.458808 | 1.458849 | 0.522789 | 0.522030 | 0.521990 |
-| 1 | 1.316438 | 1.316649 | 1.306891 | 0.408270 | 0.405725 | 0.395533 |
-| 2 | 1.000000 | 1.000000 | 1.000000 | 0.193998 | 0.193998 | 0.137682 |
-| 3 | 0.849333 | 0.835519 | 0.958015 | 0.119350 | 0.112408 | 0.092165 |
+| 0.5 | 1.458971 | 1.458472 | 1.458849 | 0.522789 | 0.519887 | 0.521990 |
+| 1 | 1.316438 | 1.291695 | 1.306891 | 0.408270 | 0.367409 | 0.395533 |
+| 2 | 1.000000 | 1.000000 | 1.000000 | 0.193998 | 0.113435 | 0.137682 |
+| 3 | 0.849333 | 0.897227 | 0.958015 | 0.119350 | 0.033667 | 0.092165 |
 
 ## 3. The threads: `tests/threading.rs`
 

@@ -30,8 +30,8 @@ are printed by the tests under `--nocapture`.
 | U5 | `sigma/born2.rs` | weak-coupling scaling at fixed input with a non-local vertex: `Sigma^{(2)}` scales as `s^2` under `V -> s V`, `U -> s U`; the exchange term is non-zero off the diagonal and vanishes with `V_ij = 0` | 1e-13 | 1e-10 |
 | U6 | `sigma/gw.rs` | on-site reduction: the susceptibility and `W = V chi V` through the vertex matrix equal the spin-flip matrix of P5 | 1e-14 | 1e-12 |
 | U7 | `sigma/pairs.rs` | the pair basis of a cluster with bonds: the pairs that carry a bond in canonical order and their rungs (`rung_diagonal`, `density_vertex`, `rung_pp`, `rung_ph`) against the vertex; the Kanamori rungs of `kanamori.md`, section 6, tuple by tuple (the on-site `U`, the density part, the spin flip and the pair hopping with their signs, each counted once) | exact | - |
-| U8 | `sigma/tpp.rs`, `tph.rs` | a `V_ij` bond selects the pair basis and no bond the on-site channel; with a bond of zero the pair-basis ladder reproduces the on-site ladder of P6 on every stored element (Matsubara, start-up and propagation) for a spin-block-diagonal input; the ladder with `U` and `V` solves `T + F T = Phi` in the four components; zero couplings give no self-energy; a cluster with a Kanamori `U'` or `J` is rejected (its channels are the Kanamori ones, `p8-cases.md`, section 4) | 8.9e-18 / 6.9e-18; < 3.4e-16; 0.0; panics | 1e-12; 1e-9; exact; - |
-| U9 | `sigma/tpp.rs`, `tph.rs` | weak coupling at fixed input with `U` and `V` scaled by `s`: the ladder minus the second Born (TPP) and minus GW (TPH), per `s^2`, at `s = 1, 0.5, 0.25` (the remainder is of order `s^3`) | TPP `5.6e-3, 3.2e-3, 1.7e-3`; TPH `5.7e-3, 3.6e-3, 2.1e-3` | each below 0.8 of the previous |
+| U8 | `sigma/tpp.rs`, `tph.rs` | a `V_ij` bond selects the pair basis and no bond the on-site channel; with a bond of zero the pair-basis ladder reproduces the on-site ladder of P6 on every stored element (Matsubara, start-up and propagation) for a spin-block-diagonal input; the ladder with `U` and `V` solves `T + F T = Phi` in the four components; zero couplings give no self-energy; a cluster with a Kanamori `U'` or `J` is rejected (its channels are the Kanamori ones, `p8-cases.md`, section 4) | 8.9e-18 / 6.7e-16; < 3.4e-16; 0.0; panics | 1e-12; 1e-9; exact; - |
+| U9 | `sigma/tpp.rs`, `tph.rs` | weak coupling at fixed input with `U` and `V` scaled by `s`: the ladder minus the second Born (TPP) and minus GW (TPH), per `s^2`, at `s = 1, 0.5, 0.25` (the remainder is of order `s^3`) | TPP `5.6e-3, 3.2e-3, 1.7e-3`; TPH `1.28e-2, 6.2e-3, 3.1e-3` | each below 0.8 of the previous |
 
 ## 2. Integration tests: `tests/vertex.rs`
 
@@ -43,15 +43,20 @@ and `conservation_tolerance` of `tests/vertex.rs`): the order 2 thresholds
 are the truncation error of the second-order propagation at `h = 0.05`, the
 order 4 ones those of the fourth-order propagation.
 
+*Correction of 2026-12-03.* The TPH numbers of U8, U9, S', C (ladders),
+C' (ladders) and of table 2.1 are those measured after the particle-hole
+ladder became the alternating series (`tph.md`, section 2); the rows pass
+their thresholds unchanged.
+
 | Case | Configuration | Check | Measured (quick; release), order 2 / order 4 | Threshold quick; release (order 2 / order 4) |
 |---|---|---|---|---|
 | R0 | the golden cases of P3 and P5 (`U` only): the dimer quench `U: 0 -> 2`, `mu = 1`, order 4, the quick grid | the goldens `p3-2b-chain-quench`, `p5-gw-chain-quench` are reproduced through the vertex | 0.0 / 0.0 | 1e-12 |
 | S | dimer, `U = 0`, `V = 0.5`, hopping `t = 1`, `mu = 1`, no drive | the undriven state is stationary: `N(t)`, `E_tot(t)` and the site densities stay at their Matsubara values (HF, 2B, GW). Quick: HF `3.9e-4, 2.8e-4, 2.0e-4` / `1.2e-6, 8.6e-7, 6.0e-7`; 2B `3.9e-4, 3.3e-4, 2.0e-4` / `9.7e-7, 2.2e-6, 4.9e-7`; GW `3.9e-4, 3.8e-4, 2.0e-4` / `1.2e-6, 3.6e-6, 6.1e-7`. Release: HF `9.4e-4, 6.8e-4, 4.8e-4` / `3.9e-6, 2.8e-6, 2.0e-6`; 2B `9.7e-4, 7.4e-4, 5.0e-4` / `4.0e-6, 3.8e-6, 2.0e-6`; GW `1.0e-3, 7.8e-4, 5.2e-4` / `4.8e-6, 3.7e-6, 2.4e-6` | 1e-3 / 1e-5; 3e-3 / 1e-5 |
 | C | dimer, `U = 0`, `V: 0.2 -> 1.0` at `t = 0`, hopping `t = 1`, `mu = 1` (the Fock term is active: `rho` has inter-site elements) | the particle number and the total energy after the quench are conserved (HF, 2B, GW). Quick: HF `1.3e-4, 8.2e-5` / `2.4e-7, 2.3e-7`; 2B `1.9e-4, 3.0e-5` / `3.4e-6, 2.2e-6`; GW `1.9e-4, 1.2e-4` / `2.1e-6, 3.8e-6`. Release: HF `3.2e-4, 2.0e-4` / `8.1e-7, 7.6e-7`; 2B `4.9e-4, 5.2e-5` / `3.3e-6, 2.7e-6`; GW `4.7e-4, 1.8e-4` / `2.6e-6, 6.6e-6` | 5e-4 / 1e-4; 1e-3 / 1e-4 |
 | C' | dimer, `U = 1`, `V: 0 -> 0.6` at `t = 0` | as C with both couplings. Quick: 2B `1.1e-4, 2.5e-5` / `4.7e-7, 2.6e-6`; GW `8.7e-5, 3.5e-5` / `1.0e-6, 2.8e-6`. Release: 2B `2.5e-4, 3.2e-5` / `1.7e-6, 1.1e-6`; GW `2.6e-4, 3.7e-5` / `1.3e-6, 1.2e-6` | 5e-4 / 1e-4; 1e-3 / 1e-4 |
-| S' | as S, TPP and TPH in the pair basis (6 particle-particle and 12 particle-hole pairs) | as S. Quick: TPP `3.9e-4, 3.3e-4, 2.0e-4` / `1.0e-6, 2.3e-6, 5.1e-7`; TPH `3.8e-4, 3.7e-4, 1.9e-4` / `1.3e-6, 3.8e-6, 6.7e-7`. Release: TPP `9.6e-4, 7.5e-4, 4.9e-4` / `3.7e-6, 4.2e-6, 1.9e-6`; TPH `9.7e-4, 8.0e-4, 4.9e-4` / `3.9e-6, 5.7e-6, 2.0e-6` | 1e-3 / 1e-5; 3e-3 / 1e-5 |
-| C (ladders) | as C, TPP and TPH in the pair basis | as C. Quick: TPP `2.1e-4, 3.6e-5` / `6.1e-6, 3.0e-6`; TPH `1.6e-4, 7.4e-5` / `1.5e-5, 5.9e-6`. Release: TPP `5.0e-4, 6.5e-5` / `6.1e-6, 3.3e-6`; TPH `4.5e-4, 8.3e-5` / `1.5e-5, 6.9e-6` | 5e-4 / 1e-4; 1e-3 / 1e-4 |
-| C' (ladders) | as C', TPP and TPH in the pair basis | as C'. Quick: TPP `1.2e-4, 2.2e-5` / `2.2e-6, 2.6e-6`; TPH `9.5e-5, 3.1e-5` / `1.3e-6, 2.6e-6`. Release: TPP `2.6e-4, 3.3e-5` / `2.8e-6, 1.9e-6`; TPH `2.2e-4, 3.2e-5` / `2.3e-6, 2.1e-6` | 5e-4 / 1e-4; 1e-3 / 1e-4 |
+| S' | as S, TPP and TPH in the pair basis (6 particle-particle and 12 particle-hole pairs) | as S. Quick: TPP `3.9e-4, 3.3e-4, 2.0e-4` / `1.0e-6, 2.3e-6, 5.1e-7`; TPH `3.8e-4, 3.8e-4, 2.0e-4` / `1.2e-6, 3.6e-6, 6.2e-7`. Release: TPP `9.6e-4, 7.5e-4, 4.9e-4` / `3.7e-6, 4.2e-6, 1.9e-6`; TPH `1.0e-3, 7.9e-4, 5.1e-4` / `4.4e-6, 4.3e-6, 2.3e-6` | 1e-3 / 1e-5; 3e-3 / 1e-5 |
+| C (ladders) | as C, TPP and TPH in the pair basis | as C. Quick: TPP `2.1e-4, 3.6e-5` / `6.1e-6, 3.0e-6`; TPH `1.5e-4, 9.4e-5` / `4.1e-6, 4.4e-6`. Release: TPP `5.0e-4, 6.5e-5` / `6.1e-6, 3.3e-6`; TPH `4.6e-4, 1.2e-4` / `4.2e-6, 6.0e-6` | 5e-4 / 1e-4; 1e-3 / 1e-4 |
+| C' (ladders) | as C', TPP and TPH in the pair basis | as C'. Quick: TPP `1.2e-4, 2.2e-5` / `2.2e-6, 2.6e-6`; TPH `8.6e-5, 3.1e-5` / `7.8e-7, 4.6e-6`. Release: TPP `2.6e-4, 3.3e-5` / `2.8e-6, 1.9e-6`; TPH `2.7e-4, 3.3e-5` / `1.1e-6, 1.1e-6` | 5e-4 / 1e-4; 1e-3 / 1e-4 |
 | W | 2B and HF, dimer, `U = 0`, constant `V`, `mu = 1.3`, order 2 | the correlated density correction `n_2B - n_HF` scales as `V^2`: `(n_2B - n_HF)/V^2 = -0.1363` at `V = 0.1`, `-0.1397` at `V = 0.05` quick (`-0.1360`, `-0.1394` release), relative difference 2.4 (2.6) percent | 10 percent |
 | G | dimer quench `U: 0 -> 0.5`, `V: 0 -> 0.5`, `mu = 1`, 2B, order 4, the quick grid | the golden standard `tests/golden/p7-2v-chain-quench.txt` (written by the ignored `write_golden_with_v`), rows `t`, `N`, `E_kin`, `E_pot`, `E_tot`, `Re G^R_00(t, 0)`, `Im G^<_00(t, t)` | 0.0 | 1e-12 |
 | P | 2B, the golden case of G, the release grid (`nt = 40`, `ntau = 64`), order 4 | the peak resident memory and the wall time of the run with `U` and `V` (PLAN.md 6.4) | 0.6 s, 24.8 MB | report |
@@ -64,20 +69,20 @@ order 4 ones those of the fourth-order propagation.
 
 | `U` | `V` | `N`: HF | 2B | GW | TPP | TPH | ED | `E_int / site`: HF | 2B | GW | TPP | TPH | ED |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 0.5 | 0.25 | 2.07785 | 2.08111 | 2.07968 | 2.07962 | 2.08042 | 2.07926 | 0.21219 | 0.20966 | 0.20503 | 0.21004 | 0.20720 | 0.20879 |
-| 1 | 0.5 | 2.0 | 2.0 | 2.0 | 2.0 | 2.0 | 2.0 | 0.37597 | 0.36478 | 0.34543 | 0.36814 | 0.35847 | 0.36045 |
-| 2 | 1 | 1.89506 | 1.80733 | 1.86616 | 1.87276 | 1.83785 | 1.89243 | 0.67337 | 0.56133 | 0.53996 | 0.63575 | 0.57617 | 0.61501 |
-| 3 | 1.5 | 1.55523 | 1.39131 | 1.45518 | 1.40980 | 1.44773 | 1.22091 | 0.68027 | 0.36929 | 0.33486 | 0.46329 | 0.44142 | 0.21929 |
+| 0.5 | 0.25 | 2.07785 | 2.08111 | 2.07968 | 2.07962 | 2.08032 | 2.07926 | 0.21219 | 0.20966 | 0.20503 | 0.21004 | 0.20514 | 0.20879 |
+| 1 | 0.5 | 2.0 | 2.0 | 2.0 | 2.0 | 2.0 | 2.0 | 0.37597 | 0.36478 | 0.34543 | 0.36814 | 0.34520 | 0.36045 |
+| 2 | 1 | 1.89506 | 1.80733 | 1.86616 | 1.87276 | 1.77832 | 1.89243 | 0.67337 | 0.56133 | 0.53996 | 0.63575 | 0.45865 | 0.61501 |
+| 3 | 1.5 | 1.55523 | 1.39131 | 1.45518 | 1.40980 | 1.35694 | 1.22091 | 0.68027 | 0.36929 | 0.33486 | 0.46329 | 0.16367 | 0.21929 |
 
 `N = 2` exactly at `U = 1`, the particle-hole symmetric point
 `mu = U / 2 + V` of the dimer. At `U = 2` the particle-particle ladder
 is the closest to the exact result (`N` -1.0 percent, `E_int` +3.4
-percent; second Born -4.5 and -8.7, GW -1.4 and -12.2, TPH -2.9 and
--6.3 percent). At `U = 3`, far from the weak coupling, the second Born
-has the smallest density error (+14.0 percent) ahead of TPP (+15.5),
-TPH (+18.6) and GW (+19.2), and GW the smallest energy error (+53
-percent; second Born +68, TPH +101, TPP +111). The largest
-`|N_approx - N_exact|` of the table is `0.334` (TPH at `U = 3`). The
+percent; second Born -4.5 and -8.7, GW -1.4 and -12.2, TPH -6.0 and
+-25.4 percent). At `U = 3`, far from the weak coupling, TPH has the
+smallest density error (+11.1 percent) ahead of the second Born (+14.0),
+TPP (+15.5) and GW (+19.2), and the smallest energy error as well (-25
+percent; GW +53, second Born +68, TPP +111). The largest
+`|N_approx - N_exact|` of the table is `0.189` (TPP at `U = 3`). The
 case is report-only, as PLAN.md 6.1 prescribes.
 
 ## 3. Notes

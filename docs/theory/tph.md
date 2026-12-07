@@ -26,23 +26,31 @@ block it sits on the spin diagonal,
 ladder resums the particle-hole scatterings of the pair with itself,
 
 ```math
-T^{sigma} = Phi^{sigma} + Phi^{sigma} V T^{sigma},  \qquad
-T^{sigma} = (1 - Phi^{sigma} V)^{-1} Phi^{sigma}
-    = Phi^{sigma} + Phi^{sigma} V Phi^{sigma} + \cdots
+T^{sigma} = Phi^{sigma} - Phi^{sigma} V T^{sigma},  \qquad
+T^{sigma} = (1 + Phi^{sigma} V)^{-1} Phi^{sigma}
+    = Phi^{sigma} - Phi^{sigma} V Phi^{sigma} + \cdots
 ```
 
 with the spin-diagonal vertex `V = U \otimes 1` of `tpp.md`: the rung
 returns the pair `(sigma, -sigma)` to itself, so every spin has its own
-ladder. The sign of the channel is negative (`F = -Phi V` in the VIE2),
-the sign of an RPA chain.
+ladder. The sign of the channel is positive (`F = +Phi V` in the VIE2),
+the sign of the particle-particle ladder.
+
+*Sign of the ladder.* The two third-order chains, the particle-particle
+and the particle-hole one, enter the exact self-energy with the same sign
+(`flex.md`, section 4). On the Hubbard atom away from half filling the
+third-order coefficient of `G^M` of the exact thermal state is the sum of
+the two chains as the alternating ladders carry them (`tests/flex_sign.rs`);
+with the all-plus series `T = (1 - Phi V)^{-1} Phi`, the form of this
+document until 2026-12-03, the ph chain entered with the wrong sign. The
+all-plus series was motivated as an RPA chain; the particle-hole T-matrix
+of the self-energy is not the RPA susceptibility.
 
 *Relation to GW.* In the spin-symmetric case `Phi^{sigma}` is the density
-bubble `-i G_{i j} G_{j i}` and `T` is the RPA susceptibility of
-`gw.md`; the self-energy below is `i G W` with `W = V T V`. The
-particle-hole ladder and GW are then the same approximation, and they
-differ only in the explicit-spin extension: GW forms one susceptibility
-from the spin-diagonal density bubbles through the spin-flip vertex, the
-ladder forms one T-matrix per spin from the mixed-spin bubbles.
+bubble `-i G_{i j} G_{j i}`; the two approximations agree at the second
+order and differ from the third order on: GW keeps the all-plus series of
+`gw.md` through the spin-flip vertex and has no `U^3` term, the ladder is
+the alternating series and carries one.
 
 ## 3. The self-energy
 
@@ -65,26 +73,27 @@ With a fixed spin-diagonal `G` and a pure on-site `U`:
 ```math
 \Sigma^{ph} = U_i U_j\, G_{i j sigma}(t, t')\, G_{i j, -sigma}(t, t')\,
     G_{j i, -sigma}(t', t)
-    + U^3\, i [V (Phi V Phi) V]_{a b}\, G_{a' b'}(t, t') + O(U^5).
+    - U^3\, i [V (Phi V Phi) V]_{a b}\, G_{a' b'}(t, t') + O(U^4).
 ```
 
 The `U^2` coefficient is the second Born self-energy; the `U^3`
-coefficient is the third order of the ladder with the plus sign of the
-channel, the particle-hole counterpart of the term of `tpp.md`. GW has no
-`U^3` term; on a spin-symmetric input the difference `Sigma^{ph} -
-Sigma^{GW}` is of order `U^3`.
+coefficient is the third order of the ladder with the minus sign of the
+alternating channel, the same sign as the particle-particle term of
+`tpp.md`. GW has no `U^3` term; on a spin-symmetric input the difference
+`Sigma^{ph} - Sigma^{GW}` is of order `U^3`. The term after `U^3` is of
+the fourth order, as in `tpp.md`.
 
 ## 5. Discrete equations
 
 The library solves `X + F * X = Q` with
 
 ```math
-F = -Phi V, \qquad F^{cc} = -V Phi, \qquad Q = Phi,
+F = +Phi V, \qquad F^{cc} = +V Phi, \qquad Q = Phi,
 ```
 
 through the ladder core (`src/sigma/ladder.rs`) exactly as in `tpp.md`,
-with the sign of the channel as the only change next to the bubble and
-the self-energy contraction. The residual of the equation is checked in
+the sign included, the bubble and the self-energy contraction being the
+only changes. The residual of the equation is checked in
 the convention of the solver and is at the rounding level.
 
 ## 6. Observables
@@ -96,4 +105,5 @@ As in `born2.md`.
 `src/sigma/tph.rs`: `TMatrixPH` implements `SelfEnergy` on a
 `LadderCore`: the on-site channel of this document on a cluster without a
 `V_ij` bond, and the particle-hole ladder of the pair basis otherwise
-(`vertex.md`, section 5), with the negative sign of the channel.
+(`vertex.md`, section 5), with the positive sign of the channel, as the
+particle-particle ladder.

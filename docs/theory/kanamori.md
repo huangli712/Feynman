@@ -218,8 +218,9 @@ Born of section 4. With one orbital per site this is the
 particle-particle ladder of `vertex.md`, and `tpp.md` when `V_ij = 0`;
 with `J = 0` that ladder with the diagonal rung `W_{a b}`.
 
-*TPH*: the particle-hole ladder of `vertex.md`, section 5, with the
-diagonal rung of the density part,
+*TPH*: the particle-hole ladder of `vertex.md`, section 5, `T = Phi -
+Phi v T` (the alternating series since 2026-12-03, `tph.md`, section 2),
+with the diagonal rung of the density part,
 `v_{(p r), (q s)} = W_{p r} delta_{p q} delta_{r s}`. The spin-flip and
 pair-hopping terms connect different particle-hole pairs and are no
 diagonal rungs; they stay out of the ladder and act through the
@@ -233,7 +234,9 @@ The generalized RPA over all particle-hole pairs with the full
 antisymmetrized kernel would carry the spin-flip ladder of the `J` term
 (`S^+_m` alternating with `S^-_{m'}`) next to the ring sum of the density
 part; it does not reduce to the TPH of P6 and P7 and is a different
-approximation, left for a later decision.
+approximation, left for a later decision. It is the ladder
+`KanamoriTPHFull` since 2026-12-04, a component of the TOA and FLEX of
+`kanamori-third-order.md` and not a key of `[kanamori]` on its own.
 
 *Status*: the channel definition was reviewed and decided on 2026-12-03
 (the owner delegated the review, PLAN.md, section 9). The approximations

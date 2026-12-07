@@ -66,7 +66,7 @@ With a fixed spin-diagonal `G` and a pure on-site `U`:
 ```math
 \Sigma^{pp} = U_i U_j\, G_{i j sigma}(t, t')\, G_{i j, -sigma}(t, t')\,
     G_{j i, -sigma}(t', t)
-    - U^3\, i [V (Phi V Phi) V]_{a b}\, G_{b' a'}(t', t) + O(U^5),
+    - U^3\, i [V (Phi V Phi) V]_{a b}\, G_{b' a'}(t', t) + O(U^4),
 ```
 
 The `U^2` coefficient is the second Born self-energy of `born2.md` (the
@@ -76,7 +76,8 @@ opposite-spin line). The `U^3` coefficient is the third order of the
 ladder, with the minus sign of the channel; GW has no `U^3` term
 (`gw.md`), so the two approximations part at this order. The exact
 self-energy has a `U^3` term; the pp ladder carries its particle-particle
-part.
+part. The term after `U^3` is of the fourth order, the next rung of `T`
+(measured on a fixed input in S8, `flex.md`, section 6).
 
 ## 5. Discrete equations
 

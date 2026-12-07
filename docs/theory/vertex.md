@@ -229,7 +229,7 @@ to `(p, r)` as
 and the ladder, the screened object and the self-energy are
 
 ```math
-T = \Phi + \Phi * v\, T,
+T = \Phi - \Phi * v\, T,
     \qquad
     W = v\, T\, v,
 ```
@@ -238,7 +238,8 @@ T = \Phi + \Phi * v\, T,
 \Sigma_{p q}(1, 2) = i \sum_{r, s} W_{(p r), (q s)}(1, 2)\, G_{r s}(1, 2),
 ```
 
-with the negative sign of the channel (`F = -Phi v`). The external line
+with the positive sign of the channel (`F = +Phi v`), the sign of the
+particle-particle ladder of section 4 (`tph.md`, section 2). The external line
 `G_{p q}(1, 2)` is one line of every bubble and the partner line
 `G_{r s}(1, 2)` closes the two vertices: the pairwise `bubble2`
 contraction of `tph.md`.

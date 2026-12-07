@@ -55,8 +55,11 @@ G~_k^{a b} = e^{i k . (tau_a - tau_b)} G_k^{a b},
 which is periodic in `k` (`h~_k = sum t e^{i k R}`), and the self-energy
 is transformed back by the inverse phases (`Core::cell_periodic_step`
 and `Core::restore_step` of `src/sigma/kpoint_hf.rs`). For one site per
+and `Core::restore_step` of `src/sigma/kpoint_hf.rs`). The phases are
+built on the site-orbitals by the site of each, `tau_a` the position of
+the site of the site-orbital `a` (`Core::cell_phase`, one `s x s` matrix
+per k point). For one site per
 cell at the origin the two gauges coincide. Without this change the
-momenta `k - q` and `k - q + 2 pi` of a folded difference carry
 different off-diagonal phases `e^{i (k - q) (tau_a - tau_b)}`, and the
 Fourier transform of an elementwise product in real space is not the
 convolution in momentum space (the acceptance case R4).
@@ -84,15 +87,24 @@ diagnostic of the occupation only.
 The on-site `U_{alpha m}(t)` is `q`-independent and couples the two spins
 of a site-orbital. A non-local density-density bond `v(t)` between the
 site-orbitals `(alpha m)` and `(beta m')` over `R` is listed once, the
-reverse bond is implied; in momentum space, with `D` as above,
+reverse bond is implied. In the cell-periodic gauge the vertex carries
+the lattice vector,
 
 ```math
-V^{alpha m, beta m'}(q, t) = sum_{bonds} v(t) (e^{i q cdot D} + e^{-i q cdot D}),
+V^{alpha m, beta m'}(q, t) = sum_{bonds} v(t) (e^{i q cdot R} + e^{-i q cdot R}),
 ```
 
-a real symmetric `s x s` matrix acting on both spins. The self-interaction
-`(alpha m) = (beta m')`, `R = 0` is the on-site `U` and is not a bond.
-For one orbital per cell and the nearest-neighbour chain `V(q) = 2 v cos q`.
+a real symmetric `s x s` matrix acting on both spins (`Lattice::v_q` and
+`bond_vertex` of `kpoint_pairs.rs`, the same for the Hartree-Fock
+blocks, the second Born, GW and the ladders). Its real-space image is
+explicit: a bond `(a, b, r, v)` couples `(R, a)` to `(R + r, b)` and to
+`(R - r, b)` with `v` each, the same pairs for `a = b` (once), the same
+pair when `2 r = 0` (twice). The self-interaction `(alpha m) =
+(beta m')`, `R = 0` is the on-site `U` and is not a bond. For one
+orbital per cell and the nearest-neighbour chain `V(q) = 2 v cos q`.
+With the displacement `D` in place of `R` (the periodic gauge) the
+vertex is not the real-space interaction unless the positions of the
+basis coincide or there is one site-orbital per cell.
 
 ## 4. Hartree-Fock in momentum space
 
@@ -104,22 +116,32 @@ library's `density_matrix` of the block) and the cell densities
 Sigma^H_{sigma}(t) = U(t) n_{-sigma}(t) + V(q = 0, t) n(t)
 ``
 
-(the on-site term diagonal in the site-orbitals), and the Fock term
+(the on-site term diagonal in the site-orbitals), and the Fock term in
+the cell-periodic gauge, on the hermitian part of the density,
 
 ```math
-Sigma^F_{k sigma}(t) = - sum_q w_q V(q, t) rho_{k - q, sigma}(t),
+Sigma^F_{k sigma, a b}(t) = - sum_q w_q V_{a b}(q, t) [(rho~_{k - q, sigma})_H]_{a b}(t),
+rho~_k^{a b} = e^{i k . (tau_a - tau_b)} rho_k^{a b},  [(.)]_H = (rho~ + rho~^dagger) / 2,
 ```
+
+transformed back by the inverse phases `e^{-i k . (tau_a - tau_b)}`.
+The hermitian part is the identity on the hermitian density of a
+solution and keeps the blocks of `h_eff` hermitian on an iterate, whose
+equal-time density is hermitian to the accuracy of the iterate only
+(about `10^-5` after the first start-up solve); for one site-orbital per
+cell it is the real part of the density and the phases vanish.
 
 both added to `h_eff` of the step; the Hartree term is the same for every
 `k`, the Fock term is not. The Hartree-Fock energy is
 `E_HF = 1/2 sum_{k sigma} w_k Tr[(Sigma^H + Sigma^F_{k sigma}) rho_{k sigma}]`.
 
-## 5. Second Born in momentum space (on-site `U`)
+## 5. Second Born in momentum space
 
 The real-space sunset of `hf.md` / `vertex.md`,
 `Sigma_{i sigma}(1, 2) = U(1) U(2) G_{i sigma}(1, 2) G_{i, -sigma}(1, 2)
 G_{i, -sigma}(2, 1)`, Fourier transformed with
-`G_{ij}(1, 2) = (1 / N_k) sum_k e^{i k (R_j - R_i)} G_k(1, 2)`, becomes
+`G_{ij}(1, 2) = (1 / N_k) sum_k e^{i k (R_i - R_j)} G_k(1, 2)`, the
+convention of `fourier_to_cluster`, becomes
 the bubble of the opposite spin at the transferred momentum `q`,
 
 ```math
@@ -140,9 +162,42 @@ the self-energy element by element over the site-orbitals, as the
 real-space sunset is (no sum over an intermediate site-orbital; the
 pairwise `bubble2_lines_step` of `G_{k-q}` and `W_q`). The two momentum
 sums of the sunset are factorized by the transferred momentum: `N_k^2`
-bubbles and `N_k^2` contractions per step instead of `N_k^3` terms. The
-non-local `V` is rejected by this channel (its exchange part is not
-implemented in momentum space).
+bubbles and `N_k^2` contractions per step instead of `N_k^3` terms.
+
+With non-local bonds the polarization of every spin enters and the
+vertex carries the bonds between every pair of spins,
+`V_{sigma sigma'}(q, t) = V(q, t) + U(t) delta_{sigma, -sigma'}` with
+`V(q)` the bond vertex in the cell-periodic gauge (section 3):
+
+```math
+W^{tau sigma}_q(1, 2) = sum_b [V(q, 1) + U(1) delta_{tau, -b}] P^b_q(1, 2) [V(q, 2) + U(2) delta_{b, -sigma}],
+Sigma^{(2), a b}_{k sigma}(1, 2) = i sum_q w_q G^{a b}_{k - q, sigma}(1, 2) W^{sigma sigma, a b}_q(1, 2) - E^{a b}_{k sigma}(1, 2),
+E^{a b}_{k sigma}(1, 2) = sum_{c, d} sum_{k_1, k_2} w_{k_1} w_{k_2} V^{a c}(k - k_1, 1) V^{b d}(k_2 - k, 2) G^{a d}_{k_1 sigma}(1, 2) G^{c b}_{k_2 sigma}(1, 2) G^{d c}_{k_1 + k_2 - k, sigma}(2, 1),
+```
+
+the matrix products over the site-orbitals; the external line is
+spin-diagonal, so the screened block of its own spin enters alone. The
+exchange term `E` is the second term of the real-space sunset of the
+second Born (`born2.rs`, `vertex.md`), the exchange kernel of
+`kernels::exchange` on three k points; it vanishes with `V` (the
+on-site `U` couples opposite spins only) and the equations above are
+recovered. A bond of zero amplitude reproduces the on-site channel. The
+ladders with bonds are the subject of `kpoint_ladder.md`, section 6;
+the lattice TOA and FLEX take no bond.
+
+The exchange kernel of `kernels::exchange` takes the two vertex factors
+at the two time arguments of every block, `V(t_1) V(t_2)` here: the
+lesser block `(t_2, t_1)` has `t_2` for its first argument, as the
+sunset kernel of the Kanamori vertex does (`vertex.md`, section 3).
+Before the correction of 2026-12-05 the lesser blocks of both kernels
+carried the reversed order. For a periodic lattice the sum over the k
+points of the exchange term is invariant under the swap (a closed loop
+of three lines with `V(q) = V(-q)` on a symmetric grid), so the lattice
+results did not change; a cluster without translation symmetry and
+bonds of a different time dependence did. The regression is the naive
+loop of the unit tests of the kernels with the values at the two time
+arguments of every block; `tests/lattice_bonds.rs` B6 compares the
+lattice with the cluster for two bonds of different drives.
 
 ## 6. GW in momentum space
 
@@ -219,7 +274,7 @@ lattice of `N` k points with the term `R = a`; the real-space functions
 of the cluster run (the dense `(site) * 2 + spin` layout) are
 
 ```math
-G_{ij}(1, 2) = (1 / N) sum_k e^{i k (R_j - R_i)} G_k(1, 2)
+G_{ij}(1, 2) = (1 / N) sum_k e^{i k (R_i - R_j)} G_k(1, 2)
 ```
 
 component by component (`mat`, `ret`, `less`, `lmix`), the same for the
@@ -229,6 +284,21 @@ self-energies; with a basis the phases carry the positions,
 acceptance compares the two runs of the same approximation on the same
 grid, with the same Matsubara method and the same fixed-point branch, to
 `10^-10` in the maximum norm.
+
+The real-space image of the Peierls phase (section 2) follows from the
+same correspondence: the term `R = a` of the ring is the matrix element
+`h_{i, i+1} = t e^{-i A}` with its conjugate on `h_{i+1, i}`. A cluster
+takes this phase through `Cluster::with_field` (`src/model/cluster.rs`):
+the element `h_ij` of the hopping `(i, j)` whose key vector `r`
+(`with_bond_vectors`; the key `r` of the hopping entry in the
+configuration) points from the site `i` to the site `j` carries
+`t e^{-i A . r}`, `h_ji` the conjugate, with the vector potential of the
+same pulse on the same Gregory weights. The ring cluster is the lattice
+of the term `R = a` with `r = 1` on the bonds `(i, i + 1)` and `r = -1`
+on the wrap bond `(0, N - 1)`; `tests/peierls.rs` compares the two runs
+under the pulse, HF and the second Born, to `10^-10` (case P1), and
+checks the accumulated vector potential of a free dimer against a
+Runge-Kutta reference (P2) and the conservation after the pulse (P3).
 
 The comparison with the `gw` example of KadanoffBaym
 (`scripts/lattice-gw-vs-kb/`) uses the same ring, grid, pulse and
