@@ -1,0 +1,29 @@
+# Example 5b: the lattice of example 5a with the cross diagram of the
+# order U g^2 added to the second Born and Migdal parts
+# (`2b+migdal+cross`, docs/theory/migdal.md, section 4.1); no drive, so
+# the run is stationary and the total energy is conserved. The base grid
+# is the quick one; `--profile release` takes the production grid.
+[hubbard-holstein]
+approximation = "2b+migdal+cross"
+nk = [4, 4]
+hopping = [{ oi = 0, oj = 0, r = [1, 0], t = -1.0 }, { oi = 0, oj = 0, r = [0, 1], t = -1.0 }]
+u = [1.0]
+mu = -1.0
+g = 0.3
+omega = 1.0
+
+[solver]
+nt = 20
+ntau = 24
+tmax = 1.0
+beta = 10.0
+order = 2
+
+[output]
+dir = "out/hubbard-holstein-cross"
+
+[profile.release.solver]
+nt = 100
+ntau = 100
+tmax = 5.0
+order = 4
