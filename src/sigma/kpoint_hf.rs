@@ -90,6 +90,15 @@ impl Core {
             .raw()
     }
 
+    /// The k point `- q`: the partner of the line `G_{k - q}` in the
+    /// electron self-energies of the phonon modes (`migdal.md`, section
+    /// 4).
+    pub(crate) fn opposite(&self, q: usize) -> usize {
+        let grid = self.lattice.grid();
+        let minus: Vec<i64> = grid.multi(KPointIdx(q)).iter().map(|m| -m).collect();
+        grid.index(&minus).raw()
+    }
+
     /// An empty set of the layout of the Green's functions of the solver,
     /// for the step blocks in the cell-periodic gauge.
     pub(crate) fn cell_set(&self, contour: &Contour) -> GreenSet {
@@ -153,16 +162,19 @@ impl Core {
         });
     }
 
-    /// The phases `e^{i k . (tau_a - tau_b)}` of the k point `k`.
+    /// The phases `e^{i k . (tau_a - tau_b)}` of the k point `k` on the
+    /// site-orbitals, `tau_a` the position of the site of the site-orbital
+    /// `a` (`alpha n_o + m`): the orbitals of one site share their phase.
     fn cell_phase(&self, k: usize) -> DenseMat {
         let (tau, kv) = (self.lattice.basis(), self.kvec(k));
-        let s = tau.len();
+        let n_orb = self.lattice.n_orb();
+        let s = self.lattice.n_site_orbitals();
         let mut p = DenseMat::zeros(s);
         for a in 0..s {
             for b in 0..s {
                 let theta: f64 = kv
                     .iter()
-                    .zip(tau[a].iter().zip(tau[b].iter()))
+                    .zip(tau[a / n_orb].iter().zip(tau[b / n_orb].iter()))
                     .map(|(x, (ta, tb))| x * (ta - tb))
                     .sum();
                 p.set(a, b, Complex::new(theta.cos(), theta.sin()));
@@ -227,7 +239,10 @@ impl Core {
 
     /// The Hartree-Fock blocks `Sigma^H + Sigma^F_k` of every `(k, spin)`
     /// of the step `tstp` (section 4 of the theory document), from the
-    /// density matrices `rho[k * 2 + spin]` and the cell densities `n`.
+    /// density matrices `rho[k * 2 + spin]` and the cell densities `n`: the
+    /// Hartree field is diagonal in the site-orbitals, the Fock term
+    /// `- sum_q w_q V_ab(q) rho~_ab(k - q)` is taken in the cell-periodic
+    /// gauge and transformed back by the inverse phases.
     pub(crate) fn hartree_fock(
         &self,
         tstp: i64,
@@ -248,6 +263,7 @@ impl Core {
         let at = self.at(tstp, h);
         let v0 = self.lattice.v_q(&vec![0.0; self.lattice.dim()], at);
         let v = self.v_all(tstp, h);
+        let phases: Vec<DenseMat> = (0..self.nk()).map(|k| self.cell_phase(k)).collect();
         let w = self.weight();
         let mut out = vec![DenseMat::zeros(s); SPIN * self.nk()];
         for_chunks(threads, out.as_mut_slice(), |start, chunk| {
@@ -261,13 +277,23 @@ impl Core {
                     }
                     block.set(a, a, Complex::new(field, 0.0));
                 }
-                // the Fock term: -sum_q w_q V_ab(q) rho_ab(k - q, sigma)
-                for q in 0..self.nk() {
-                    let rho_kq = &rho[self.difference(k, q) * SPIN + spin];
+                // the Fock term: -sum_q w_q V_ab(q) rho~_ab(k - q, sigma)
+                // with rho~_ab = e^{i (k - q) . (tau_a - tau_b)} rho_ab the
+                // cell-periodic density, in its hermitian part (the density
+                // of an iterate is hermitian to the accuracy of the iterate
+                // only, and the blocks of `h_eff` must be hermitian at every
+                // iteration), back to the gauge of the solver by
+                // e^{-i k . (tau_a - tau_b)}
+                for (q, vq) in v.iter().enumerate() {
+                    let kq = self.difference(k, q);
+                    let (rho_kq, phase) = (&rho[kq * SPIN + spin], &phases[kq]);
                     for a in 0..s {
                         for b in 0..s {
-                            let fock = -w * v[q].get(a, b).re * rho_kq.get(a, b).re;
-                            let x = block.get(a, b) + Complex::new(fock, 0.0);
+                            let cell = phase.get(a, b) * rho_kq.get(a, b);
+                            let swap = phase.get(b, a) * rho_kq.get(b, a);
+                            let herm = (cell + swap.conj()).scale(0.5);
+                            let fock = Complex::new(-w, 0.0) * vq.get(a, b) * herm;
+                            let x = block.get(a, b) + phases[k].get(a, b).conj() * fock;
                             block.set(a, b, x);
                         }
                     }

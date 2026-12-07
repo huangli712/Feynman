@@ -81,7 +81,7 @@ impl HartreeFock {
     /// Adds `Sigma^HF` of the step `tstp`, built from the density matrix
     /// of the block `gb`, to `h_eff[tstp]` of the block and returns the
     /// block.
-    fn add(&self, tstp: i64, gb: &ContourGreen, hb: &mut TimeFunction) -> DenseMat {
+    pub(crate) fn add(&self, tstp: i64, gb: &ContourGreen, hb: &mut TimeFunction) -> DenseMat {
         match self {
             HartreeFock::Density(v) => add_hartree(tstp, gb, v.at(tstp), hb),
             HartreeFock::Kanamori(bare) => {

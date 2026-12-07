@@ -25,7 +25,7 @@
 //!
 //! *TPH*: the particle-hole ladder with the diagonal rung of the density
 //! part, `v_{(p r), (q s)} = W_{p r} delta_{p q} delta_{r s}`,
-//! `T = Phi + Phi v T` and `Sigma_{p q} = i sum_{r s} W_{(p r), (q s)}(1, 2) G_{r s}(1, 2)`;
+//! `T = Phi - Phi v T` and `Sigma_{p q} = i sum_{r s} W_{(p r), (q s)}(1, 2) G_{r s}(1, 2)`;
 //! the spin-flip and the pair-hopping terms are not diagonal in the pairs
 //! and act through the Hartree-Fock block only.
 //!
@@ -56,7 +56,8 @@ use crate::sigma::{SelfEnergy, SolveError};
 use crate::sigma::gw::self_energy as gw_self_energy;
 use crate::sigma::gw::{polarization, polarization_pairs};
 use crate::sigma::pairs::{
-    bubble as basis_bubble, density_vertex, rung_ph, rung_pp, self_energy as basis_self_energy,
+    bubble as basis_bubble, density_vertex, rung_ph, rung_ph_full, rung_pp,
+    self_energy as basis_self_energy,
 };
 
 /// The sign of the density channel: `F = -P W`.
@@ -65,8 +66,8 @@ const GW_SIGN: f64 = -1.0;
 /// The sign of the particle-particle channel: `F = +Phi v`.
 const PP_SIGN: f64 = 1.0;
 
-/// The sign of the particle-hole channel: `F = -Phi v`.
-const PH_SIGN: f64 = -1.0;
+/// The sign of the particle-hole channel: `F = +Phi v`, as `tph.rs`.
+const PH_SIGN: f64 = 1.0;
 
 /// The GW approximation of the Kanamori vertex: the Hartree-Fock term of
 /// the full vertex and the self-energy `i G delta W` through its density
@@ -310,6 +311,108 @@ impl KanamoriTPH {
 impl SelfEnergy for KanamoriTPH {
     fn name(&self) -> &'static str {
         "KanamoriTPH"
+    }
+
+    fn matsubara(
+        &mut self,
+        ctx: &SolverContext,
+        g: &GreenSet,
+        sigma: &mut GreenSet,
+        h_eff: &mut HamiltonianSet,
+    ) -> Result<(), SolveError> {
+        let lists = &self.lists;
+        let bubble = |tstp: i64, g: &ContourGreen, p: &mut ContourGreen| {
+            basis_bubble(tstp, Channel::ParticleHole, lists, g, p)
+        };
+        let self_energy = |tstp: i64, g: &ContourGreen, w: &ContourGreen, s: &mut ContourGreen| {
+            basis_self_energy(tstp, Channel::ParticleHole, lists, g, w, s)
+        };
+        self.core
+            .write_matsubara(ctx, g, sigma, h_eff, &bubble, PH_SIGN, &self_energy)
+    }
+
+    fn start(
+        &mut self,
+        ctx: &SolverContext,
+        g: &GreenSet,
+        sigma: &mut GreenSet,
+        h_eff: &mut HamiltonianSet,
+    ) -> Result<(), SolveError> {
+        let lists = &self.lists;
+        let bubble = |tstp: i64, g: &ContourGreen, p: &mut ContourGreen| {
+            basis_bubble(tstp, Channel::ParticleHole, lists, g, p)
+        };
+        let self_energy = |tstp: i64, g: &ContourGreen, w: &ContourGreen, s: &mut ContourGreen| {
+            basis_self_energy(tstp, Channel::ParticleHole, lists, g, w, s)
+        };
+        self.core
+            .write_start(ctx, g, sigma, h_eff, &bubble, PH_SIGN, &self_energy)
+    }
+
+    fn step(
+        &mut self,
+        ctx: &SolverContext,
+        tstp: i64,
+        g: &GreenSet,
+        sigma: &mut GreenSet,
+        h_eff: &mut HamiltonianSet,
+    ) -> Result<(), SolveError> {
+        let lists = &self.lists;
+        let bubble = |tstp: i64, g: &ContourGreen, p: &mut ContourGreen| {
+            basis_bubble(tstp, Channel::ParticleHole, lists, g, p)
+        };
+        let self_energy = |tstp: i64, g: &ContourGreen, w: &ContourGreen, s: &mut ContourGreen| {
+            basis_self_energy(tstp, Channel::ParticleHole, lists, g, w, s)
+        };
+        self.core
+            .write_step(ctx, tstp, g, sigma, h_eff, &bubble, PH_SIGN, &self_energy)
+    }
+
+    fn reset(&mut self) {}
+}
+
+/// The particle-hole ladder of the Kanamori vertex with the full
+/// antisymmetrized kernel, `v_{(p r), (q s)} = \bar v_{p s, q r}` over every
+/// pair a tuple scatters (`PairBasis::scattered`): the Hartree-Fock term
+/// of the full vertex and the self-energy `i [v T v] G` of the pair basis
+/// (`docs/theory/kanamori-third-order.md`).
+pub struct KanamoriTPHFull {
+    /// The per-step records and the workspace.
+    core: LadderCore,
+
+    /// The contraction lists of the pair basis.
+    lists: PairLists,
+}
+
+impl KanamoriTPHFull {
+    /// The approximation for `cluster` on a grid with `nt` real-time
+    /// steps of `hstep`.
+    pub fn new(cluster: &Cluster, nt: i64, hstep: f64) -> KanamoriTPHFull {
+        let bare = BareVertex::new(cluster, nt, hstep);
+        let basis = PairBasis::scattered(&bare);
+        let rung = rung_ph_full(&bare, &basis);
+        KanamoriTPHFull {
+            core: LadderCore::from_steps(
+                nt,
+                "KanamoriTPHFull",
+                bare.size(),
+                rung,
+                HartreeFock::Kanamori(bare),
+            ),
+            lists: PairLists::new(&basis, cluster.n_spin_orbitals()),
+        }
+    }
+
+    /// The block of `Sigma^H` written for the library step `tstp`
+    /// (`MATSUBARA` for the Matsubara slot) by the latest entry.
+    pub fn sigma_hartree_at(&self, tstp: i64) -> &DenseMat {
+        self.core.sigma_hartree_at(tstp)
+    }
+}
+
+impl SelfEnergy for KanamoriTPHFull {
+    fn name(&self) -> &'static str {
+        "KanamoriTPHFull"
     }
 
     fn matsubara(

@@ -19,9 +19,10 @@
 //! Psi_{q sigma} = -i sum_k w_k G_{k sigma}(1, 2) G_{k - q, -sigma}(2, 1),  (ph)
 //! ```
 //!
-//! the ladder `T = Q + s Q U T` of the sign `s` solved by the VIE2 of the
-//! library through the kernels and the screening of `ladder.rs` (the same
-//! functions as the cluster ladders), `W = U T U`, and the self-energy
+//! the ladder `T + s Q U T = Q` of the sign `s` (`s = + 1` for both
+//! channels, the alternating chain `T = Q - Q U T`) solved by the VIE2 of
+//! the library through the kernels and the screening of `ladder.rs` (the
+//! same functions as the cluster ladders), `W = U T U`, and the self-energy
 //!
 //! ```math
 //! Sigma_{k sigma} = i sum_q w_q W_{q sigma}(1, 2) G_{q - k, -sigma}(2, 1),  (pp)
@@ -40,6 +41,9 @@
 //! shared between the channels: the k points run in parallel, one chunk
 //! per thread with its own VIE2 workspace of the library
 //! (`threading.rs`), reset before every propagation solve.
+//!
+//! The on-site `U` alone: a lattice with non-local bonds takes the pair
+//! basis of `kpoint_pairs.rs`, which shares the solve of the VIE2.
 //!
 
 use std::ops::RangeInclusive;
@@ -74,7 +78,7 @@ const NFIXPOINT: i64 = 12;
 
 /// The stage of the VIE2 solve.
 #[derive(Clone, Copy)]
-enum Solve {
+pub(crate) enum Solve {
     /// The Matsubara component.
     Matsubara,
 
@@ -86,22 +90,23 @@ enum Solve {
 }
 
 /// The ladder channel of an approximation.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Channel {
     /// The particle-particle channel: the pair bubble, the sign `+1`.
     Pair,
 
-    /// The particle-hole channel: the particle-hole bubble, the sign `-1`.
+    /// The particle-hole channel: the particle-hole bubble, the sign `+1`
+    /// as the particle-particle one (`tph.rs`).
     Hole,
 }
 
 impl Channel {
     /// The sign of the ladder kernel `F = s Q U`: `+1` for the
-    /// particle-particle channel, `-1` for the particle-hole channel.
-    fn sign(self) -> f64 {
+    /// particle-particle channel and for the particle-hole one (`tph.rs`).
+    pub(crate) fn sign(self) -> f64 {
         match self {
             Channel::Pair => 1.0,
-            Channel::Hole => -1.0,
+            Channel::Hole => 1.0,
         }
     }
 }
@@ -246,8 +251,9 @@ pub(crate) struct Ladder {
 
 impl Ladder {
     /// The core for `lattice` on a grid with `nt` real-time steps of
-    /// `hstep`; panics when the lattice has a non-local `V` term, whose
-    /// ladder channel is not delivered.
+    /// `hstep`: the on-site ladder alone; panics when the lattice has a
+    /// non-local `V` term, whose ladder is the pair basis of
+    /// `kpoint_pairs.rs`.
     pub(crate) fn new(
         lattice: &Lattice,
         nt: i64,
@@ -258,44 +264,16 @@ impl Ladder {
         assert!(nt >= 1, "{name}: at least one real-time step");
         assert!(
             !lattice.has_v(),
-            "{name}: the lattice has a non-local V term, whose ladder channel is not delivered (docs/theory/kpoint_ladder.md)"
+            "{name}: the lattice has a non-local V term; its ladder is the pair basis of docs/theory/kpoint_ladder.md, section 6 (kpoint_pairs.rs)"
         );
         let core = Core::new(lattice);
         let s = lattice.n_site_orbitals();
-        let vertex = (0..=nt)
-            .chain([MATSUBARA])
-            .map(|tstp| {
-                let mut d = DenseMat::zeros(s);
-                for a in 0..s {
-                    let ua = if tstp == MATSUBARA {
-                        lattice.u_initial(a)
-                    } else {
-                        lattice.u_at(a, tstp as f64 * hstep)
-                    };
-                    d.set(a, a, Complex::new(ua, 0.0));
-                }
-                d
-            })
-            .collect();
-        let mut pairs = Vec::with_capacity(s * s);
-        for a in 0..s {
-            for b in 0..s {
-                pairs.push(Pair {
-                    c1: a,
-                    c2: b,
-                    a1: a,
-                    a2: b,
-                    b1: a,
-                    b2: b,
-                });
-            }
-        }
         Ladder {
             core,
             channel,
             name,
-            vertex,
-            pairs,
+            vertex: vertex(lattice, nt, hstep),
+            pairs: pairs(s),
             workspace: None,
             sigma_h: vec![vec![DenseMat::zeros(s); SPIN * lattice.nk()]; nt as usize + 2],
         }
@@ -404,12 +382,53 @@ impl Ladder {
     }
 }
 
+/// The on-site vertex `U(t)` of the lattice per step record (the
+/// library steps `0..=nt`, then the initial values): a diagonal block of
+/// the site-orbitals of the cell per record.
+pub(crate) fn vertex(lattice: &Lattice, nt: i64, hstep: f64) -> Vec<DenseMat> {
+    let s = lattice.n_site_orbitals();
+    (0..=nt)
+        .chain([MATSUBARA])
+        .map(|tstp| {
+            let mut d = DenseMat::zeros(s);
+            for a in 0..s {
+                let ua = if tstp == MATSUBARA {
+                    lattice.u_initial(a)
+                } else {
+                    lattice.u_at(a, tstp as f64 * hstep)
+                };
+                d.set(a, a, Complex::new(ua, 0.0));
+            }
+            d
+        })
+        .collect()
+}
+
+/// The elementwise pairs of the site-orbitals of a cell of `s`
+/// site-orbitals: the element `(a, b)` of every line.
+pub(crate) fn pairs(s: usize) -> Vec<Pair> {
+    let mut pairs = Vec::with_capacity(s * s);
+    for a in 0..s {
+        for b in 0..s {
+            pairs.push(Pair {
+                c1: a,
+                c2: b,
+                a1: a,
+                a2: b,
+                b1: a,
+                b2: b,
+            });
+        }
+    }
+    pairs
+}
+
 /// The bubble of the channel at the k point `q` and the spin `spin` on
 /// the step `tstp`: `-i sum_k w_k G_{k spin}(1, 2)` times the
 /// opposite-spin line at `(q - k, (1, 2))` (particle-particle) or at
 /// `(k - q, (2, 1))` (particle-hole), into `b`.
 #[allow(clippy::too_many_arguments)]
-fn bubble(
+pub(crate) fn bubble(
     tstp: i64,
     core: &Core,
     channel: Channel,
@@ -437,7 +456,7 @@ fn bubble(
 
 /// The solution `T` of the step: one VIE2 of the library.
 #[allow(clippy::too_many_arguments)]
-fn solve(
+pub(crate) fn solve(
     tstp: i64,
     ctx: &SolverContext,
     stage: Solve,
@@ -477,7 +496,7 @@ fn solve(
 /// (particle-hole), elementwise in the site-orbitals; the `(k, spin)`
 /// in parallel.
 #[allow(clippy::too_many_arguments)]
-fn contract(
+pub(crate) fn contract(
     tstp: i64,
     core: &Core,
     threads: usize,

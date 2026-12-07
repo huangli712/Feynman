@@ -10,7 +10,7 @@
 //! model (`docs/theory/migdal.md`): the polarization
 //!
 //! ```math
-//! Pi_q (1, 2) = - i sum_{sigma k} w_k g_q (1) g_q (2) sum_a G^{a a}_{k sigma} (1, 2) G^{a a}_{k + q, sigma} (2, 1),
+//! Pi_q (1, 2) = - i sum_{sigma k} w_k g_q (1) g_q (2) sum_{a b} G^{a b}_{k sigma} (1, 2) G^{b a}_{k + q, sigma} (2, 1),
 //! ```
 //!
 //! the phonon propagator `D_q` of the fluctuations solving
@@ -19,19 +19,29 @@
 //! kernels by `conv_mat` and `convolution_timestep`), the self-energy
 //!
 //! ```math
-//! Sigma^{a b}_{k sigma} (1, 2) = i sum_q w_q g_q (1) g_q (2) D_q (1, 2) G^{a b}_{k - q, sigma} (1, 2),
+//! Sigma^{a b}_{k sigma} (1, 2) = i sum_q w_q g_{-q} (1) g_{-q} (2) D_{-q} (1, 2) G^{a b}_{k - q, sigma} (1, 2),
 //! ```
 //!
+//! the line `G_{k - q}` with the mode `-q` (the vertex at the first
+//! argument of `D_q` carries the density `n_q`, as in the polarization),
 //! and the coherent displacement `x (t)` of the `q = 0` mode with its
 //! field `g_0 x` on the diagonal of `h_eff` (`Holstein::displacement`).
+//! The polarization is the bubble of the total density of the cell, the
+//! trace of the matrix product in the site-orbitals; the self-energy is
+//! written into a scratch in the cell-periodic gauge, transformed back by
+//! the inverse phases and added to `Sigma` (in the Hubbard-Holstein
+//! combination, `hubbard_holstein.rs`, `Sigma` carries the second Born
+//! part in the gauge of the solver already).
 //!
 //! *Remarks* : *Workspace*
 //!
-//! Seven bosonic sets with a `1 x 1` block per q point: the free
+//! Eight bosonic sets with a `1 x 1` block per q point: the free
 //! propagator, the polarization, the two kernels, the solution, the
 //! screened propagator `g_q g_q D_q`, the correlation term `D_q * Pi_q`
-//! of the interaction energy, and the cell-periodic copy of the step of
-//! `G`. The time stepping of a mode needs the whole history of
+//! of the interaction energy, its part `D_q * Pi_q` of an extra
+//! polarization (the cross polarization of the Hubbard-Holstein
+//! combination, `hubbard_holstein.rs`), and the cell-periodic copy of the
+//! step of `G`. The time stepping of a mode needs the whole history of
 //! its own kernels and solution, so nothing is shared between the modes:
 //! the q points run in parallel, one chunk per thread with its own VIE2
 //! workspace and its own three convolution workspaces of the library
@@ -123,6 +133,10 @@ struct Workspace {
     /// The correlation terms `D_q * Pi_q` of the interaction energy.
     correlation: GreenSet,
 
+    /// The correlation terms `D_q * Pi_q` of the extra polarization (zero
+    /// without one).
+    extra_correlation: GreenSet,
+
     /// The workspaces of the library, one group per chunk of q points.
     tools: Vec<Tools>,
 
@@ -167,6 +181,7 @@ impl Workspace {
             solution: build(),
             screened: build(),
             correlation: build(),
+            extra_correlation: build(),
             tools,
             cell: core.cell_set(ctx.contour),
         }
@@ -176,7 +191,11 @@ impl Workspace {
     /// screened propagator and the correlation term of the steps, for
     /// every q point in parallel (the start-up block builds `0..=k` and
     /// screens all of them; a propagation step does both for its step
-    /// alone).
+    /// alone). `extra` adds a polarization per q point to `Pi_q` after the
+    /// vertex product (`None` in the plain approximation); its correlation
+    /// term `D_q * Pi_q` with the solved propagator is kept apart for the
+    /// energy of the Hubbard-Holstein cross diagram.
+    #[allow(clippy::too_many_arguments)]
     fn channels(
         &mut self,
         tstps: RangeInclusive<i64>,
@@ -185,6 +204,7 @@ impl Workspace {
         core: &Core,
         g: &[Vec<f64>],
         pairs: &[Pair],
+        extra: Option<&[ContourGreen]>,
     ) {
         let Workspace {
             free,
@@ -194,6 +214,7 @@ impl Workspace {
             solution,
             screened,
             correlation,
+            extra_correlation,
             tools,
             cell,
         } = self;
@@ -206,13 +227,14 @@ impl Workspace {
             .zip(solution.as_mut_slice())
             .zip(screened.as_mut_slice())
             .zip(correlation.as_mut_slice())
+            .zip(extra_correlation.as_mut_slice())
             .collect();
         for_chunks_with(
             ctx.solver.threads,
             &mut blocks,
             tools,
             |q0, chunk, tools| {
-                for (offset, (((((p, f), fcc), d), wd), cd)) in chunk.iter_mut().enumerate() {
+                for (offset, ((((((p, f), fcc), d), wd), cd), xd)) in chunk.iter_mut().enumerate() {
                     let q = q0 + offset;
                     let d0 = &free[q];
                     // the polarization of the whole block first: the
@@ -221,6 +243,9 @@ impl Workspace {
                     for tstp in tstps.clone() {
                         polarize(tstp, core, pairs, cell, q, p);
                         scale_step(tstp, p, g, q);
+                        if let Some(extra) = extra {
+                            p.incr_scaled_at(tstp, &extra[q], Complex::ONE);
+                        }
                     }
                     for tstp in tstps.clone() {
                         kernel_forward(tstp, ctx, d0, p, f, &mut tools.forward);
@@ -230,6 +255,9 @@ impl Workspace {
                     for tstp in tstps.clone() {
                         screen(tstp, d, g, q, wd);
                         correlation_step(tstp, ctx, d, p, cd, &mut tools.mixed);
+                        if let Some(extra) = extra {
+                            correlation_step(tstp, ctx, d, &extra[q], xd, &mut tools.mixed);
+                        }
                     }
                 }
             },
@@ -250,7 +278,8 @@ pub struct KPointMigdal {
     /// then the initial values.
     g: Vec<Vec<f64>>,
 
-    /// The orbital pairs of the polarization, the diagonal sum.
+    /// The orbital pairs of the polarization: every pair `(a, b)`, the
+    /// trace of the matrix product.
     polarization: Vec<Pair>,
 
     /// The orbital pairs of the self-energy contraction.
@@ -258,6 +287,10 @@ pub struct KPointMigdal {
 
     /// The bosonic sets; allocated at the first entry.
     workspace: Option<Workspace>,
+
+    /// The scratch of the self-energy in the cell-periodic gauge; allocated
+    /// at the first entry.
+    scratch: Option<GreenSet>,
 
     /// The density per cell of the Matsubara stage.
     n0: f64,
@@ -289,16 +322,21 @@ impl KPointMigdal {
             .collect();
         g.push((0..nq).map(|q| model.g_initial(q)).collect());
         let s = model.lattice().n_site_orbitals();
-        let polarization = (0..s)
-            .map(|a| Pair {
-                c1: 0,
-                c2: 0,
-                a1: a,
-                a2: a,
-                b1: a,
-                b2: a,
-            })
-            .collect();
+        // every pair `(a, b)` of the site-orbitals: the bubble of the
+        // total density is the trace of the matrix product
+        let mut polarization = Vec::with_capacity(s * s);
+        for a in 0..s {
+            for b in 0..s {
+                polarization.push(Pair {
+                    c1: 0,
+                    c2: 0,
+                    a1: a,
+                    a2: b,
+                    b1: a,
+                    b2: b,
+                });
+            }
+        }
         let mut contraction = Vec::with_capacity(s * s);
         for a in 0..s {
             for b in 0..s {
@@ -319,6 +357,7 @@ impl KPointMigdal {
             polarization,
             contraction,
             workspace: None,
+            scratch: None,
             n0: 0.0,
             source: vec![0.0; nt as usize + 1],
             displacement: vec![(0.0, 0.0); nt as usize + 2],
@@ -356,6 +395,16 @@ impl KPointMigdal {
             .expect("KPointMigdal: no entry has been called")
             .solution
             .get(KPointIdx(q), 0)
+    }
+
+    /// The set of the phonon propagators `D_q` of the latest entry,
+    /// one `1 x 1` bosonic block per q point.
+    pub(crate) fn phonons(&self) -> &GreenSet {
+        &self
+            .workspace
+            .as_ref()
+            .expect("KPointMigdal: no entry has been called")
+            .solution
     }
 
     /// The polarization `Pi_q` of the mode `q` of the latest entry.
@@ -404,6 +453,27 @@ impl KPointMigdal {
             * w
     }
 
+    /// The correlation term `i sum_q w_q (D_q * Pi_q)^< (t, t)` of the
+    /// extra polarization at the library step `tstp` (the cross
+    /// polarization of the Hubbard-Holstein combination): the part of the
+    /// interaction energy that the `e_ep` column carries through the total
+    /// polarization; zero without an extra polarization.
+    pub fn extra_correlation_at(&self, tstp: i64) -> f64 {
+        let w = self.core.weight();
+        (0..self.core.nk())
+            .map(|q| {
+                let c = self
+                    .workspace
+                    .as_ref()
+                    .expect("KPointMigdal: no entry has been called")
+                    .extra_correlation
+                    .get(KPointIdx(q), 0);
+                (Complex::new(0.0, 1.0) * diagonal(c, tstp)).re
+            })
+            .sum::<f64>()
+            * w
+    }
+
     /// The entries of a run: the cell-periodic copy of the steps, the
     /// density and the displacement, the channels, then the self-energy
     /// of every step (accumulated into `sigma` when `accumulate` is set,
@@ -419,6 +489,7 @@ impl KPointMigdal {
         sigma: &mut GreenSet,
         h_eff: &mut HamiltonianSet,
         accumulate: bool,
+        extra: Option<&GreenSet>,
     ) -> Result<(), SolveError> {
         check_layout(&self.core, g, "KPointMigdal");
         if self.workspace.is_none() {
@@ -427,6 +498,13 @@ impl KPointMigdal {
         if stage == Solve::Matsubara {
             self.n0 = cell_particle_number(MATSUBARA, self.core.lattice(), g);
         }
+        if self.scratch.is_none() {
+            self.scratch = Some(GreenSet::zeros(
+                ctx.contour,
+                sigma.layout(),
+                sigma.n_points(),
+            ));
+        }
         let KPointMigdal {
             model,
             core,
@@ -434,12 +512,14 @@ impl KPointMigdal {
             polarization,
             contraction,
             workspace,
+            scratch,
             n0,
             source,
             displacement,
             field,
         } = self;
         let ws = workspace.as_mut().expect("the workspace is allocated");
+        let scratch = scratch.as_mut().expect("the scratch is allocated");
         let (threads, h) = (ctx.solver.threads, ctx.hstep());
         let g0 = model.g_initial(0);
         for tstp in tstps.clone() {
@@ -458,8 +538,20 @@ impl KPointMigdal {
                 field[i] = gt * displacement[i].0;
             }
         }
-        ws.channels(tstps.clone(), stage, ctx, core, couplings, polarization);
+        ws.channels(
+            tstps.clone(),
+            stage,
+            ctx,
+            core,
+            couplings,
+            polarization,
+            extra.map(GreenSet::as_slice),
+        );
         for tstp in tstps {
+            // the self-energy in the cell-periodic gauge into the scratch,
+            // the scratch back into the gauge of the solver, then added to
+            // `sigma` (which carries the second Born part there already in
+            // the Hubbard-Holstein combination)
             contract(
                 tstp,
                 core,
@@ -467,23 +559,34 @@ impl KPointMigdal {
                 contraction,
                 &ws.cell,
                 &ws.screened,
-                sigma,
-                accumulate,
+                scratch,
+                false,
             );
-            core.restore_step(tstp, threads, sigma);
+            core.restore_step(tstp, threads, scratch);
+            for s in sigma.iter_mut() {
+                if !accumulate {
+                    clear_step(tstp, s);
+                }
+            }
+            for (dst, src) in sigma.iter_mut().zip(scratch.iter()) {
+                dst.incr_scaled_at(tstp, src, Complex::ONE);
+            }
             add_field(h_eff, tstp, field[index(tstp, field.len())]);
         }
         Ok(())
     }
 
     /// The Matsubara entry, accumulated into `sigma` and `h_eff` (the
-    /// Hubbard-Holstein combination).
+    /// Hubbard-Holstein combination); `extra` an additional polarization
+    /// per q point, or `None`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn add_matsubara(
         &mut self,
         ctx: &SolverContext,
         g: &GreenSet,
         sigma: &mut GreenSet,
         h_eff: &mut HamiltonianSet,
+        extra: Option<&GreenSet>,
     ) -> Result<(), SolveError> {
         self.write(
             ctx,
@@ -493,18 +596,30 @@ impl KPointMigdal {
             sigma,
             h_eff,
             true,
+            extra,
         )
     }
 
     /// The start-up entry, accumulated into `sigma` and `h_eff`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn add_start(
         &mut self,
         ctx: &SolverContext,
         g: &GreenSet,
         sigma: &mut GreenSet,
         h_eff: &mut HamiltonianSet,
+        extra: Option<&GreenSet>,
     ) -> Result<(), SolveError> {
-        self.write(ctx, 0..=ctx.order(), Solve::Start, g, sigma, h_eff, true)
+        self.write(
+            ctx,
+            0..=ctx.order(),
+            Solve::Start,
+            g,
+            sigma,
+            h_eff,
+            true,
+            extra,
+        )
     }
 
     /// A propagation step, accumulated into `sigma` and `h_eff`.
@@ -515,8 +630,9 @@ impl KPointMigdal {
         g: &GreenSet,
         sigma: &mut GreenSet,
         h_eff: &mut HamiltonianSet,
+        extra: Option<&GreenSet>,
     ) -> Result<(), SolveError> {
-        self.write(ctx, tstp..=tstp, Solve::Step, g, sigma, h_eff, true)
+        self.write(ctx, tstp..=tstp, Solve::Step, g, sigma, h_eff, true, extra)
     }
 }
 
@@ -540,6 +656,7 @@ impl SelfEnergy for KPointMigdal {
             sigma,
             h_eff,
             false,
+            None,
         )
     }
 
@@ -550,7 +667,16 @@ impl SelfEnergy for KPointMigdal {
         sigma: &mut GreenSet,
         h_eff: &mut HamiltonianSet,
     ) -> Result<(), SolveError> {
-        self.write(ctx, 0..=ctx.order(), Solve::Start, g, sigma, h_eff, false)
+        self.write(
+            ctx,
+            0..=ctx.order(),
+            Solve::Start,
+            g,
+            sigma,
+            h_eff,
+            false,
+            None,
+        )
     }
 
     fn step(
@@ -561,7 +687,7 @@ impl SelfEnergy for KPointMigdal {
         sigma: &mut GreenSet,
         h_eff: &mut HamiltonianSet,
     ) -> Result<(), SolveError> {
-        self.write(ctx, tstp..=tstp, Solve::Step, g, sigma, h_eff, false)
+        self.write(ctx, tstp..=tstp, Solve::Step, g, sigma, h_eff, false, None)
     }
 
     fn reset(&mut self) {}
@@ -579,9 +705,10 @@ fn diagonal(d: &ContourGreen, tstp: i64) -> Complex {
 }
 
 /// The polarization of the mode `q` on the step `tstp`:
-/// `- i sum_{sigma k} w_k G_{k - q, sigma}^{a a} (1, 2) G_{k sigma}^{a a} (2, 1)`,
-/// the diagonal sum over the site-orbitals (the coupling acts on the
-/// total density), into `p`, before the vertex product.
+/// `- i sum_{sigma k} w_k sum_{a b} G_{k - q, sigma}^{a b} (1, 2) G_{k sigma}^{b a} (2, 1)`,
+/// the trace of the matrix product in the site-orbitals (the bubble of
+/// the total density of the cell, which the coupling acts on), into `p`,
+/// before the vertex product.
 fn polarize(
     tstp: i64,
     core: &Core,
@@ -709,9 +836,13 @@ fn solve(
 }
 
 /// The two-time self-energy of every `(k, sigma)` on the step `tstp`:
-/// `Sigma^{a b}_{k sigma} = i sum_q w_q (g_q g_q D_q) G^{a b}_{k - q, sigma}`
-/// elementwise in the site-orbitals, from the cell-periodic copy `cell`;
-/// the `(k, sigma)` in parallel.
+/// `Sigma^{a b}_{k sigma} = i sum_q w_q (g_{-q} g_{-q} D_{-q}) G^{a b}_{k - q, sigma}`,
+/// that is `i sum_q w_q S_q G^{a b}_{k + q, sigma}`: the vertex at the
+/// first argument of `D_q` carries the density `n_q`, as in the
+/// polarization, so the line `G_{k - q}` goes with the mode `-q` (the
+/// two pairings agree on a lattice with inversion symmetry), elementwise
+/// in the site-orbitals, from the cell-periodic copy `cell`; the
+/// `(k, sigma)` in parallel.
 #[allow(clippy::too_many_arguments)]
 fn contract(
     tstp: i64,
@@ -735,7 +866,7 @@ fn contract(
             for q in 0..nk {
                 let kmq = core.difference(k, q);
                 let gb = &gs[kmq * SPIN + spin];
-                let wd = screened.get(KPointIdx(q), 0);
+                let wd = screened.get(KPointIdx(core.opposite(q)), 0);
                 bubble2_lines_step(tstp, sb, wd, wd, gb, gb, pairs, alpha);
             }
         }

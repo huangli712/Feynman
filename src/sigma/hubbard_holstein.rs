@@ -9,26 +9,31 @@
 //! The Hubbard-Holstein approximation of the lattice in momentum space
 //! (`docs/theory/migdal.md`, section 4): the second Born self-energy of
 //! `kpoint_born2` (its Hartree-Fock block included) plus the Migdal
-//! self-energy of `migdal`, without the cross diagrams,
+//! self-energy of `migdal`: without the cross diagrams (`2b+migdal`),
+//! or with the cross diagram of the order `U g^2` (`cross.rs`,
+//! `2b+migdal+cross`):
 //!
 //! ```math
-//! Sigma = Sigma^{(2)} + Sigma^M,
+//! Sigma = Sigma^{(2)} + Sigma^M + Sigma^{cross},
 //!
 //! h_eff = h + Sigma^{HF} + g_0 x.
 //! ```
 //!
 //! Both parts are evaluated from the same input; the entry clears the
 //! steps of `Sigma` it owns, writes the second Born part into the scratch
-//! `sigma_born`, adds the scratch to `Sigma`, and the Migdal part
-//! accumulates into `Sigma`. The two-time
-//! self-energy of the second Born part alone is recorded for the energy
-//! observables (`E_U`), the Migdal part keeps its own kernels (`E_ep`,
-//! `E_ph`).
+//! `sigma_born`, adds the scratch to `Sigma`, the Migdal part accumulates
+//! into `Sigma`, and the cross diagram adds its self-energy last, after
+//! the phonon propagators of the Migdal part are solved with its
+//! polarization. The two-time self-energies of the second Born part and
+//! of the cross diagram are recorded for the energy observables (`E_U`),
+//! the Migdal part keeps its own kernels (`E_ep`, `E_ph`).
 //!
 //! *Remarks* : *Limits*
 //!
-//! `g = 0` leaves the second Born approximation alone (`KPointSecondBorn`)
-//! and `U = 0` leaves the Migdal approximation alone (`KPointMigdal`). A
+//! `g = 0` leaves the second Born approximation alone
+//! (`KPointSecondBorn`) and `U = 0` leaves the Migdal approximation alone
+//! (`KPointMigdal`); the cross diagram vanishes at `U = 0` and at
+//! `g = 0` and takes the lattice with one site-orbital per cell alone. A
 //! lattice with a non-local `V` term is rejected by the second Born part.
 //!
 
@@ -41,6 +46,7 @@ use kadanoffbaym::types::MATSUBARA;
 use crate::driver::SolverContext;
 use crate::greens::{GreenSet, HamiltonianSet};
 use crate::model::Holstein;
+use crate::sigma::cross::Cross;
 use crate::sigma::kpoint_born2::KPointSecondBorn;
 use crate::sigma::migdal::KPointMigdal;
 use crate::sigma::{SelfEnergy, SolveError};
@@ -71,6 +77,10 @@ pub struct KPointHubbardHolstein {
     /// The two-time self-energy of the second Born part of the latest
     /// entry; allocated at the first entry.
     sigma_born: Option<GreenSet>,
+
+    /// The cross diagram of the order `U g^2` (`cross.rs`); absent in
+    /// the plain `2b+migdal` approximation.
+    cross: Option<Cross>,
 }
 
 impl KPointHubbardHolstein {
@@ -90,7 +100,27 @@ impl KPointHubbardHolstein {
             born: KPointSecondBorn::new(model.lattice(), nt, hstep),
             migdal: KPointMigdal::new(model, nt, hstep),
             sigma_born: None,
+            cross: None,
         }
+    }
+
+    /// The approximation with the cross diagram of the order `U g^2`
+    /// added to the Migdal part (`docs/theory/migdal.md`, section 4).
+    pub fn with_cross(model: &Holstein, nt: i64, hstep: f64) -> KPointHubbardHolstein {
+        let mut hh = KPointHubbardHolstein::new(model, nt, hstep);
+        hh.cross = Some(Cross::new(model, nt, hstep));
+        hh
+    }
+
+    /// The cross diagram, when it is part of the approximation.
+    pub fn cross(&self) -> Option<&Cross> {
+        self.cross.as_ref()
+    }
+
+    /// The two-time cross self-energy of the latest entry, when the cross
+    /// diagram is part of the approximation.
+    pub fn sigma_cross(&self) -> Option<&GreenSet> {
+        self.cross.as_ref().map(Cross::sigma)
     }
 
     /// The second Born part.
@@ -130,6 +160,7 @@ impl KPointHubbardHolstein {
             born,
             migdal,
             sigma_born,
+            cross,
         } = self;
         let scratch = sigma_born.as_mut().expect("the scratch is allocated");
         let end = *tstps.end();
@@ -144,22 +175,38 @@ impl KPointHubbardHolstein {
             Stage::Start => born.start(ctx, g, scratch, h_eff)?,
             Stage::Step => born.step(ctx, end, g, scratch, h_eff)?,
         }
-        for tstp in tstps {
+        for tstp in tstps.clone() {
             for (dst, src) in sigma.iter_mut().zip(scratch.iter()) {
                 dst.incr_scaled_at(tstp, src, Complex::ONE);
             }
         }
+        let extra = match cross.as_mut() {
+            Some(cross) => {
+                cross.prepare(ctx, tstps.clone(), g)?;
+                Some(cross.polarization())
+            }
+            None => None,
+        };
         match stage {
-            Stage::Matsubara => migdal.add_matsubara(ctx, g, sigma, h_eff),
-            Stage::Start => migdal.add_start(ctx, g, sigma, h_eff),
-            Stage::Step => migdal.add_step(ctx, end, g, sigma, h_eff),
+            Stage::Matsubara => migdal.add_matsubara(ctx, g, sigma, h_eff, extra),
+            Stage::Start => migdal.add_start(ctx, g, sigma, h_eff, extra),
+            Stage::Step => migdal.add_step(ctx, end, g, sigma, h_eff, extra),
+        }?;
+        if let Some(cross) = cross.as_mut() {
+            let phonons = migdal.phonons();
+            cross.add(ctx, tstps, g, phonons, sigma)?;
         }
+        Ok(())
     }
 }
 
 impl SelfEnergy for KPointHubbardHolstein {
     fn name(&self) -> &'static str {
-        "2b+migdal (k)"
+        if self.cross.is_some() {
+            "2b+migdal+cross (k)"
+        } else {
+            "2b+migdal (k)"
+        }
     }
 
     fn matsubara(

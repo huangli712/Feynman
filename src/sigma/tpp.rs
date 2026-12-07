@@ -207,7 +207,7 @@ impl SelfEnergy for TMatrixPP {
 /// The pairs of the pair bubble of `n` site-orbitals: the output element
 /// `(a, b)` of spin `s`, the line `A = G_{a b}` and the line
 /// `B = G_{a' b'}` of the opposite spin, both at `(t, t')`.
-fn bubble_pairs(n: usize) -> Vec<Pair> {
+pub(crate) fn bubble_pairs(n: usize) -> Vec<Pair> {
     (0..n)
         .flat_map(|i| {
             (0..n).flat_map(move |j| {
@@ -227,7 +227,7 @@ fn bubble_pairs(n: usize) -> Vec<Pair> {
 /// The pairs of the self-energy of `n` site-orbitals: the output element
 /// `(a, b)`, the line `A = W_{a b}` and the opposite-spin line
 /// `B = G_{b' a'}` read swapped as `G_{b' a'}(t', t)`.
-fn sigma_pairs(n: usize) -> Vec<Pair> {
+pub(crate) fn sigma_pairs(n: usize) -> Vec<Pair> {
     (0..n)
         .flat_map(|i| {
             (0..n).flat_map(move |j| {
@@ -246,14 +246,14 @@ fn sigma_pairs(n: usize) -> Vec<Pair> {
 
 /// `Phi = -i G_{a b} G_{a' b'}` of the step: the pairwise contraction of
 /// the kernels with the two lines at the same arguments.
-fn pair_bubble(tstp: i64, g: &ContourGreen, pairs: &[Pair], phi: &mut ContourGreen) {
+pub(crate) fn pair_bubble(tstp: i64, g: &ContourGreen, pairs: &[Pair], phi: &mut ContourGreen) {
     clear_step(tstp, phi);
     bubble2_lines_step(tstp, phi, g, g, g, g, pairs, Complex::new(-1.0, 0.0));
 }
 
 /// `Sigma_{a b} = i W_{a b} G_{b' a'}(t', t)` of the step: the pairwise
 /// contraction of the kernels, into a cleared step.
-fn self_energy(
+pub(crate) fn self_energy(
     tstp: i64,
     g: &ContourGreen,
     w: &ContourGreen,

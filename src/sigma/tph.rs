@@ -13,10 +13,11 @@
 //! `sigma`, `Phi^sigma_ij = -i G_{ij sigma}(t, t') G_{ji, -sigma}(t', t)`,
 //! as the pairwise contraction `bubble1` of the kernels, carried on the
 //! spin diagonal of the block; the ladder
-//! `T^sigma = (1 - Phi^sigma V)^{-1} Phi^sigma` solved by the VIE2 of the
-//! library through the ladder core (`src/sigma/ladder.rs`: the sign of
-//! the channel is negative, the vertex is diagonal in the spin, `V = U
-//! \otimes 1`, so that the rung returns the pair to itself); `W = V T V`;
+//! `T^sigma = (1 + Phi^sigma V)^{-1} Phi^sigma`, the alternating series of
+//! the particle-particle channel, solved by the VIE2 of the library
+//! through the ladder core (`src/sigma/ladder.rs`: the sign of the channel
+//! is positive, the vertex is diagonal in the spin, `V = U \otimes 1`, so
+//! that the rung returns the pair to itself); `W = V T V`;
 //! and the self-energy `Sigma_{a b} = i W_{a b} G_{a' b'}(t, t')` as the
 //! pairwise contraction `bubble2` with the opposite-spin line at the same
 //! arguments. With a `V_ij` bond the ladder is solved in the pair basis of
@@ -30,8 +31,16 @@
 //!
 //! *Remarks* : *Spin*
 //!
-//! In the spin-symmetric case `Phi^sigma` is the density bubble and the
-//! on-site equations are those of GW (the RPA of the density channel).
+//! In the spin-symmetric case `Phi^sigma` is the density bubble: the two
+//! approximations agree at the second order and differ from the third
+//! order on, since GW keeps the all-plus series (`gw.rs`).
+//!
+//! *Remarks* : *Sign*
+//!
+//! The sign of the ladder is settled against the exact Hubbard atom by
+//! `tests/flex_sign.rs`: the third order of the ladder enters the exact
+//! self-energy with the sign of the particle-particle chain
+//! (`docs/theory/tph.md`, section 2).
 //!
 
 use kadanoffbaym::complex::Complex;
@@ -54,8 +63,9 @@ use crate::sigma::pairs::{
     bubble as basis_bubble, rung_diagonal, self_energy as basis_self_energy,
 };
 
-/// The sign of the particle-hole channel: `F = -Phi V`.
-const SIGN: f64 = -1.0;
+/// The sign of the particle-hole channel: `F = +Phi V`, as the
+/// particle-particle channel.
+const SIGN: f64 = 1.0;
 
 /// The T-matrix approximation in the particle-hole channel: the
 /// Hartree-Fock term and the self-energy `i [V T V] G`, in the pair basis
@@ -204,7 +214,7 @@ impl SelfEnergy for TMatrixPH {
 /// The pairs of the bubble of `n` site-orbitals: the output element
 /// `(a, b)` of spin `s`, the line `A = G_{a b}(t, t')` and the
 /// opposite-spin line `B = G_{b' a'}` read swapped as `G_{b' a'}(t', t)`.
-fn bubble_pairs(n: usize) -> Vec<Pair> {
+pub(crate) fn bubble_pairs(n: usize) -> Vec<Pair> {
     (0..n)
         .flat_map(|i| {
             (0..n).flat_map(move |j| {
@@ -224,7 +234,7 @@ fn bubble_pairs(n: usize) -> Vec<Pair> {
 /// The pairs of the self-energy of `n` site-orbitals: the output element
 /// `(a, b)`, the opposite-spin line `A = G_{a' b'}(t, t')` and
 /// `B = W_{a b}`.
-fn sigma_pairs(n: usize) -> Vec<Pair> {
+pub(crate) fn sigma_pairs(n: usize) -> Vec<Pair> {
     (0..n)
         .flat_map(|i| {
             (0..n).flat_map(move |j| {
@@ -243,14 +253,14 @@ fn sigma_pairs(n: usize) -> Vec<Pair> {
 
 /// `Phi^sigma = -i G_{a b}(t, t') G_{b' a'}(t', t)` of the step: the
 /// pairwise contraction of the kernels.
-fn bubble(tstp: i64, g: &ContourGreen, pairs: &[Pair], phi: &mut ContourGreen) {
+pub(crate) fn bubble(tstp: i64, g: &ContourGreen, pairs: &[Pair], phi: &mut ContourGreen) {
     clear_step(tstp, phi);
     bubble1_step(tstp, phi, g, g, g, g, pairs, Complex::new(-1.0, 0.0));
 }
 
 /// `Sigma_{a b} = i W_{a b} G_{a' b'}(t, t')` of the step: the pairwise
 /// contraction of the kernels, into a cleared step.
-fn self_energy(
+pub(crate) fn self_energy(
     tstp: i64,
     g: &ContourGreen,
     w: &ContourGreen,
@@ -503,8 +513,8 @@ mod tests {
 
     /// Case W: the weak-coupling expansion at a fixed spin-asymmetric
     /// input: `Sigma = U^2 S_2 + U^3 S_3 + O(U^4)` with `S_2` the second
-    /// Born self-energy and `S_3` the third order of the ladder,
-    /// `i V (Phi V Phi) V G`, formed independently by the full
+    /// Born self-energy and `S_3` the third order of the alternating
+    /// ladder, `-i V (Phi V Phi) V G`, formed independently by the full
     /// convolution of the library.
     #[test]
     fn weak_coupling_expansion() {
@@ -560,8 +570,8 @@ mod tests {
                     }
                 }
             };
-        // the independent third order of the ladder, with the sign of the
-        // channel: W3 = V (Phi V Phi) V and Sigma3 = i W3 G
+        // the independent third order of the alternating ladder:
+        // W3 = -V (Phi V Phi) V and Sigma3 = i W3 G
         let third_order = |u: f64| {
             let v = vertex_spin_diagonal(&[u, u], 4);
             let mut phi = ContourGreen::new(&contour, Sign::Bose, Complex::ZERO);
@@ -601,7 +611,7 @@ mod tests {
         );
         // ... and the coefficient is the third order of the ladder:
         // S_tph(U) - S_2B(U) = U^3 S_3 + O(U^5), elementwise at U = 0.05
-        let s3 = third_order(1.0);
+        let s3 = scaled(&third_order(1.0), -1.0);
         let norm3 = distance(&s3, &scaled(&s3, 0.0));
         let u3 = Complex::new(0.05f64.powi(3), 0.0);
         let mut worst = 0.0f64;
@@ -641,10 +651,11 @@ mod tests {
         );
     }
 
-    /// Case S: on a spin-symmetric input the particle-hole ladder is the
-    /// RPA of the density channel: the T-matrix of the particle-hole
-    /// channel equals GW at weak coupling up to the `U^3` term that GW
-    /// lacks.
+    /// Case S: on a spin-symmetric input the bubble of the particle-hole
+    /// ladder is the density bubble: the T-matrix of the particle-hole
+    /// channel agrees with GW at the second order and differs from the
+    /// third order on (the alternating chain carries a `U^3` term, the
+    /// all-plus chain of the spin-flip vertex none).
     #[test]
     fn spin_symmetric_input_is_gw() {
         let (contour, integ, solver) = context(4);

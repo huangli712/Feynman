@@ -132,6 +132,23 @@ impl PairBasis {
         PairBasis { channel, pairs }
     }
 
+    /// The particle-hole pairs of the full antisymmetrized kernel
+    /// `v_{(p r), (q s)} = \bar v_{p s, q r}`: the pairs `(a, d)` and
+    /// `(c, b)` of every tuple of the bare vertex, images included, the
+    /// diagonal pairs `(a, a)` of the exchange part included
+    /// (`docs/theory/kanamori-third-order.md`).
+    pub fn scattered(bare: &BareVertex) -> PairBasis {
+        let mut pairs = Vec::new();
+        for t in bare.tuples() {
+            insert(&mut pairs, Channel::ParticleHole, (t.a, t.d));
+            insert(&mut pairs, Channel::ParticleHole, (t.c, t.b));
+        }
+        PairBasis {
+            channel: Channel::ParticleHole,
+            pairs,
+        }
+    }
+
     /// The channel.
     pub fn channel(&self) -> Channel {
         self.channel
@@ -357,6 +374,25 @@ pub fn rung_pp(bare: &BareVertex, basis: &PairBasis) -> Vec<DenseMat> {
 /// density part, `v_{(p r), (q s)} = W_{p r} delta_{p q} delta_{r s}`.
 pub fn rung_ph(bare: &BareVertex, basis: &PairBasis) -> Vec<DenseMat> {
     rung_diagonal(&density_vertex(bare), basis)
+}
+
+/// The full particle-hole rung of the bare vertex per step,
+/// `v_{(p r), (q s)} = \bar v_{p s, q r}` from every tuple and its images:
+/// the antisymmetrized kernel of the particle-hole ladder
+/// (`docs/theory/kanamori-third-order.md`), the diagonal density rung of
+/// a density-density vertex on the pairs `p != r`.
+pub fn rung_ph_full(bare: &BareVertex, basis: &PairBasis) -> Vec<DenseMat> {
+    let mut blocks = vec![DenseMat::zeros(basis.len()); bare.values().len()];
+    for (k, t) in bare.tuples().iter().enumerate() {
+        let (Some((i, _)), Some((j, _))) = (basis.position(t.a, t.d), basis.position(t.c, t.b))
+        else {
+            continue;
+        };
+        for (b, values) in blocks.iter_mut().zip(bare.values()) {
+            b.set(i, j, b.get(i, j) + Complex::new(values[k], 0.0));
+        }
+    }
+    blocks
 }
 
 /// The bubble of the channel on the step, `Phi` of `docs/theory/vertex.md`,
@@ -632,5 +668,128 @@ mod tests {
         assert!(d < 1e-14, "the particle-particle rung at J = 0: {d:.3e}");
         let d = difference(&rung_ph(&bare, &ph), &rung_diagonal(vertex.blocks(), &ph));
         assert!(d < 1e-14, "the particle-hole rung at J = 0: {d:.3e}");
+    }
+
+    /// The element of the full rung at the pair `(p, r)` and the pair
+    /// `(q, s)` of the scattered basis.
+    fn full_at(
+        r: &DenseMat,
+        basis: &PairBasis,
+        (p, rr): (usize, usize),
+        (q, s): (usize, usize),
+    ) -> Complex {
+        let (Some((i, _)), Some((l, _))) = (basis.position(p, rr), basis.position(q, s)) else {
+            panic!("the pair ({p},{rr}) or ({q},{s}) is missing");
+        };
+        r.get(i, l)
+    }
+
+    /// The full particle-hole rung `v_{(p r), (q s)} = \bar v_{p s, q r}`
+    /// over every pair a tuple scatters, the diagonal pairs included: the
+    /// density part is diagonal on the pairs `p != r`, the spin flip and
+    /// the pair hopping connect the particle-hole pairs, the diagonal
+    /// pairs carry the exchange elements `- W_{p q}`, and on a cluster of
+    /// single-orbital sites the block of the pairs `p != r` is the
+    /// density rung.
+    #[test]
+    fn full_rung_follows_the_vertex() {
+        let j = 0.3;
+        let bare = BareVertex::new(&atom(j), 2, 0.25);
+        let density = density_vertex(&bare);
+        let basis = PairBasis::scattered(&bare);
+        // the twelve particle-hole pairs and the four diagonal ones
+        assert_eq!(basis.len(), 16);
+        for a in 0..4 {
+            assert!(
+                basis.position(a, a).is_some(),
+                "the diagonal pair ({a},{a})"
+            );
+        }
+        let rung = rung_ph_full(&bare, &basis);
+        assert_eq!(rung.len(), 4);
+        let first = rung[0].clone();
+        for (r, values) in rung.iter().zip(bare.values()) {
+            for i in 0..16 {
+                for l in 0..16 {
+                    assert_eq!(r.get(i, l), r.get(l, i), "({i},{l}) not symmetric");
+                }
+            }
+            // every element is the vertex `\bar v_{p s, q r}`
+            for &(p, rr) in basis.pairs() {
+                for &(q, s) in basis.pairs() {
+                    let x = bare
+                        .tuples()
+                        .iter()
+                        .zip(values)
+                        .filter(|(t, _)| t.a == p && t.b == s && t.c == q && t.d == rr)
+                        .map(|(_, x)| *x)
+                        .sum::<f64>();
+                    let got = full_at(r, &basis, (p, rr), (q, s));
+                    assert!(
+                        (got - Complex::new(x, 0.0)).abs() < 1e-14,
+                        "({p},{rr})-({q},{s}): {got} vs {x}"
+                    );
+                }
+            }
+        }
+        // the spin flip and the pair hopping between the particle-hole pairs
+        assert!(close(full_at(&first, &basis, (0, 2), (1, 3)), -j));
+        assert!(close(full_at(&first, &basis, (0, 3), (2, 1)), j));
+        // the density part is diagonal on the pairs `p != r`
+        for &(a, b) in &[(0, 1), (2, 0), (3, 1)] {
+            assert!(
+                close(
+                    full_at(&first, &basis, (a, b), (a, b)) - density[0].get(a, b),
+                    0.0
+                ),
+                "the density part ({a},{b})"
+            );
+        }
+        // the diagonal pairs carry the exchange elements `- W_{p q}`
+        for (p, q) in [(0, 1), (2, 0), (1, 3), (2, 3)] {
+            assert!(
+                close(
+                    full_at(&first, &basis, (p, p), (q, q)) + density[0].get(p, q),
+                    0.0
+                ),
+                "the exchange element ({p},{p})-({q},{q})"
+            );
+        }
+
+        // a cluster of single-orbital sites: the block of the pairs
+        // `p != r` is the density rung, the diagonal pairs carry `- U`
+        let cluster = Cluster::new(
+            2,
+            1,
+            vec![Coupling::constant(0.0); 2],
+            vec![(0, 1, Coupling::constant(1.0))],
+            vec![Coupling::constant(1.3); 2],
+            vec![],
+            Coupling::constant(0.0),
+        )
+        .unwrap()
+        .with_kanamori(
+            vec![Coupling::constant(0.0); 2],
+            vec![Coupling::constant(0.0); 2],
+        )
+        .unwrap();
+        let bare = BareVertex::new(&cluster, 2, 0.25);
+        let full = PairBasis::scattered(&bare);
+        let ph = PairBasis::connected(&bare, Channel::ParticleHole);
+        assert_eq!(full.len(), 8);
+        assert_eq!(ph.len(), 4);
+        for (x, y) in rung_ph_full(&bare, &full).iter().zip(rung_ph(&bare, &ph)) {
+            for (i, &(a, b)) in ph.pairs().iter().enumerate() {
+                for (l, &(c, d)) in ph.pairs().iter().enumerate() {
+                    assert_eq!(
+                        full_at(x, &full, (a, b), (c, d)),
+                        y.get(i, l),
+                        "({a},{b})-({c},{d})"
+                    );
+                }
+            }
+            assert!(close(full_at(x, &full, (0, 0), (1, 1)), -1.3));
+            assert!(close(full_at(x, &full, (3, 3), (2, 2)), -1.3));
+        }
     }
 }

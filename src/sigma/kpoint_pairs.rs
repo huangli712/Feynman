@@ -1,0 +1,990 @@
+//
+// Project : QuYuan (曲院)
+// File    : src/sigma/kpoint_pairs.rs
+// Author  : Li Huang (email: huangli at caep.cn)
+// Purpose : the pair basis of the T-matrix channels in momentum space
+//
+
+//! The pair basis of the T-matrix channels in momentum space
+//! (`docs/theory/kpoint_ladder.md`, section 6): the ladders `tpp` and
+//! `tph` of a lattice with non-local bonds, the Fourier transform of the
+//! pair-basis equations of the cluster (`vertex.md`, section 5), in the
+//! convention `F_{X X'} = sum_Q w_Q e^{i Q . (X - X')}` of the Green's
+//! functions. A pair of the basis is a type and a cell, `tau = (a, b, r;
+//! s, t)`: the spin-orbital `(a, s)` of the cell `X` and `(b, t)` of the
+//! cell `X + r`; the on-site pairs carry the rung `U_a`, the pairs of a
+//! bond of `V` its amplitude, and `d = r` is the relative vector. The
+//! bubbles read
+//!
+//! ```math
+//! Phi^{p p}_{tau tau'}(Q) = -i sum_k w_k G^{a a'}_{k s}(1, 2) G^{b b'}_{Q - k, t}(1, 2) e^{i (Q - k) . (d - d')},
+//! Phi^{p p}_{tau tau'}(Q) = +i sum_k w_k G^{a b'}_{k s}(1, 2) G^{b a'}_{Q - k, t}(1, 2) e^{i Q . d} e^{-i k . (d + d')},
+//! Phi^{p h}_{tau tau'}(Q) = -i sum_k w_k G^{a a'}_{k s}(1, 2) G^{b' b}_{k - Q, t}(2, 1) e^{i (k - Q) . (d' - d)},
+//! ```
+//!
+//! the first and the third for `(s, t) = (s', t')`, the second for
+//! `(s', t') = (t, s)`. The ladder `T = Phi - Phi V T` is an `m x m`
+//! block per `Q` over the `m` types, solved and screened as the on-site
+//! ladder (`kpoint_ladder.rs`), and the self-energies
+//!
+//! ```math
+//! Sigma^{a a'}_{k sigma}(1, 2) = i sum_{tau, tau'} sigma_p sigma_q sum_Q w_Q W_{tau tau'}(Q)(1, 2) e^{i Q . [(1 - pi_q) d' - (1 - pi_p) d]} e^{i k . [2 d' pi_q - 2 d pi_p - (d' - d)]} G^{b' b}_{Q - k, t}(2, 1),
+//! Sigma^{a a'}_{k sigma}(1, 2) = i sum_{tau, tau'} sum_Q w_Q W_{tau tau'}(Q)(1, 2) e^{i (k - Q) . (d - d')} G^{b b'}_{k - Q, t}(1, 2),
+//! ```
+//!
+//! the external line the first member of its pair (`pi = 0`,
+//! `sigma = 1`) or the second (`pi = 1`, `sigma = -1`), `b` and `b'` the
+//! partners of the spins `t`; the phases vanish with the bonds and the
+//! on-site equations of `kpoint_ladder.md` are recovered.
+//!
+//! *Remarks* : *Groups*
+//!
+//! The contractions of one momentum sum with the same lines, the same
+//! sign and the same phase exponents form one group and one call of a
+//! pairwise kernel per momentum.
+//!
+//! *Remarks* : *Scope*
+//!
+//! Each unordered pair of spin-orbitals is one oriented instance of its
+//! type. A bond between one site-orbital and itself whose cell vector
+//! and its reverse join the same two cells (the nearest-neighbour bond
+//! of a ring of two sites) has no such pair basis and is rejected by
+//! `PairLadder::new`; a bond between two site-orbitals is covered also
+//! then, the coupling of the pair being twice its amplitude.
+//!
+
+use std::ops::RangeInclusive;
+
+use kadanoffbaym::complex::Complex;
+use kadanoffbaym::linalg::DenseMat;
+use kadanoffbaym::types::{ContourGreen, Sign};
+use kadanoffbaym::vie2::Vie2Workspace;
+
+use kadanoffbaym::types::MATSUBARA;
+
+use crate::driver::SolverContext;
+use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
+use crate::kernels::Pair;
+use crate::model::{Coupling, Lattice};
+use crate::sigma::SolveError;
+use crate::sigma::kpoint_hf::Core;
+use crate::sigma::kpoint_ladder::{Channel, Solve};
+
+use crate::greens::SPIN;
+
+use crate::driver::{for_chunks, for_chunks_with, n_chunks};
+use crate::kernels::{bubble1_step, bubble2_lines_step, clear_step};
+use crate::model::index;
+use crate::sigma::kpoint_hf::{check_layout, instantaneous};
+use crate::sigma::kpoint_ladder::solve;
+use crate::sigma::ladder::{kernels, screen};
+
+/// The phase `exp(i k . e)` of the vector `k` along the exponent `e`.
+fn phase(k: &[f64], e: &[f64]) -> Complex {
+    let theta: f64 = k.iter().zip(e).map(|(ki, ei)| ki * ei).sum();
+    Complex::new(theta.cos(), theta.sin())
+}
+
+/// The difference `a - b` of two vectors.
+fn minus(a: &[f64], b: &[f64]) -> Vec<f64> {
+    a.iter().zip(b).map(|(x, y)| x - y).collect()
+}
+
+/// The sum `a + b` of two vectors.
+fn plus(a: &[f64], b: &[f64]) -> Vec<f64> {
+    a.iter().zip(b).map(|(x, y)| x + y).collect()
+}
+
+/// The k point `a + b`, the components folded into the grid.
+pub(crate) fn total(core: &Core, a: usize, b: usize) -> usize {
+    let grid = core.lattice().grid();
+    let multi: Vec<i64> = grid
+        .multi(KPointIdx(a))
+        .iter()
+        .zip(grid.multi(KPointIdx(b)))
+        .map(|(x, y)| x + y)
+        .collect();
+    grid.index(&multi).raw()
+}
+
+/// The bond vertex `V(q, t)` of the cell-periodic gauge: every bond adds
+/// its amplitude times `e^{i q . R} + e^{-i q . R}` at `(a, b)` and at
+/// `(b, a)`, `Lattice::v_q` without the positions of the basis (the same
+/// for one site-orbital per cell).
+pub(crate) fn bond_vertex(lattice: &Lattice, q: &[f64], at: impl Fn(&Coupling) -> f64) -> DenseMat {
+    let s = lattice.n_site_orbitals();
+    let mut v = DenseMat::zeros(s);
+    for term in lattice.bonds() {
+        let d = lattice.cartesian(&term.r);
+        let theta: f64 = q.iter().zip(&d).map(|(qi, di)| qi * di).sum();
+        let x = Complex::new(2.0 * at(&term.c) * theta.cos(), 0.0);
+        v.set(term.a, term.b, v.get(term.a, term.b) + x);
+        if term.a != term.b {
+            v.set(term.b, term.a, v.get(term.b, term.a) + x);
+        }
+    }
+    v
+}
+
+/// One pair type: the spin-orbital `(a, s)` of the cell `X`, the first
+/// member, and `(b, t)` of the cell `X + r`, the second member.
+#[derive(Clone, Debug)]
+struct Type {
+    /// The site-orbital of the first member.
+    a: usize,
+
+    /// The site-orbital of the second member.
+    b: usize,
+
+    /// The spin of the first member.
+    s: usize,
+
+    /// The spin of the second member.
+    t: usize,
+
+    /// The bond type of `Types`; `None` for an on-site pair, whose rung
+    /// is `U_a`.
+    bond: Option<usize>,
+
+    /// The relative vector `d = r` of the cell of the second member.
+    d: Vec<f64>,
+}
+
+/// One bond type: the canonical orientation of the pairs that the bonds
+/// of the lattice join.
+#[derive(Clone, Debug)]
+struct Bond {
+    /// The site-orbital of the first member.
+    a: usize,
+
+    /// The site-orbital of the second member.
+    b: usize,
+
+    /// The lattice vector to the cell of the second member, as listed.
+    r: Vec<i64>,
+
+    /// The same vector folded into the grid, the identity of the type.
+    cell: Vec<i64>,
+
+    /// The bonds of the lattice that join the pairs, with their
+    /// multiplicity: the rung is the sum of the multiplicities times the
+    /// amplitudes.
+    terms: Vec<(usize, f64)>,
+}
+
+/// The pair types of a channel of a lattice.
+#[derive(Clone, Debug)]
+struct Types {
+    /// The channel.
+    channel: Channel,
+
+    /// The types: the on-site pairs of every site-orbital, then the pairs
+    /// of every bond type.
+    types: Vec<Type>,
+
+    /// The bond types.
+    bonds: Vec<Bond>,
+}
+
+impl Types {
+    /// The types of `channel` of `lattice`: the on-site pairs `(a, a, 0;
+    /// up, down)` of every site-orbital and, in the particle-hole channel,
+    /// their reverses; the pairs `(a, b, r; s, t)` of every bond type for
+    /// the two spins and, in the particle-hole channel, their reverses
+    /// `(b, a, -r; t, s)`, as the pair basis of the cluster.
+    ///
+    /// A bond `(a, b, r, v)` of the lattice joins the pairs
+    /// `(R, a) - (R + r, b)`, the real-space image of `v_q`: for two
+    /// different site-orbitals also the pairs `(R, a) - (R - r, b)`, the
+    /// same pairs when `2 r = 0` (twice the amplitude); for one
+    /// site-orbital the same pairs (once), unless `2 r = 0` (twice). Each
+    /// unordered pair is one oriented type, the canonical orientation of
+    /// `(a, b, r)` and its reverse `(b, a, -r)`.
+    fn new(lattice: &Lattice, channel: Channel) -> Types {
+        let both = channel == Channel::Hole;
+        let grid = lattice.grid();
+        let zero = vec![0.0; lattice.dim()];
+        let mut types = Vec::new();
+        for a in 0..lattice.n_site_orbitals() {
+            types.push(Type {
+                a,
+                b: a,
+                s: 0,
+                t: 1,
+                bond: None,
+                d: zero.clone(),
+            });
+            if both {
+                types.push(Type {
+                    a,
+                    b: a,
+                    s: 1,
+                    t: 0,
+                    bond: None,
+                    d: zero.clone(),
+                });
+            }
+        }
+        let fold = |r: &[i64]| grid.multi(grid.index(r));
+        let mut bonds: Vec<Bond> = Vec::new();
+        let mut join = |a: usize, b: usize, vector: &[i64], term: usize| {
+            let back: Vec<i64> = vector.iter().map(|x| -x).collect();
+            let (cell, back_cell) = (fold(vector), fold(&back));
+            // the canonical orientation of the pair and its reverse
+            let (x, y, listed, folded) = if (a, b, &cell) <= (b, a, &back_cell) {
+                (a, b, vector.to_vec(), cell)
+            } else {
+                (b, a, back, back_cell)
+            };
+            let found = bonds
+                .iter_mut()
+                .find(|bond| bond.a == x && bond.b == y && bond.cell == folded);
+            match found {
+                Some(bond) => bond.terms.push((term, 1.0)),
+                None => bonds.push(Bond {
+                    a: x,
+                    b: y,
+                    r: listed,
+                    cell: folded,
+                    terms: vec![(term, 1.0)],
+                }),
+            }
+        };
+        for (term, listed) in lattice.bonds().iter().enumerate() {
+            join(listed.a, listed.b, &listed.r, term);
+            let back: Vec<i64> = listed.r.iter().map(|x| -x).collect();
+            if listed.a != listed.b || fold(&listed.r) == fold(&back) {
+                join(listed.a, listed.b, &back, term);
+            }
+        }
+        for (bond, kind) in bonds.iter().enumerate() {
+            let d = lattice.cartesian(&kind.r);
+            let e = lattice.cartesian(&kind.r.iter().map(|x| -x).collect::<Vec<i64>>());
+            for s in 0..SPIN {
+                for t in 0..SPIN {
+                    types.push(Type {
+                        a: kind.a,
+                        b: kind.b,
+                        s,
+                        t,
+                        bond: Some(bond),
+                        d: d.clone(),
+                    });
+                    if both {
+                        types.push(Type {
+                            a: kind.b,
+                            b: kind.a,
+                            s: t,
+                            t: s,
+                            bond: Some(bond),
+                            d: e.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        Types {
+            channel,
+            types,
+            bonds,
+        }
+    }
+
+    /// The number of types, the block size of the channel.
+    fn len(&self) -> usize {
+        self.types.len()
+    }
+
+    /// The rung per step record (the library steps `0..=nt`, then the
+    /// initial values): `U_a(t)` of an on-site type and the amplitude of
+    /// its bond type otherwise, on the diagonal.
+    fn rungs(&self, core: &Core, nt: i64, hstep: f64) -> Vec<DenseMat> {
+        (0..=nt)
+            .chain([MATSUBARA])
+            .map(|tstp| {
+                let at = core.at(tstp, hstep);
+                let mut r = DenseMat::zeros(self.len());
+                for (k, ty) in self.types.iter().enumerate() {
+                    let u = |a: usize| {
+                        if tstp == MATSUBARA {
+                            core.lattice().u_initial(a)
+                        } else {
+                            core.lattice().u_at(a, tstp as f64 * hstep)
+                        }
+                    };
+                    let v = match ty.bond {
+                        None => u(ty.a),
+                        Some(bond) => self.bonds[bond]
+                            .terms
+                            .iter()
+                            .map(|(term, times)| times * at(&core.lattice().bonds()[*term].c))
+                            .sum(),
+                    };
+                    r.set(k, k, Complex::new(v, 0.0));
+                }
+                r
+            })
+            .collect()
+    }
+}
+
+/// The kind of the pairwise contraction of a group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// `bubble1`: the second line at the reversed arguments.
+    Reversed,
+
+    /// `bubble2`: the second line at the same arguments.
+    Parallel,
+}
+
+/// The contractions of one momentum sum: the pairs, the spins of the two
+/// lines, the kind, the sign and the exponents `q` and `e` of the phase
+/// `e^{i Q . q} e^{i k . e}` of the weight.
+#[derive(Clone, Debug, PartialEq)]
+struct Group {
+    /// The pairs of the group.
+    pairs: Vec<Pair>,
+
+    /// The spin of the first line.
+    spin_a: usize,
+
+    /// The spin of the second line.
+    spin_b: usize,
+
+    /// The kind of the contraction.
+    kind: Kind,
+
+    /// The sign of the weight.
+    sign: f64,
+
+    /// The exponent of `Q`.
+    q: Vec<f64>,
+
+    /// The exponent of `k`.
+    e: Vec<f64>,
+}
+
+/// Inserts a pair into the group of its lines, kind, sign and exponents.
+#[allow(clippy::too_many_arguments)]
+fn insert(
+    groups: &mut Vec<Group>,
+    pair: Pair,
+    spin_a: usize,
+    spin_b: usize,
+    kind: Kind,
+    sign: f64,
+    q: Vec<f64>,
+    e: Vec<f64>,
+) {
+    let found = groups.iter_mut().find(|g| {
+        g.spin_a == spin_a
+            && g.spin_b == spin_b
+            && g.kind == kind
+            && g.sign == sign
+            && g.q == q
+            && g.e == e
+    });
+    match found {
+        Some(g) => g.pairs.push(pair),
+        None => groups.push(Group {
+            pairs: vec![pair],
+            spin_a,
+            spin_b,
+            kind,
+            sign,
+            q,
+            e,
+        }),
+    }
+}
+
+/// The groups of the bubble of the channel: for every pair of types the
+/// direct contraction and, in the particle-particle channel, the exchange
+/// contraction.
+fn bubbles(types: &Types) -> Vec<Group> {
+    let zero = vec![0.0; types.types[0].d.len()];
+    let mut groups = Vec::new();
+    for (i, x) in types.types.iter().enumerate() {
+        for (j, y) in types.types.iter().enumerate() {
+            let direct = x.s == y.s && x.t == y.t;
+            let exchange = types.channel == Channel::Pair && x.s == y.t && x.t == y.s;
+            if direct {
+                // the weight -w_k e^{i (Q - k) . (d - d')} (pp) or
+                // -w_k e^{i (k - Q) . (d' - d)} (ph): the same exponents
+                insert(
+                    &mut groups,
+                    Pair {
+                        c1: i,
+                        c2: j,
+                        a1: x.a,
+                        a2: y.a,
+                        b1: x.b,
+                        b2: y.b,
+                    },
+                    x.s,
+                    x.t,
+                    if types.channel == Channel::Pair {
+                        Kind::Parallel
+                    } else {
+                        Kind::Reversed
+                    },
+                    -1.0,
+                    minus(&x.d, &y.d),
+                    minus(&y.d, &x.d),
+                );
+            }
+            if exchange {
+                // the weight +w_k e^{i Q . d} e^{-i k . (d + d')}
+                insert(
+                    &mut groups,
+                    Pair {
+                        c1: i,
+                        c2: j,
+                        a1: x.a,
+                        a2: y.b,
+                        b1: x.b,
+                        b2: y.a,
+                    },
+                    x.s,
+                    x.t,
+                    Kind::Parallel,
+                    1.0,
+                    x.d.clone(),
+                    minus(&zero, &plus(&x.d, &y.d)),
+                );
+            }
+        }
+    }
+    groups
+}
+
+/// The groups of the self-energy of every spin of the external line: the
+/// pairs the types form with the external line as their first member
+/// (`pi = 0`, the sign `+1`) and, in the particle-particle channel, as
+/// their second member (`pi = 1`, the sign `-1`), the partner spins equal.
+fn closings(types: &Types) -> [Vec<Group>; SPIN] {
+    let mut out = [Vec::new(), Vec::new()];
+    for (spin, target) in out.iter_mut().enumerate() {
+        // (type, orbital of the external line, orbital of the partner,
+        // spin of the partner, sign, pi)
+        let roles: Vec<(usize, usize, usize, usize, f64, f64)> = types
+            .types
+            .iter()
+            .enumerate()
+            .flat_map(|(i, x)| {
+                let first = (x.s == spin).then_some((i, x.a, x.b, x.t, 1.0, 0.0));
+                let second = (types.channel == Channel::Pair && x.t == spin)
+                    .then_some((i, x.b, x.a, x.s, -1.0, 1.0));
+                [first, second].into_iter().flatten()
+            })
+            .collect();
+        for (i, a, b, t, si, pi) in &roles {
+            for (j, a2, b2, t2, sj, pj) in &roles {
+                if t != t2 {
+                    continue;
+                }
+                let (x, y) = (&types.types[*i], &types.types[*j]);
+                // the phases of section 6:
+                // e^{i Q . [(1 - pi_q) d' - (1 - pi_p) d]}
+                // e^{i k . [2 d' pi_q - 2 d pi_p - (d' - d)]} (pp) or
+                // e^{i (k - Q) . (d - d')} (ph)
+                let scaled = |v: &[f64], f: f64| -> Vec<f64> { v.iter().map(|x| f * x).collect() };
+                let (kind, sign, q, e) = match types.channel {
+                    Channel::Pair => (
+                        Kind::Reversed,
+                        si * sj,
+                        minus(&scaled(&y.d, 1.0 - pj), &scaled(&x.d, 1.0 - pi)),
+                        minus(
+                            &plus(&scaled(&y.d, 2.0 * pj), &scaled(&x.d, -2.0 * pi)),
+                            &minus(&y.d, &x.d),
+                        ),
+                    ),
+                    // the phase e^{i (k - Q) . (d - d')}: Q along d' - d, k along d - d'
+                    Channel::Hole => (Kind::Parallel, 1.0, minus(&y.d, &x.d), minus(&x.d, &y.d)),
+                };
+                insert(
+                    target,
+                    Pair {
+                        c1: *a,
+                        c2: *a2,
+                        a1: *i,
+                        a2: *j,
+                        b1: *b,
+                        b2: *b2,
+                    },
+                    *t,
+                    *t,
+                    kind,
+                    sign,
+                    q,
+                    e,
+                );
+            }
+        }
+    }
+    out
+}
+
+/// The bosonic sets of every k point, one `m x m` block of the pair
+/// types, and the cell-periodic copy of the step.
+struct Workspace {
+    /// The bubble `Phi`, the source of the ladder equation.
+    source: GreenSet,
+
+    /// The kernel `F = Phi V`.
+    kernel: GreenSet,
+
+    /// The partner `F^cc = V Phi` of the kernel.
+    kernel_cc: GreenSet,
+
+    /// The solution `T` of the ladder equation.
+    solution: GreenSet,
+
+    /// The screened ladder `W = V T V`.
+    screened: GreenSet,
+
+    /// The VIE2 workspaces of the library, one per chunk of k points.
+    vie2: Vec<Vie2Workspace>,
+
+    /// The step blocks of `g` in the cell-periodic gauge.
+    cell: GreenSet,
+}
+
+impl Workspace {
+    /// The sets on a block contour of `m` pair types.
+    fn new(ctx: &SolverContext, core: &Core, m: usize) -> Workspace {
+        let build = || {
+            GreenSet::from_fn(
+                ctx.contour,
+                SpinLayout::Bosonic { n_orb: m },
+                core.nk(),
+                |c, _, _| ContourGreen::new(c, Sign::Bose, Complex::ZERO),
+            )
+        };
+        Workspace {
+            source: build(),
+            kernel: build(),
+            kernel_cc: build(),
+            solution: build(),
+            screened: build(),
+            vie2: (0..n_chunks(ctx.solver.threads, core.nk()))
+                .map(|_| Vie2Workspace::new(ctx.order(), m, ctx.contour.ntau as usize))
+                .collect(),
+            cell: core.cell_set(ctx.contour),
+        }
+    }
+
+    /// The bubble and the kernel of the steps `tstps` and the solve of
+    /// the stage, then the screened ladder of the steps, for every k
+    /// point in parallel (the start-up block builds `0..=k` and screens
+    /// all of them; a propagation step does both for its step alone).
+    #[allow(clippy::too_many_arguments)]
+    fn channels(
+        &mut self,
+        tstps: RangeInclusive<i64>,
+        stage: Solve,
+        ctx: &SolverContext,
+        core: &Core,
+        groups: &[Group],
+        rung: &[DenseMat],
+    ) {
+        let Workspace {
+            source,
+            kernel,
+            kernel_cc,
+            solution,
+            screened,
+            vie2,
+            cell,
+        } = self;
+        let (cell, threads) = (&*cell, ctx.solver.threads);
+        // the five bosonic blocks of every k point, one block per k point
+        let mut blocks: Vec<_> = source
+            .as_mut_slice()
+            .iter_mut()
+            .zip(kernel.as_mut_slice())
+            .zip(kernel_cc.as_mut_slice())
+            .zip(solution.as_mut_slice())
+            .zip(screened.as_mut_slice())
+            .collect();
+        for_chunks_with(threads, &mut blocks, vie2, |q0, chunk, vie2| {
+            for (offset, ((((b, f), fcc), t), w)) in chunk.iter_mut().enumerate() {
+                let q = q0 + offset;
+                for tstp in tstps.clone() {
+                    bubble(tstp, core, groups, cell, b, q);
+                    kernels(tstp, b, rung, 1.0, f, fcc);
+                }
+                solve(*tstps.end(), ctx, stage, t, f, fcc, b, vie2);
+                for tstp in tstps.clone() {
+                    screen(tstp, t, rung, w);
+                }
+            }
+        });
+    }
+}
+
+/// The bubble block of the k point `q` on the step `tstp`: every group as
+/// one momentum sum, the lines of the group with the phases of the pair
+/// types, into the cleared step of `b`.
+fn bubble(
+    tstp: i64,
+    core: &Core,
+    groups: &[Group],
+    cell: &GreenSet,
+    b: &mut ContourGreen,
+    q: usize,
+) {
+    clear_step(tstp, b);
+    let (nk, w) = (core.nk(), core.weight());
+    let qv = core.kvec(q);
+    let gs = cell.as_slice();
+    for k in 0..nk {
+        let kv = core.kvec(k);
+        for g in groups {
+            let weight = Complex::new(g.sign * w, 0.0) * phase(qv, &g.q) * phase(kv, &g.e);
+            let a = &gs[k * SPIN + g.spin_a];
+            // the second line at `q - k` (particle-particle) or at `k - q`
+            // (particle-hole)
+            let other = match g.kind {
+                Kind::Parallel => core.difference(q, k),
+                Kind::Reversed => core.difference(k, q),
+            };
+            let c = &gs[other * SPIN + g.spin_b];
+            contract(tstp, g, a, c, b, weight);
+        }
+    }
+}
+
+/// The contraction of a group at the step `tstp` with the weight.
+fn contract(
+    tstp: i64,
+    g: &Group,
+    a: &ContourGreen,
+    c: &ContourGreen,
+    out: &mut ContourGreen,
+    weight: Complex,
+) {
+    match g.kind {
+        Kind::Reversed => bubble1_step(tstp, out, a, a, c, c, &g.pairs, weight),
+        Kind::Parallel => bubble2_lines_step(tstp, out, a, a, c, c, &g.pairs, weight),
+    }
+}
+
+/// The two-time self-energy of every `(k, spin)` on the step `tstp`:
+/// `i sum_Q w_Q W_{tau tau'}(Q)(1, 2)` times the line of the partner spin
+/// at `Q - k` (particle-particle) or at `k - Q` (particle-hole), with the
+/// phases of the pair types; the `(k, spin)` in parallel.
+#[allow(clippy::too_many_arguments)]
+fn close(
+    tstp: i64,
+    core: &Core,
+    threads: usize,
+    channel: Channel,
+    closings: &[Vec<Group>; SPIN],
+    cell: &GreenSet,
+    sigma: &mut GreenSet,
+    screened: &GreenSet,
+) {
+    let (nk, weight) = (core.nk(), core.weight());
+    let gs = cell.as_slice();
+    for_chunks(threads, sigma.as_mut_slice(), |start, chunk| {
+        for (i, sb) in chunk.iter_mut().enumerate() {
+            let (k, spin) = ((start + i) / SPIN, (start + i) % SPIN);
+            clear_step(tstp, sb);
+            for q in 0..nk {
+                let wq = screened.get(KPointIdx(q), 0);
+                let qv = core.kvec(q);
+                for g in &closings[spin] {
+                    let weight = Complex::new(g.sign * weight, 0.0)
+                        * phase(qv, &g.q)
+                        * phase(core.kvec(k), &g.e);
+                    let other = match channel {
+                        Channel::Pair => core.difference(q, k),
+                        Channel::Hole => core.difference(k, q),
+                    };
+                    let gb = &gs[other * SPIN + g.spin_a];
+                    contract(tstp, g, wq, gb, sb, weight);
+                }
+            }
+        }
+    });
+}
+
+/// The T-matrix approximation of a channel in the pair basis in momentum
+/// space; `kpoint_tpp.rs` and `kpoint_tph.rs` wrap it for a lattice with
+/// non-local bonds.
+pub(crate) struct PairLadder {
+    /// The shared core.
+    core: Core,
+
+    /// The ladder channel.
+    channel: Channel,
+
+    /// The name of the approximation in the messages.
+    name: &'static str,
+
+    /// The number of pair types, the block size of the channel.
+    m: usize,
+
+    /// The rung per step record (the library steps `0..=nt`, then the
+    /// initial values).
+    rung: Vec<DenseMat>,
+
+    /// The groups of the bubble.
+    bubbles: Vec<Group>,
+
+    /// The groups of the self-energy, per spin of the external line.
+    closings: [Vec<Group>; SPIN],
+
+    /// The bosonic sets; allocated at the first entry.
+    workspace: Option<Workspace>,
+
+    /// `Sigma^HF` of the library steps `0..=nt`, then the Matsubara
+    /// slot, per `(k, spin)`; recorded for the energy observables.
+    sigma_h: Vec<Vec<DenseMat>>,
+}
+
+impl PairLadder {
+    /// The ladder of `channel` for `lattice` on a grid with `nt`
+    /// real-time steps of `hstep`.
+    pub(crate) fn new(
+        lattice: &Lattice,
+        nt: i64,
+        hstep: f64,
+        channel: Channel,
+        name: &'static str,
+    ) -> PairLadder {
+        assert!(nt >= 1, "{name}: at least one real-time step");
+        // a bond between a site-orbital and itself whose cell vector and its
+        // reverse join the same two cells (the nearest-neighbour bond of a
+        // ring of two sites): its two oriented instances are the same pair,
+        // which the pair basis would count twice
+        let grid = lattice.grid();
+        let folded = |r: &[i64]| grid.multi(grid.index(r));
+        assert!(
+            !lattice.bonds().iter().any(|term| {
+                let back: Vec<i64> = term.r.iter().map(|x| -x).collect();
+                term.a == term.b && folded(&term.r) == folded(&back)
+            }),
+            "{name}: a bond between a site-orbital and itself whose cell vector and its reverse join the same two cells has no pair basis (docs/theory/kpoint_ladder.md, section 6)"
+        );
+        let core = Core::new(lattice);
+        let types = Types::new(lattice, channel);
+        let rung = types.rungs(&core, nt, hstep);
+        PairLadder {
+            core,
+            channel,
+            name,
+            m: types.len(),
+            rung,
+            bubbles: bubbles(&types),
+            closings: closings(&types),
+            workspace: None,
+            sigma_h: vec![
+                vec![DenseMat::zeros(lattice.n_site_orbitals()); SPIN * lattice.nk()];
+                nt as usize + 2
+            ],
+        }
+    }
+
+    /// The block of `Sigma^HF` of the k point `k` and the spin `spin`
+    /// written for the library step `tstp` (`MATSUBARA` for the
+    /// Matsubara slot) by the latest entry.
+    pub(crate) fn sigma_at(&self, tstp: i64, k: usize, spin: usize) -> &DenseMat {
+        &self.sigma_h[index(tstp, self.sigma_h.len())][k * SPIN + spin]
+    }
+
+    /// Allocates the workspace at the first entry.
+    fn prepare(&mut self, ctx: &SolverContext, g: &GreenSet) {
+        check_layout(&self.core, g, self.name);
+        if self.workspace.is_none() {
+            self.workspace = Some(Workspace::new(ctx, &self.core, self.m));
+        }
+    }
+
+    /// The entries of a run in terms of the steps whose cell-periodic
+    /// copy is made before the solve (`tstps`) and the stage: the
+    /// channels, then the self-energy contraction of every step, the
+    /// restoration of the gauge and the instantaneous part.
+    fn write(
+        &mut self,
+        ctx: &SolverContext,
+        tstps: RangeInclusive<i64>,
+        stage: Solve,
+        g: &GreenSet,
+        sigma: &mut GreenSet,
+        h_eff: &mut HamiltonianSet,
+    ) -> Result<(), SolveError> {
+        self.prepare(ctx, g);
+        let PairLadder {
+            core,
+            channel,
+            m: _,
+            rung,
+            bubbles,
+            closings,
+            workspace,
+            sigma_h,
+            ..
+        } = self;
+        let ws = workspace.as_mut().expect("the workspace is allocated");
+        let threads = ctx.solver.threads;
+        for tstp in tstps.clone() {
+            core.cell_periodic_step(tstp, threads, g, &mut ws.cell);
+        }
+        ws.channels(tstps.clone(), stage, ctx, core, bubbles, rung);
+        for tstp in tstps {
+            close(
+                tstp,
+                core,
+                threads,
+                *channel,
+                closings,
+                &ws.cell,
+                sigma,
+                &ws.screened,
+            );
+            core.restore_step(tstp, threads, sigma);
+            instantaneous(core, ctx, tstp, g, h_eff, sigma_h);
+        }
+        Ok(())
+    }
+
+    /// The Matsubara entry.
+    pub(crate) fn matsubara(
+        &mut self,
+        ctx: &SolverContext,
+        g: &GreenSet,
+        sigma: &mut GreenSet,
+        h_eff: &mut HamiltonianSet,
+    ) -> Result<(), SolveError> {
+        self.write(
+            ctx,
+            MATSUBARA..=MATSUBARA,
+            Solve::Matsubara,
+            g,
+            sigma,
+            h_eff,
+        )
+    }
+
+    /// The start-up steps `0..=k`.
+    pub(crate) fn start(
+        &mut self,
+        ctx: &SolverContext,
+        g: &GreenSet,
+        sigma: &mut GreenSet,
+        h_eff: &mut HamiltonianSet,
+    ) -> Result<(), SolveError> {
+        self.write(ctx, 0..=ctx.order(), Solve::Start, g, sigma, h_eff)
+    }
+
+    /// A propagation step.
+    pub(crate) fn step(
+        &mut self,
+        ctx: &SolverContext,
+        tstp: i64,
+        g: &GreenSet,
+        sigma: &mut GreenSet,
+        h_eff: &mut HamiltonianSet,
+    ) -> Result<(), SolveError> {
+        self.write(ctx, tstp..=tstp, Solve::Step, g, sigma, h_eff)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::model::Term;
+
+    /// The ring of `n` sites with a nearest-neighbour bond of amplitude
+    /// `v`: one site per cell, the hopping `t`, the on-site `u`.
+    fn ring(n: usize, t: f64, u: Coupling, v: Coupling) -> Lattice {
+        Lattice::new(
+            vec![n],
+            vec![vec![1.0]],
+            vec![vec![0.0]],
+            1,
+            vec![Coupling::constant(0.0)],
+            vec![Term {
+                a: 0,
+                b: 0,
+                r: vec![1],
+                c: Coupling::constant(t),
+            }],
+            vec![u],
+            vec![Term {
+                a: 0,
+                b: 0,
+                r: vec![1],
+                c: v,
+            }],
+            Coupling::constant(0.0),
+        )
+        .unwrap()
+    }
+
+    /// The types of the ring: the on-site pair and the four pairs of the
+    /// bond in the particle-particle channel, both orders of each in the
+    /// particle-hole one; the rung is `U` on the on-site type and the
+    /// bond amplitude on the others.
+    #[test]
+    fn types_of_the_ring() {
+        let (u, v) = (Coupling::constant(2.0), Coupling::constant(0.5));
+        let lattice = ring(4, -1.0, u, v);
+        let core = Core::new(&lattice);
+        for (channel, m) in [(Channel::Pair, 5), (Channel::Hole, 10)] {
+            let types = Types::new(&lattice, channel);
+            assert_eq!(types.len(), m);
+            let rung = types.rungs(&core, 1, 0.05);
+            assert_eq!(rung.len(), 3);
+            // the on-site types carry `U`, the bond types the amplitude
+            let onsite = if channel == Channel::Pair { 1 } else { 2 };
+            for r in &rung {
+                for k in 0..m {
+                    let want = if k < onsite { 2.0 } else { 0.5 };
+                    assert_eq!(r.get(k, k).re, want);
+                }
+            }
+        }
+    }
+
+    /// The bond vertex of the cell-periodic gauge is `v_q` on the ring
+    /// and differs from it by the positions of the basis in a cell of two
+    /// site-orbitals.
+    #[test]
+    fn bond_vertex_is_v_q_on_the_ring() {
+        let lattice = ring(4, -1.0, Coupling::constant(1.0), Coupling::constant(0.5));
+        let core = Core::new(&lattice);
+        for q in 0..core.nk() {
+            let at = |c: &Coupling| c.value(0.0);
+            let a = bond_vertex(&lattice, core.kvec(q), at);
+            let b = lattice.v_q(core.kvec(q), at);
+            assert_eq!(a.get(0, 0), b.get(0, 0));
+        }
+    }
+
+    /// The groups of the ring with the nearest-neighbour bond: twelve of
+    /// the particle-particle bubble and ten of the self-energy of a spin.
+    #[test]
+    fn groups_of_the_ring() {
+        let lattice = ring(4, -1.0, Coupling::constant(1.0), Coupling::constant(0.5));
+        let types = Types::new(&lattice, Channel::Pair);
+        assert_eq!(bubbles(&types).len(), 12);
+        let closing = closings(&types);
+        assert_eq!(closing[0].len(), 10);
+        assert_eq!(closing[1].len(), 10);
+    }
+
+    /// A bond between one site-orbital and itself whose cell vector and
+    /// its reverse join the same two cells (the nearest-neighbour bond of
+    /// a ring of two sites) has no pair basis: the ladder is not built.
+    #[test]
+    #[should_panic(expected = "has no pair basis")]
+    fn rejects_the_bond_of_a_ring_of_two_sites() {
+        let lattice = ring(2, -1.0, Coupling::constant(1.0), Coupling::constant(0.5));
+        let _ = PairLadder::new(&lattice, 1, 0.05, Channel::Pair, "test");
+    }
+}
