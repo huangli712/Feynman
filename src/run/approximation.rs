@@ -9,19 +9,27 @@
 //! with the access to their instantaneous part for the energy; every
 //! approximation is boxed, so the two enumerations stay small. The
 //! approximations whose constructors reject a model (a lattice with a
-//! non-local `V` in the momentum-space second Born, TPP and TPH) panic in
-//! their constructor, as in the library API; the channels `gw`, `tpp` and
+//! non-local `V` in the momentum-space TOA and FLEX; a bond between a
+//! site-orbital and itself over `2 r = 0` in the momentum-space TPP and
+//! TPH; a `V_ij` bond or a Kanamori vertex in the cluster `flex` and
+//! `toa`; several orbitals per site in FLEX and TOA on either side)
+//! panic in their constructor, as in the library API; a
+//! configuration file does not reach them: the configuration layer
+//! reports these combinations first (`config::typed`), with a non-zero
+//! `u` or `v` of `[holstein]` that Migdal would ignore; the channels
+//! `gw`, `tpp` and
 //! `tph` of the `[kanamori]` table are the approximations of
-//! `docs/theory/kanamori.md`, section 6.
+//! `docs/theory/kanamori.md`, section 6; `toa` and `flex` of that table
+//! are the approximations of `docs/theory/kanamori-third-order.md`.
 
 use kadanoffbaym::linalg::DenseMat;
 
 use crate::model::{Cluster, Lattice};
 use crate::run::RunError;
 use crate::sigma::{
-    GW, HartreeFock, KPointGW, KPointHartreeFock, KPointSecondBorn, KPointTPH, KPointTPP,
-    KanamoriGW, KanamoriHartreeFock, KanamoriSecondBorn, KanamoriTPH, KanamoriTPP, SecondBorn,
-    SelfEnergy, TMatrixPH, TMatrixPP,
+    Flex, GW, HartreeFock, KPointFlex, KPointGW, KPointHartreeFock, KPointSecondBorn, KPointTPH,
+    KPointTPP, KPointToa, KanamoriFlex, KanamoriGW, KanamoriHartreeFock, KanamoriSecondBorn,
+    KanamoriTPH, KanamoriTPP, KanamoriToa, SecondBorn, SelfEnergy, TMatrixPH, TMatrixPP, Toa,
 };
 
 /// The approximation of a cluster or of a Kanamori cluster.
@@ -41,6 +49,12 @@ pub(super) enum ClusterApproximation {
     /// The T-matrix approximation in the particle-hole channel (`tph`).
     TMatrixPH(Box<TMatrixPH>),
 
+    /// The fluctuation-exchange approximation (`flex`).
+    Flex(Box<Flex>),
+
+    /// The third-order approximation (`toa`), `docs/theory/toa.md`.
+    Toa(Box<Toa>),
+
     /// The Hartree-Fock theory of a Kanamori cluster (`hf`).
     KanamoriHartreeFock(Box<KanamoriHartreeFock>),
 
@@ -57,6 +71,13 @@ pub(super) enum ClusterApproximation {
     /// The T-matrix approximation of the Kanamori vertex in the
     /// particle-hole channel (`tph`).
     KanamoriTPH(Box<KanamoriTPH>),
+
+    /// The third-order approximation of the Kanamori vertex (`toa`).
+    KanamoriToa(Box<KanamoriToa>),
+
+    /// The fluctuation-exchange approximation of the Kanamori vertex
+    /// (`flex`).
+    KanamoriFlex(Box<KanamoriFlex>),
 }
 
 impl ClusterApproximation {
@@ -84,6 +105,8 @@ impl ClusterApproximation {
             (false, "tph") => {
                 ClusterApproximation::TMatrixPH(Box::new(TMatrixPH::new(cluster, nt, hstep)))
             }
+            (false, "flex") => ClusterApproximation::Flex(Box::new(Flex::new(cluster, nt, hstep))),
+            (false, "toa") => ClusterApproximation::Toa(Box::new(Toa::new(cluster, nt, hstep))),
             (true, "hf") => ClusterApproximation::KanamoriHartreeFock(Box::new(
                 KanamoriHartreeFock::new(cluster, nt, hstep),
             )),
@@ -98,6 +121,12 @@ impl ClusterApproximation {
             }
             (true, "tph") => {
                 ClusterApproximation::KanamoriTPH(Box::new(KanamoriTPH::new(cluster, nt, hstep)))
+            }
+            (true, "toa") => {
+                ClusterApproximation::KanamoriToa(Box::new(KanamoriToa::new(cluster, nt, hstep)))
+            }
+            (true, "flex") => {
+                ClusterApproximation::KanamoriFlex(Box::new(KanamoriFlex::new(cluster, nt, hstep)))
             }
             _ => {
                 return Err(RunError::Unsupported {
@@ -121,11 +150,15 @@ impl ClusterApproximation {
             ClusterApproximation::GW(a) => a.as_mut(),
             ClusterApproximation::TMatrixPP(a) => a.as_mut(),
             ClusterApproximation::TMatrixPH(a) => a.as_mut(),
+            ClusterApproximation::Flex(a) => a.as_mut(),
+            ClusterApproximation::Toa(a) => a.as_mut(),
             ClusterApproximation::KanamoriHartreeFock(a) => a.as_mut(),
             ClusterApproximation::KanamoriSecondBorn(a) => a.as_mut(),
             ClusterApproximation::KanamoriGW(a) => a.as_mut(),
             ClusterApproximation::KanamoriTPP(a) => a.as_mut(),
             ClusterApproximation::KanamoriTPH(a) => a.as_mut(),
+            ClusterApproximation::KanamoriToa(a) => a.as_mut(),
+            ClusterApproximation::KanamoriFlex(a) => a.as_mut(),
         }
     }
 
@@ -138,11 +171,15 @@ impl ClusterApproximation {
             ClusterApproximation::GW(a) => a.sigma_hartree_at(tstp),
             ClusterApproximation::TMatrixPP(a) => a.sigma_hartree_at(tstp),
             ClusterApproximation::TMatrixPH(a) => a.sigma_hartree_at(tstp),
+            ClusterApproximation::Flex(a) => a.sigma_hartree_at(tstp),
+            ClusterApproximation::Toa(a) => a.sigma_hartree_at(tstp),
             ClusterApproximation::KanamoriHartreeFock(a) => a.sigma_hartree_at(tstp),
             ClusterApproximation::KanamoriSecondBorn(a) => a.sigma_hartree_at(tstp),
             ClusterApproximation::KanamoriGW(a) => a.sigma_hartree_at(tstp),
             ClusterApproximation::KanamoriTPP(a) => a.sigma_hartree_at(tstp),
             ClusterApproximation::KanamoriTPH(a) => a.sigma_hartree_at(tstp),
+            ClusterApproximation::KanamoriToa(a) => a.sigma_hartree_at(tstp),
+            ClusterApproximation::KanamoriFlex(a) => a.sigma_hartree_at(tstp),
         }
     }
 }
@@ -163,6 +200,14 @@ pub(super) enum LatticeApproximation {
 
     /// The T-matrix approximation in the particle-hole channel (`tph`).
     TMatrixPH(Box<KPointTPH>),
+
+    /// The third-order approximation (`toa`), `docs/theory/toa.md`,
+    /// section 7.
+    Toa(Box<KPointToa>),
+
+    /// The fluctuation-exchange approximation (`flex`),
+    /// `docs/theory/flex.md`, section 8.
+    Flex(Box<KPointFlex>),
 }
 
 impl LatticeApproximation {
@@ -184,6 +229,8 @@ impl LatticeApproximation {
             "gw" => LatticeApproximation::GW(Box::new(KPointGW::new(lattice, nt, hstep))),
             "tpp" => LatticeApproximation::TMatrixPP(Box::new(KPointTPP::new(lattice, nt, hstep))),
             "tph" => LatticeApproximation::TMatrixPH(Box::new(KPointTPH::new(lattice, nt, hstep))),
+            "toa" => LatticeApproximation::Toa(Box::new(KPointToa::new(lattice, nt, hstep))),
+            "flex" => LatticeApproximation::Flex(Box::new(KPointFlex::new(lattice, nt, hstep))),
             _ => {
                 return Err(RunError::Unsupported {
                     model: "lattice".to_string(),
@@ -202,6 +249,8 @@ impl LatticeApproximation {
             LatticeApproximation::GW(a) => a.as_mut(),
             LatticeApproximation::TMatrixPP(a) => a.as_mut(),
             LatticeApproximation::TMatrixPH(a) => a.as_mut(),
+            LatticeApproximation::Toa(a) => a.as_mut(),
+            LatticeApproximation::Flex(a) => a.as_mut(),
         }
     }
 
@@ -214,6 +263,8 @@ impl LatticeApproximation {
             LatticeApproximation::GW(a) => a.sigma_at(tstp, k, spin),
             LatticeApproximation::TMatrixPP(a) => a.sigma_at(tstp, k, spin),
             LatticeApproximation::TMatrixPH(a) => a.sigma_at(tstp, k, spin),
+            LatticeApproximation::Toa(a) => a.sigma_at(tstp, k, spin),
+            LatticeApproximation::Flex(a) => a.sigma_at(tstp, k, spin),
         }
     }
 }
