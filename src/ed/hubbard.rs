@@ -11,7 +11,10 @@
 //! grand-canonical trace over the particle-number sectors, the
 //! densities, the double occupancies, the Matsubara Green's function in
 //! the Lehmann representation, and the exact real-time evolution after a
-//! quench to a constant Hamiltonian.
+//! quench to a constant Hamiltonian (the densities, the density matrices
+//! and the retarded Green's function of the evolved state); the
+//! density-density bonds `V_ij n_i n_j` of a cluster with `V` bonds are
+//! added by [`HubbardModel::with_v`].
 //!
 //! *Remarks* : *Conventions*
 //!
@@ -23,6 +26,8 @@
 //! the convention of the library's Matsubara component, so that
 //! `rho_{a b} = < c^dag_b c_a > = -G_{a b}(beta)`.
 //!
+
+use kadanoffbaym::complex::Complex;
 
 use crate::ed::basis::Sector;
 use crate::ed::model::{SectorEig, SectorModel};
@@ -48,6 +53,9 @@ pub struct HubbardModel {
 
     /// The on-site interactions `U_i`.
     u: Vec<f64>,
+
+    /// The density-density bonds `(i, j, V_ij)` between distinct sites.
+    v: Vec<(usize, usize, f64)>,
 
     /// The chemical potential `mu`.
     mu: f64,
@@ -80,8 +88,23 @@ impl HubbardModel {
             eps,
             hopping,
             u,
+            v: Vec::new(),
             mu,
         }
+    }
+
+    /// The model with the density-density bonds `sum_{(i, j)} V_ij n_i n_j`,
+    /// `n_i = n_{i up} + n_{i down}`, between distinct sites (the `v`
+    /// bonds of `model::Cluster`, `docs/theory/vertex.md`).
+    pub fn with_v(mut self, v: Vec<(usize, usize, f64)>) -> HubbardModel {
+        for &(i, j, _) in &v {
+            assert!(
+                i < self.n_sites && j < self.n_sites && i != j,
+                "HubbardModel: a V bond between distinct sites"
+            );
+        }
+        self.v = v;
+        self
     }
 
     /// The sectors `0..=2 n_sites`.
@@ -101,6 +124,10 @@ impl HubbardModel {
             for i in 0..self.n_sites {
                 let (n_up, n_dn) = (occupied(s, 2 * i), occupied(s, 2 * i + 1));
                 e += self.eps[i] * ((n_up + n_dn) as f64) + self.u[i] * (n_up * n_dn) as f64;
+            }
+            for &(i, j, v) in &self.v {
+                let (n_i, n_j) = (site_occupation(s, i), site_occupation(s, j));
+                e += v * n_i * n_j;
             }
             k[p * dim + p] = e;
             for &(i, j, t) in &self.hopping {
@@ -465,6 +492,200 @@ impl RealTimeEvolution {
             .sum()
     }
 
+    /// The density matrices `rho_{a b} (t) = < c^dag_b c_a >(t)` of the
+    /// times `ts` (row major, Hermitian): the evolved density operator
+    /// `rho (t)_{q q'} = M_{q q'} e^{ - i (E_q - E_q') t }` of every sector
+    /// in the eigenbasis of `K_1`, with the full phase (the real part
+    /// alone, which [`Self::density_operator`] keeps for the real
+    /// symmetric observables, would lose the imaginary part of the
+    /// off-diagonal elements); the matrices `< q | c_a | m >` are built
+    /// once for all the times.
+    pub fn density_matrix_values(&self, model: &impl SectorModel, ts: &[f64]) -> Vec<Vec<Complex>> {
+        let n = model.n_spin_orbitals();
+        let mut out = vec![vec![Complex::ZERO; n * n]; ts.len()];
+        for particles in 0..n {
+            let links: Vec<Vec<f64>> = (0..n)
+                .map(|a| annihilation(model, &self.diag, particles, a))
+                .collect();
+            let (nm, nn) = (self.diag[particles].dim, self.diag[particles + 1].dim);
+            let (upper, energies) = (
+                &self.initial[particles + 1],
+                &self.diag[particles + 1].values,
+            );
+            for (i, &t) in ts.iter().enumerate() {
+                for (a, ca) in links.iter().enumerate() {
+                    for (b, cb) in links.iter().enumerate() {
+                        // < m | c^dag_b c_a | m > = sum_{q q'} < m | c^dag_b | q > rho_{q q'} (t) < q' | c_a | m >
+                        let mut x = Complex::ZERO;
+                        for q in 0..nn {
+                            for q2 in 0..nn {
+                                let amp = upper[q * nn + q2];
+                                if amp == 0.0 {
+                                    continue;
+                                }
+                                let theta = (energies[q] - energies[q2]) * t;
+                                let phase = Complex::new(theta.cos(), -theta.sin());
+                                for m in 0..nm {
+                                    x += Complex::new(amp * ca[m * nn + q] * cb[m * nn + q2], 0.0)
+                                        * phase;
+                                }
+                            }
+                        }
+                        out[i][a * n + b] += x;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The density matrix `rho_{a b} (t) = < c^dag_b c_a >(t)` (row
+    /// major, Hermitian) at the time `t`.
+    pub fn density_matrix(&self, model: &impl SectorModel, t: f64) -> Vec<Complex> {
+        let mut values = self.density_matrix_values(model, &[t]);
+        values.pop().expect("one time")
+    }
+
+    /// The retarded Green's function after the quench at the points `t'_m`
+    /// of one `t`,
+    ///
+    /// ```text
+    /// G^R (t, t') = - i theta (t - t') < { c_a (t), c^dag_b (t') } >,
+    /// ```
+    ///
+    /// the thermal state of `K_0` evolved under `K_1` (`K_0 = K_1` is
+    /// the stationary case): the Lehmann form with the initial state
+    /// `M_{k k'}` in the eigenbasis of `K_1` (the overlaps of the two
+    /// eigenbases), the matrices `< q | c_a | m >` being built once for
+    /// all the points; `G^R (t, t) = - i delta_ab` and `G^R = 0` for
+    /// `t' > t`.
+    pub fn green_retarded_values(
+        &self,
+        model: &impl SectorModel,
+        a: usize,
+        b: usize,
+        t: f64,
+        tps: &[f64],
+    ) -> Vec<Complex> {
+        let minus_i = Complex::new(0.0, -1.0);
+        let mut out = vec![Complex::ZERO; tps.len()];
+        for (i, &tp) in tps.iter().enumerate() {
+            if tp == t {
+                out[i] = minus_i.scale((a == b) as i32 as f64);
+            }
+        }
+        let n = model.n_spin_orbitals();
+        for particles in 0..n {
+            let (ca, cb) = (
+                annihilation(model, &self.diag, particles, a),
+                annihilation(model, &self.diag, particles, b),
+            );
+            let (lower, upper) = (&self.diag[particles], &self.diag[particles + 1]);
+            let (m_lower, m_upper) = (&self.initial[particles], &self.initial[particles + 1]);
+            let (nm, nn) = (lower.dim, upper.dim);
+            for (i, &tp) in tps.iter().enumerate() {
+                if tp >= t {
+                    continue;
+                }
+                let tau = t - tp;
+                // < m' | c_a (t) c^dag_b (t') | m > = sum_q < m' | c_a | q > e^{ - i E_q tau } < q | c^dag_b | m >
+                let mut greater = Complex::ZERO;
+                for m in 0..nm {
+                    for m2 in 0..nm {
+                        let weight = m_lower[m * nm + m2];
+                        if weight == 0.0 {
+                            continue;
+                        }
+                        let theta = lower.values[m2] * t - lower.values[m] * tp;
+                        let phase = Complex::new(theta.cos(), theta.sin());
+                        let mut inner = Complex::ZERO;
+                        for q in 0..nn {
+                            let amp = ca[m2 * nn + q] * cb[m * nn + q];
+                            if amp == 0.0 {
+                                continue;
+                            }
+                            inner += Complex::new(
+                                (upper.values[q] * tau).cos(),
+                                -(upper.values[q] * tau).sin(),
+                            )
+                            .scale(amp);
+                        }
+                        greater += (phase * inner).scale(weight);
+                    }
+                }
+                // < q' | c^dag_b (t') c_a (t) | q > = sum_m < q' | c^dag_b | m > e^{ i E_m tau } < m | c_a | q >
+                let mut smaller = Complex::ZERO;
+                for q in 0..nn {
+                    for q2 in 0..nn {
+                        let weight = m_upper[q * nn + q2];
+                        if weight == 0.0 {
+                            continue;
+                        }
+                        let theta = upper.values[q2] * tp - upper.values[q] * t;
+                        let phase = Complex::new(theta.cos(), theta.sin());
+                        let mut inner = Complex::ZERO;
+                        for m in 0..nm {
+                            let amp = cb[m * nn + q2] * ca[m * nn + q];
+                            if amp == 0.0 {
+                                continue;
+                            }
+                            inner += Complex::new(
+                                (lower.values[m] * tau).cos(),
+                                (lower.values[m] * tau).sin(),
+                            )
+                            .scale(amp);
+                        }
+                        smaller += (phase * inner).scale(weight);
+                    }
+                }
+                out[i] += minus_i * (greater + smaller);
+            }
+        }
+        out
+    }
+
+    /// The retarded Green's function after the quench,
+    /// `G^R (t, t') = - i theta (t - t') < { c_a (t), c^dag_b (t') } >`
+    /// ([`Self::green_retarded_values`]).
+    pub fn green_retarded(
+        &self,
+        model: &impl SectorModel,
+        a: usize,
+        b: usize,
+        t: f64,
+        tp: f64,
+    ) -> Complex {
+        let mut values = self.green_retarded_values(model, a, b, t, &[tp]);
+        values.pop().expect("one time")
+    }
+
+    /// The Lehmann poles and weights of the diagonal retarded Green's
+    /// function of the spin-orbital `a` in the stationary case
+    /// (`K_0 = K_1`): the energies `E_q - E_m` between the sectors
+    /// `particles` and `particles + 1` and the weights
+    /// `(w_m + w_q) | < q | c_a | m > |^2` (the zero weights are left
+    /// out), in the order of the sectors and of the eigenstates.
+    pub fn poles(&self, model: &impl SectorModel, a: usize) -> Vec<(f64, f64)> {
+        let n = model.n_spin_orbitals();
+        let mut out = Vec::new();
+        for particles in 0..n {
+            let ca = annihilation(model, &self.diag, particles, a);
+            let (lower, upper) = (&self.diag[particles], &self.diag[particles + 1]);
+            let (m_lower, m_upper) = (&self.initial[particles], &self.initial[particles + 1]);
+            for m in 0..lower.dim {
+                for q in 0..upper.dim {
+                    // the stationary case: the diagonal of the initial state is the thermal weight
+                    let weight = (m_lower[m * lower.dim + m] + m_upper[q * upper.dim + q])
+                        * ca[m * upper.dim + q].powi(2);
+                    if weight > 1e-14 {
+                        out.push((upper.values[q] - lower.values[m], weight));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// The double occupancy `< n_{i up} n_{i down} >(t)`.
     pub fn double_occupancy(&self, model: &HubbardModel, i: usize, t: f64) -> f64 {
         (0..=2 * model.n_sites)
@@ -479,6 +700,12 @@ impl RealTimeEvolution {
 /// Whether the spin-orbital `a` is occupied in the pattern `s` (0 or 1).
 fn occupied(s: u32, a: usize) -> u32 {
     (s >> a) & 1
+}
+
+/// The occupation `n_{i up} + n_{i down}` of the site `i` in the pattern
+/// `s`.
+fn site_occupation(s: u32, i: usize) -> f64 {
+    (occupied(s, 2 * i) + occupied(s, 2 * i + 1)) as f64
 }
 
 /// The Jordan-Wigner sign `(-1)^{sum_{b < a} n_b}` of the mode `a`.
@@ -605,5 +832,270 @@ mod tests {
             assert!((nt - n0).abs() < 1e-13, "N(t) = {nt}, N(0) = {n0}");
         }
         assert!((quench.density(&model1, 0, 0, 0.0) - state.density(&model0, 0, 0)).abs() < 1e-14);
+    }
+
+    /// The real-time density matrix: without a quench it stays at the
+    /// thermal one, its diagonal carries the densities and its trace the
+    /// conserved particle number.
+    #[test]
+    fn evolution_density_matrix_stationary_and_conserved() {
+        let model0 = dimer(0.0);
+        let state = ThermalState::new(&model0, 4.0);
+        let thermal = state.density_matrix(&model0);
+        let still = RealTimeEvolution::new(&model0, &model0, 4.0);
+        let model1 = dimer(2.0);
+        let quench = RealTimeEvolution::new(&model0, &model1, 4.0);
+        let n0: f64 = (0..4).map(|a| thermal[4 * a + a]).sum();
+        for t in [0.0, 0.37, 1.1, 2.9] {
+            let rho = still.density_matrix(&model0, t);
+            for a in 0..4 {
+                for b in 0..4 {
+                    assert!((rho[4 * a + b] - Complex::new(thermal[4 * a + b], 0.0)).abs() < 1e-13);
+                }
+            }
+            let rho = quench.density_matrix(&model1, t);
+            let particles: f64 = (0..4).map(|a| rho[4 * a + a].re).sum();
+            assert!(
+                (particles - n0).abs() < 1e-13,
+                "N(t) = {particles}, N(0) = {n0}"
+            );
+            // Hermitian: the diagonal is real, the off-diagonal elements are conjugates
+            for a in 0..4 {
+                assert!(rho[4 * a + a].im.abs() < 1e-13);
+                for b in 0..4 {
+                    assert!((rho[4 * a + b] - rho[4 * b + a].conj()).abs() < 1e-13);
+                }
+            }
+            for i in 0..2 {
+                for s in 0..2 {
+                    let a = 2 * i + s;
+                    assert!((rho[4 * a + a].re - quench.density(&model1, i, s, t)).abs() < 1e-13);
+                }
+            }
+        }
+    }
+
+    /// The density matrix of a free quench of the dimer (`U = 0`, the
+    /// hopping `t -> t'`): every spin-orbital pair evolves with the
+    /// one-particle evolution operator, `rho (t) = u (t) rho_0 u (t)^dag`
+    /// with `u (t) = e^{ - i (h' - mu) t }`; the off-diagonal elements
+    /// are complex and their phases are checked against the one-particle
+    /// formula at several times.
+    #[test]
+    fn free_quench_density_matrix_matches_the_one_particle_evolution() {
+        let (t0, t1, mu, beta) = (-0.8, -0.5, 0.3, 4.0);
+        let model0 = HubbardModel::new(2, vec![0.0; 2], vec![(0, 1, t0)], vec![0.0; 2], mu);
+        let model1 = HubbardModel::new(2, vec![0.0; 2], vec![(0, 1, t1)], vec![0.0; 2], mu);
+        let evolution = RealTimeEvolution::new(&model0, &model1, beta);
+        // the one-particle evolution of h' - mu in the basis (symmetric, antisymmetric)
+        let f = |eps: f64| 1.0 / (1.0 + (beta * eps).exp());
+        for time in [0.0, 0.21, 0.8, 1.9, 3.3] {
+            let rho = evolution.density_matrix(&model1, time);
+            // the one-particle blocks per spin: u (t) = V diag (e^{ - i (t' - mu) t }, e^{ + i (t' + mu)... }) V^T
+            let (es, ea) = (
+                Complex::new(((t1 - mu) * time).cos(), -((t1 - mu) * time).sin()),
+                Complex::new(((-t1 - mu) * time).cos(), -((-t1 - mu) * time).sin()),
+            );
+            // u in the site basis: [[(es + ea)/2, (es - ea)/2], [(es - ea)/2, (es + ea)/2]]
+            let u = [
+                [0.5 * (es + ea), 0.5 * (es - ea)],
+                [0.5 * (es - ea), 0.5 * (es + ea)],
+            ];
+            for s in 0..2 {
+                // the thermal block per spin: f(h - mu)
+                let f0s = f(t0 - mu);
+                let f0a = f(-t0 - mu);
+                let r0 = [
+                    [0.5 * (f0s + f0a), 0.5 * (f0s - f0a)],
+                    [0.5 * (f0s - f0a), 0.5 * (f0s + f0a)],
+                ];
+                for a in 0..2 {
+                    for b in 0..2 {
+                        // (u r0 u^dag)_{a b} = sum_{c d} u_{a c} r0_{c d} conj (u_{b d})
+                        let mut x = Complex::ZERO;
+                        for c in 0..2 {
+                            for d in 0..2 {
+                                x += u[a][c] * r0[c][d] * u[b][d].conj();
+                            }
+                        }
+                        let got = rho[4 * (2 * a + s) + 2 * b + s];
+                        assert!((got - x).abs() < 1e-13, "t {time}: {got} against {x}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The retarded Green's function of the isolated atom after a quench
+    /// of `U`: the state is a mixture of the four states of `K_0`,
+    ///
+    /// ```text
+    /// G^R (t, 0) = - i theta (t) [ (w_0 + w_up) e^{ - i (eps - mu) t } + (w_down + w_updown) e^{ - i (eps - mu + U_1) t } ],
+    /// ```
+    ///
+    /// with the thermal weights `w` of `K_0`; the stationary case is the
+    /// closed form of the isolated Hubbard atom.
+    #[test]
+    fn retarded_green_of_the_atom_after_a_quench() {
+        let (eps, mu, u0, u1, beta) = (-0.3, 0.2, 1.4, 0.7, 5.0);
+        let model0 = HubbardModel::new(1, vec![eps], vec![], vec![u0], mu);
+        let model1 = HubbardModel::new(1, vec![eps], vec![], vec![u1], mu);
+        let evolution = RealTimeEvolution::new(&model0, &model1, beta);
+        let z = 1.0 + 2.0 * (-beta * (eps - mu)).exp() + (-beta * (2.0 * (eps - mu) + u0)).exp();
+        let (w0, w1) = (1.0 / z, (-beta * (eps - mu)).exp() / z);
+        let w2 = (-beta * (2.0 * (eps - mu) + u0)).exp() / z;
+        for t in [0.0, 0.21, 0.8, 1.9, 3.3] {
+            let phase = |energy: f64| Complex::new((energy * t).cos(), -(energy * t).sin());
+            let exact = -Complex::new(0.0, 1.0)
+                * (phase(eps - mu).scale(w0 + w1) + phase(eps - mu + u1).scale(w1 + w2));
+            let got = evolution.green_retarded(&model1, 0, 0, t, 0.0);
+            assert!((got - exact).abs() < 1e-13, "t {t}: {got} against {exact}");
+        }
+        // the equal-time anticommutator, and the vanishing beyond the diagonal
+        let equal = evolution.green_retarded(&model1, 0, 0, 1.1, 1.1);
+        assert!((equal + Complex::new(0.0, 1.0)).abs() < 1e-14);
+        let beyond = evolution.green_retarded(&model1, 0, 0, 1.1, 1.2);
+        assert!((beyond - Complex::ZERO).abs() == 0.0);
+    }
+
+    /// The retarded Green's function of a free quench of the dimer
+    /// (`U = 0`, the hopping `t -> t'`): every spin-orbital pair follows
+    /// the one-particle evolution operator,
+    ///
+    /// ```text
+    /// G^R (t, t') = - i theta (t - t') [ e^{ - i (h' - mu) (t - t') } ]_ab,
+    /// ```
+    ///
+    /// checked on both triangles at several pairs of times.
+    #[test]
+    fn free_quench_retarded_green_matches_the_one_particle_evolution() {
+        let (t0, t1, mu, beta) = (-0.8, -0.5, 0.3, 4.0);
+        let model0 = HubbardModel::new(2, vec![0.0; 2], vec![(0, 1, t0)], vec![0.0; 2], mu);
+        let model1 = HubbardModel::new(2, vec![0.0; 2], vec![(0, 1, t1)], vec![0.0; 2], mu);
+        let evolution = RealTimeEvolution::new(&model0, &model1, beta);
+        let tps = [3.1, 1.9, 1.1, 0.8, 0.21, 0.0];
+        for t in [0.21, 0.8, 1.9, 3.3] {
+            for a in 0..4 {
+                for b in 0..4 {
+                    let got = evolution.green_retarded_values(&model1, a, b, t, &tps);
+                    for (i, &tp) in tps.iter().enumerate() {
+                        let expected = if tp > t {
+                            Complex::ZERO
+                        } else {
+                            let tau = t - tp;
+                            let (site_a, site_b) = (a / 2, b / 2);
+                            let same_spin = a % 2 == b % 2;
+                            if !same_spin {
+                                Complex::ZERO
+                            } else {
+                                // e^{ - i (h' - mu) tau } in the basis (symmetric, antisymmetric)
+                                let (es, ea) = (
+                                    Complex::new(((t1 - mu) * tau).cos(), -((t1 - mu) * tau).sin()),
+                                    Complex::new(
+                                        ((-t1 - mu) * tau).cos(),
+                                        -((-t1 - mu) * tau).sin(),
+                                    ),
+                                );
+                                let u = [
+                                    [0.5 * (es + ea), 0.5 * (es - ea)],
+                                    [0.5 * (es - ea), 0.5 * (es + ea)],
+                                ];
+                                -Complex::new(0.0, 1.0) * u[site_a][site_b]
+                            }
+                        };
+                        assert!(
+                            (got[i] - expected).abs() < 1e-13,
+                            "t {t}, t' {tp}, a {a}, b {b}: {} against {expected}",
+                            got[i]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The Lehmann poles of the stationary isolated Hubbard atom: the two
+    /// poles `eps - mu` and `eps - mu + U` with the weights
+    /// `1 - n_-sigma` and `n_-sigma`, and their sum `1`.
+    #[test]
+    fn poles_of_the_isolated_atom() {
+        let (eps, mu, u, beta) = (-0.3, 0.2, 1.4, 5.0);
+        let model = HubbardModel::new(1, vec![eps], vec![], vec![u], mu);
+        let state = ThermalState::new(&model, beta);
+        let n = state.density(&model, 0, 1);
+        let mut poles = RealTimeEvolution::new(&model, &model, beta).poles(&model, 0);
+        poles.sort_by(|x, y| x.0.partial_cmp(&y.0).expect("ordered"));
+        assert_eq!(poles.len(), 2);
+        assert!((poles[0].0 - (eps - mu)).abs() < 1e-12);
+        assert!((poles[0].1 - (1.0 - n)).abs() < 1e-12);
+        assert!((poles[1].0 - (eps - mu + u)).abs() < 1e-12);
+        assert!((poles[1].1 - n).abs() < 1e-12);
+    }
+
+    /// Two sites without a hopping, the on-site `U` and the bond
+    /// `V n_1 n_2`: the sixteen occupation patterns carry the energies
+    /// `sum_i eps_i n_i + U sum_i n_{i up} n_{i down} + V n_1 n_2 - mu N`,
+    /// and the densities and the double occupancies of the thermal state
+    /// follow from their Boltzmann weights. The free solution holds for
+    /// `U = V = 0` alone: at `U = 0` with a bond the ED is not free.
+    #[test]
+    fn two_sites_with_a_bond_match_the_analytic_levels() {
+        let (eps1, eps2, u, v, mu, beta) = (0.2, -0.3, 0.9, 1.1, 0.1, 4.0);
+        let model =
+            HubbardModel::new(2, vec![eps1, eps2], vec![], vec![u; 2], mu).with_v(vec![(0, 1, v)]);
+        // the analytic weights of the sixteen patterns
+        let mut z = 0.0;
+        let mut density = [0.0f64; 4];
+        let mut double = [0.0f64; 2];
+        for state in 0..16u32 {
+            let occ = |a: usize| ((state >> a) & 1) as f64;
+            let e = eps1 * (occ(0) + occ(1))
+                + eps2 * (occ(2) + occ(3))
+                + u * (occ(0) * occ(1) + occ(2) * occ(3))
+                + v * (occ(0) + occ(1)) * (occ(2) + occ(3))
+                - mu * state.count_ones() as f64;
+            let w = (-beta * e).exp();
+            z += w;
+            for (a, value) in density.iter_mut().enumerate() {
+                *value += w * occ(a);
+            }
+            double[0] += w * occ(0) * occ(1);
+            double[1] += w * occ(2) * occ(3);
+        }
+        let state = ThermalState::new(&model, beta);
+        for i in 0..2 {
+            for s in 0..2 {
+                let exact = density[2 * i + s] / z;
+                assert!((state.density(&model, i, s) - exact).abs() < 1e-13);
+            }
+            assert!((state.double_occupancy(&model, i) - double[i] / z).abs() < 1e-13);
+        }
+        // at U = 0 the bond still correlates: not the free solution
+        let bonded = HubbardModel::new(2, vec![eps1, eps2], vec![], vec![0.0; 2], mu)
+            .with_v(vec![(0, 1, v)]);
+        let free = 1.0 / (1.0 + (beta * (eps1 - mu)).exp());
+        let n_bonded = ThermalState::new(&bonded, beta).density(&bonded, 0, 0);
+        assert!((n_bonded - free).abs() > 1e-3);
+        // U = V = 0: the free solution
+        let free_model =
+            HubbardModel::new(2, vec![eps1, eps2], vec![], vec![0.0; 2], mu).with_v(vec![]);
+        let free_state = ThermalState::new(&free_model, beta);
+        let rho = free_state.density_matrix(&free_model);
+        for i in 0..2 {
+            for s in 0..2 {
+                let a = 2 * i + s;
+                assert!(
+                    (rho[4 * a + a] - 1.0 / (1.0 + (beta * ([eps1, eps2][i] - mu)).exp())).abs()
+                        < 1e-14
+                );
+            }
+        }
+        let evolution = RealTimeEvolution::new(&free_model, &free_model, beta);
+        for t in [0.0, 0.37, 1.1] {
+            let got = evolution.green_retarded(&free_model, 0, 0, t, 0.0);
+            let exact = -Complex::new(0.0, 1.0)
+                * Complex::new(((eps1 - mu) * t).cos(), -((eps1 - mu) * t).sin());
+            assert!((got - exact).abs() < 1e-14, "t {t}: {got} against {exact}");
+        }
     }
 }
