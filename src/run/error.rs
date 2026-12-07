@@ -39,6 +39,9 @@ pub enum RunError {
 
     /// The output directory could not be created.
     Io(String),
+
+    /// An observable could not be produced (the message names it).
+    Observable(String),
 }
 
 impl Display for RunError {
@@ -56,6 +59,7 @@ impl Display for RunError {
             RunError::Driver(err) => write!(f, "{err}"),
             RunError::Output(err) => write!(f, "{err}"),
             RunError::Io(message) => write!(f, "{message}"),
+            RunError::Observable(message) => write!(f, "observable: {message}"),
         }
     }
 }

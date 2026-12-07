@@ -19,6 +19,7 @@ use crate::greens::GreenSet;
 use crate::model::Lattice;
 use crate::run::RunError;
 use crate::run::RunReport;
+use crate::run::observables::ObservableInput;
 
 use crate::observables::{cell_particle_number, current_peierls, current_plain, drift};
 use crate::observables::{occupation, potential_energy, total_kinetic_energy};
@@ -26,6 +27,7 @@ use crate::observables::{occupation, potential_energy, total_kinetic_energy};
 use crate::run::approximation::LatticeApproximation;
 use crate::run::execute::{drive, one_shot};
 use crate::run::grid::LatticeGrid;
+use crate::run::observables::write_all;
 use crate::run::output::{components, prepare_dir, table};
 
 /// The equilibrium particle number per cell of the Matsubara slot.
@@ -62,9 +64,11 @@ pub(super) fn run(config: &Config, log: &mut dyn FnMut(&LogEvent)) -> Result<Run
     let norm = if n_m > 0.0 { n_m } else { 1.0 };
     let mut n = Vec::new();
     let mut etot = Vec::new();
+    let mut e_pot = Vec::new();
     let mut density = Vec::new();
     let mut energies = Vec::new();
     let mut currents = Vec::new();
+    let mut sigma_h_series = Vec::new();
     for tstp in 0..=nt {
         let number = cell_particle_number(tstp, &lattice, &g);
         let sigma_h: Vec<DenseMat> = (0..nk)
@@ -82,9 +86,11 @@ pub(super) fn run(config: &Config, log: &mut dyn FnMut(&LogEvent)) -> Result<Run
             beta,
             dt,
         );
+        sigma_h_series.push(sigma_h);
         let t = tstp as f64 * dt;
         n.push(number);
         etot.push(ekin + epot);
+        e_pot.push(epot);
         let mut row = vec![t];
         row.extend((0..nk).map(|k| {
             (0..spins)
@@ -122,11 +128,36 @@ pub(super) fn run(config: &Config, log: &mut dyn FnMut(&LogEvent)) -> Result<Run
         &["t", "j_plain", "j_peierls"],
         currents,
     )?);
+    let (observable_files, double_occupancy_total_rows) = write_all(
+        &dir,
+        &config.observables,
+        &ObservableInput {
+            g: &g,
+            sigma: &sigma,
+            sigma_h: &sigma_h_series,
+            nt,
+            dt,
+            beta: config.solver.beta,
+            order: config.solver.order,
+            accuracy: drift(&n, 0, norm),
+            sites: 1,
+            orb: lattice.n_site_orbitals(),
+            lattice: Some(&lattice),
+            h_phys: None,
+            phonons: None,
+            a_field: &grid.a_field,
+            e_pot: &e_pot,
+            uniform_u: &|t| lattice.uniform_hubbard_u(t),
+            phonon_field: &[],
+        },
+    )?;
+    files.extend(observable_files);
     files.extend(components(&dir, &config.output, &g, dt, dtau)?);
     Ok(RunReport {
         files,
         n_matsubara: n_m,
         drift_n: drift(&n, 0, norm),
         drift_e: drift(&etot, 0, norm),
+        double_occupancy_total_rows,
     })
 }

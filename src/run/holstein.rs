@@ -8,25 +8,33 @@
 //! The run of a Holstein lattice with the Migdal self-energy
 //! (`[holstein]`) and of a Hubbard-Holstein lattice with the second Born
 //! and the Migdal parts (`[hubbard-holstein]`): the phonon observables
-//! and the energies per cell (`docs/theory/migdal.md`, section 5).
+//! and the energies per cell (`docs/theory/migdal.md`, section 5);
+//! `density.txt` carries the occupation of every k point and of the
+//! cell, as the one of the `lattice` table.
 
 use kadanoffbaym::types::MATSUBARA;
 
+use kadanoffbaym::observables::correlation_energy;
+
 use crate::config::Config;
 use crate::driver::LogEvent;
-use crate::greens::GreenSet;
+use crate::greens::{GreenSet, KPointIdx};
 use crate::model::Holstein;
 use crate::run::RunError;
 use crate::run::RunReport;
+use crate::run::observables::ObservableInput;
 use crate::sigma::{KPointHubbardHolstein, KPointMigdal};
 
-use crate::observables::{cell_particle_number, current_peierls, current_plain, drift};
+use crate::observables::{cell_particle_number, current_peierls, current_plain, drift, occupation};
 use crate::observables::{interaction_energy, momentum_fluctuation, phonon_energy, phonon_number};
 use crate::observables::{potential_energy, total_kinetic_energy};
 
 use crate::run::execute::{drive, one_shot};
 use crate::run::grid::LatticeGrid;
+use crate::run::observables::write_all;
 use crate::run::output::{components, prepare_dir, table};
+
+use crate::greens::SPIN;
 
 /// The phonon observables of a solved Migdal part at the library step
 /// `tstp`, per cell: `(n, x, p, n_ph, e_0, e_ep, e_ph)`, the particle
@@ -80,8 +88,30 @@ fn phonons(
 /// `[holstein]`).
 type Step = [f64; 8];
 
+/// The approximation of a Holstein run; the Migdal part is kept alive
+/// until the phonon observables are written. Both variants are on the
+/// heap: the two approximations differ in size.
+enum Part {
+    /// The Migdal self-energy alone (`holstein`).
+    Migdal(Box<KPointMigdal>),
+
+    /// The second Born part and the Migdal part (`hubbard-holstein`).
+    HubbardHolstein(Box<KPointHubbardHolstein>),
+}
+
+impl Part {
+    /// The solved Migdal part.
+    fn migdal(&self) -> &KPointMigdal {
+        match self {
+            Part::Migdal(migdal) => migdal.as_ref(),
+            Part::HubbardHolstein(hh) => hh.migdal(),
+        }
+    }
+}
+
 /// The run of the `holstein` table (`migdal`) and of the
-/// `hubbard-holstein` table (`2b+migdal` with `hubbard`).
+/// `hubbard-holstein` table (`2b+migdal`, or `2b+migdal+cross` with the
+/// cross diagram, with `hubbard`).
 pub(super) fn run(
     config: &Config,
     hubbard: bool,
@@ -105,54 +135,99 @@ pub(super) fn run(
     let nk = grid.lattice.nk();
     let with_part =
         |s: [f64; 7], e_u: f64| -> Step { [s[0], s[1], s[2], s[3], s[4], e_u, s[5], s[6]] };
-    let (n_m, series) = if hubbard {
-        // the second Born part and the Migdal part together
-        let mut hh = KPointHubbardHolstein::new(&model, nt, dt);
-        drive(
-            &grid.ctx(&config.solver),
-            &mut hh,
-            g0.as_mut(),
-            &mut g,
-            &mut sigma,
-            log,
-        )?;
-        let (born, migdal) = (hh.born(), hh.migdal());
-        let n_m = cell_particle_number(MATSUBARA, &grid.lattice, &g);
-        let series: Vec<Step> = (0..=nt)
-            .map(|tstp| {
-                let sigma_h: Vec<_> = (0..nk)
-                    .flat_map(|k| (0..2).map(move |spin| (k, spin)))
-                    .map(|(k, spin)| born.sigma_at(tstp, k, spin).clone())
-                    .collect();
-                let e_u = potential_energy(
-                    tstp,
-                    &grid.lattice,
-                    &g,
-                    hh.sigma_born(),
-                    &sigma_h,
-                    &grid.grid.integ,
-                    beta,
-                    dt,
-                );
-                with_part(phonons(tstp, &grid, &model, &g, migdal), e_u)
-            })
-            .collect();
-        (n_m, series)
+    let mut part = if hubbard {
+        let cross = config.approximation() == "2b+migdal+cross";
+        Part::HubbardHolstein(Box::new(if cross {
+            KPointHubbardHolstein::with_cross(&model, nt, dt)
+        } else {
+            KPointHubbardHolstein::new(&model, nt, dt)
+        }))
     } else {
-        let mut migdal = KPointMigdal::new(&model, nt, dt);
-        drive(
-            &grid.ctx(&config.solver),
-            &mut migdal,
-            g0.as_mut(),
-            &mut g,
-            &mut sigma,
-            log,
-        )?;
-        let n_m = cell_particle_number(MATSUBARA, &grid.lattice, &g);
-        let series: Vec<Step> = (0..=nt)
-            .map(|tstp| with_part(phonons(tstp, &grid, &model, &g, &migdal), 0.0))
-            .collect();
-        (n_m, series)
+        Part::Migdal(Box::new(KPointMigdal::new(&model, nt, dt)))
+    };
+    // the instantaneous self-energy of the second Born part per step, and
+    // the phonon field `g_0 x`
+    let mut sigma_h_series = Vec::new();
+    let mut phonon_field = Vec::new();
+    let (n_m, series) = match &mut part {
+        Part::HubbardHolstein(hh) => {
+            // the second Born part and the Migdal part together
+            drive(
+                &grid.ctx(&config.solver),
+                hh.as_mut(),
+                g0.as_mut(),
+                &mut g,
+                &mut sigma,
+                log,
+            )?;
+            let (born, migdal) = (hh.born(), hh.migdal());
+            let n_m = cell_particle_number(MATSUBARA, &grid.lattice, &g);
+            let series: Vec<Step> = (0..=nt)
+                .map(|tstp| {
+                    let sigma_h: Vec<_> = (0..nk)
+                        .flat_map(|k| (0..2).map(move |spin| (k, spin)))
+                        .map(|(k, spin)| born.sigma_at(tstp, k, spin).clone())
+                        .collect();
+                    let e_u = potential_energy(
+                        tstp,
+                        &grid.lattice,
+                        &g,
+                        hh.sigma_born(),
+                        &sigma_h,
+                        &grid.grid.integ,
+                        beta,
+                        dt,
+                    );
+                    // the cross diagram of the order `U g^2` goes to the
+                    // Hubbard column as its Galitskii term
+                    // `1 / 2 Re Tr[ Sigma^{cross} G ]` minus one half of
+                    // `E_ep^{cross} = Re i sum_q w_q (D_q * Pi^{cross}_q)^< (t, t)`,
+                    // which the `e_ep` column already carries through the
+                    // total polarization: `Re Tr[ Sigma^{cross} G ] =
+                    // 2 E_U^{cross} + E_ep^{cross}` (`docs/theory/migdal.md`,
+                    // section 4.1)
+                    let e_cross = hh.sigma_cross().map_or(0.0, |sigma_cross| {
+                        (0..nk)
+                            .flat_map(|k| (0..SPIN).map(move |spin| (k, spin)))
+                            .map(|(k, spin)| {
+                                correlation_energy(
+                                    tstp,
+                                    g.get(KPointIdx(k), spin),
+                                    sigma_cross.get(KPointIdx(k), spin),
+                                    &grid.grid.integ,
+                                    beta,
+                                    dt,
+                                )
+                            })
+                            .sum::<f64>()
+                            * grid.lattice.weight()
+                            - 0.5 * migdal.extra_correlation_at(tstp)
+                    });
+                    sigma_h_series.push(sigma_h);
+                    phonon_field.push(migdal.field_at(tstp));
+                    with_part(phonons(tstp, &grid, &model, &g, migdal), e_u + e_cross)
+                })
+                .collect();
+            (n_m, series)
+        }
+        Part::Migdal(migdal) => {
+            drive(
+                &grid.ctx(&config.solver),
+                migdal.as_mut(),
+                g0.as_mut(),
+                &mut g,
+                &mut sigma,
+                log,
+            )?;
+            let n_m = cell_particle_number(MATSUBARA, &grid.lattice, &g);
+            let series: Vec<Step> = (0..=nt)
+                .map(|tstp| {
+                    phonon_field.push(migdal.as_ref().field_at(tstp));
+                    with_part(phonons(tstp, &grid, &model, &g, migdal.as_ref()), 0.0)
+                })
+                .collect();
+            (n_m, series)
+        }
     };
 
     // the total energy per cell
@@ -173,16 +248,24 @@ pub(super) fn run(
 
     let dir = prepare_dir(&config.output.dir)?;
     let mut files = Vec::new();
-    files.push(table(
-        &dir,
-        "density.txt",
-        &["t", "n_cell"],
-        series
-            .iter()
-            .enumerate()
-            .map(|(tstp, s)| vec![time(tstp), s[0]])
-            .collect(),
-    )?);
+    // `# t n_k0 ... n_cell`, as the file of the `lattice` table
+    let density: Vec<Vec<f64>> = (0..=nt)
+        .map(|tstp| {
+            let mut row = vec![time(tstp as usize)];
+            row.extend((0..nk).map(|k| {
+                (0..2)
+                    .map(|spin| occupation(tstp, &g, k, spin))
+                    .sum::<f64>()
+            }));
+            row.push(series[tstp as usize][0]);
+            row
+        })
+        .collect();
+    let mut density_header: Vec<String> = (0..nk).map(|k| format!("n_k{k}")).collect();
+    density_header.push("n_cell".to_string());
+    let mut labels: Vec<&str> = std::iter::once("t").collect();
+    labels.extend(density_header.iter().map(String::as_str));
+    files.push(table(&dir, "density.txt", &labels, density)?);
     files.push(table(
         &dir,
         "phonon.txt",
@@ -218,11 +301,39 @@ pub(super) fn run(
         &["t", "j_plain", "j_peierls"],
         currents,
     )?);
+    // the electronic potential energy `e_U` of Hubbard-Holstein (zero
+    // for `[holstein]`): the potential energy of the energy split
+    let e_pot: Vec<f64> = series.iter().map(|s| s[5]).collect();
+    let (observable_files, double_occupancy_total_rows) = write_all(
+        &dir,
+        &config.observables,
+        &ObservableInput {
+            g: &g,
+            sigma: &sigma,
+            sigma_h: &sigma_h_series,
+            phonon_field: &phonon_field,
+            nt,
+            dt,
+            beta: config.solver.beta,
+            order: config.solver.order,
+            accuracy: drift(&n, 0, norm),
+            sites: 1,
+            orb: grid.lattice.n_site_orbitals(),
+            lattice: Some(&grid.lattice),
+            h_phys: None,
+            phonons: Some(part.migdal()),
+            a_field: &grid.a_field,
+            e_pot: &e_pot,
+            uniform_u: &|_| None,
+        },
+    )?;
+    files.extend(observable_files);
     files.extend(components(&dir, &config.output, &g, dt, dtau)?);
     Ok(RunReport {
         files,
         n_matsubara: n_m,
         drift_n: drift(&n, 0, norm),
         drift_e: drift(&etot, 0, norm),
+        double_occupancy_total_rows,
     })
 }

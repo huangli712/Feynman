@@ -19,6 +19,7 @@ mod execute;
 mod grid;
 mod holstein;
 mod lattice;
+mod observables;
 mod output;
 
 pub use error::RunError;

@@ -50,7 +50,8 @@ impl Grid {
 
 /// The grid and the Hamiltonians of a cluster: `h` as the solvers
 /// receive it (with the chemical-potential shift) and `h_phys`, the
-/// physical one-particle Hamiltonian of the energy and the bond current.
+/// physical one-particle Hamiltonian of the energy and the bond current;
+/// both carry the Peierls phase of the pulse of the cluster, if any.
 pub(super) struct ClusterGrid {
     /// The grid.
     pub grid: Grid,
@@ -73,10 +74,12 @@ impl ClusterGrid {
             n_orb: cluster.n_site_orbitals(),
         };
         let mu = cluster.mu(-1.0);
+        // the Peierls phase of the cluster, when it carries a pulse
+        let a_field = cluster.vector_potential(solver.order, solver.nt, grid.hstep());
         let h = HamiltonianSet::from_fn(&grid.contour, layout, 1, |c, _, _| {
-            cluster.hamiltonian(c, mu)
+            cluster.hamiltonian_in_field(c, mu, &a_field)
         });
-        let h_phys = cluster.one_particle(&grid.contour);
+        let h_phys = cluster.one_particle_in_field(&grid.contour, &a_field);
         ClusterGrid {
             grid,
             h,

@@ -6,10 +6,11 @@
 //
 
 //! The run of a cluster and of a Kanamori cluster: the Hartree-Fock
-//! theory, the second Born approximation, GW, TPP or TPH (`hf` and `2b`
-//! for a Kanamori cluster) with the observables per site-orbital and
+//! theory, the second Born approximation, GW, TPP, TPH, FLEX and TOA
+//! (`hf` to `toa`) with the observables per site-orbital and
 //! the bond currents (`docs/theory/hf.md`, `born2.md`, `gw.md`,
-//! `kpoint_ladder.md`, `kanamori.md`, `spectrum.md`).
+//! `kpoint_ladder.md`, `kanamori.md`, `kanamori-third-order.md`,
+//! `spectrum.md`).
 
 use kadanoffbaym::linalg::DenseMat;
 use kadanoffbaym::observables::density_matrix;
@@ -20,12 +21,14 @@ use crate::driver::LogEvent;
 use crate::greens::KPointIdx;
 use crate::run::RunError;
 use crate::run::RunReport;
+use crate::run::observables::ObservableInput;
 
-use crate::observables::{bond_currents, drift, energy, particle_number, spin_density};
+use crate::observables::{bond_currents, drift, energy, orbital_density, particle_number};
 
 use crate::run::approximation::ClusterApproximation;
 use crate::run::execute::{drive, one_shot};
 use crate::run::grid::ClusterGrid;
+use crate::run::observables::write_all;
 use crate::run::output::{components, prepare_dir, table};
 
 /// The run of the `cluster` table (the Kanamori names with `kanamori`).
@@ -62,10 +65,12 @@ pub(super) fn run(
     let norm = if n_m > 0.0 { n_m } else { 1.0 };
     let mut n = Vec::new();
     let mut etot = Vec::new();
+    let mut e_pot = Vec::new();
     let mut density = Vec::new();
     let mut energies = Vec::new();
     let mut currents = Vec::new();
     let mut bonds = None;
+    let mut sigma_h_series = Vec::new();
     for tstp in 0..=nt {
         let rho = density_matrix(gb, tstp);
         let sigma_h: DenseMat = approx.sigma_at(tstp).clone();
@@ -80,12 +85,14 @@ pub(super) fn run(
             beta,
             dt,
         );
+        sigma_h_series.push(vec![sigma_h]);
         let t = tstp as f64 * dt;
         let number = particle_number(&rho);
         n.push(number);
         etot.push(e);
+        e_pot.push(epot);
         let mut row = vec![t];
-        row.extend((0..n_orb).map(|i| spin_density(&rho, i)));
+        row.extend((0..n_orb).map(|i| orbital_density(&rho, i)));
         density.push(row);
         energies.push(vec![t, ekin, epot, e]);
         // the currents of the bonds of the cluster, in the order of the
@@ -121,11 +128,36 @@ pub(super) fn run(
         let labels: Vec<&str> = header.iter().map(String::as_str).collect();
         files.push(table(&dir, "current.txt", &labels, currents)?);
     }
+    let (observable_files, double_occupancy_total_rows) = write_all(
+        &dir,
+        &config.observables,
+        &ObservableInput {
+            g: &g,
+            sigma: &sigma,
+            sigma_h: &sigma_h_series,
+            nt,
+            dt,
+            beta: config.solver.beta,
+            order: config.solver.order,
+            accuracy: drift(&n, 0, norm),
+            sites: cluster.n_sites(),
+            orb: cluster.n_orb(),
+            lattice: None,
+            h_phys: Some(&grid.h_phys),
+            phonons: None,
+            a_field: &[],
+            e_pot: &e_pot,
+            uniform_u: &|t| cluster.uniform_hubbard_u(t),
+            phonon_field: &[],
+        },
+    )?;
+    files.extend(observable_files);
     files.extend(components(&dir, &config.output, &g, dt, dtau)?);
     Ok(RunReport {
         files,
         n_matsubara: n_m,
         drift_n: drift(&n, 0, norm),
         drift_e: drift(&etot, 0, norm),
+        double_occupancy_total_rows,
     })
 }

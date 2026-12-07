@@ -1,0 +1,1474 @@
+//
+// Project : QuYuan (曲院)
+// File    : src/run/observables.rs
+// Author  : Li Huang (email: huangli at caep.cn)
+// Purpose : the observable registry of a run
+//
+
+//! The observable registry of a run (`docs/acceptance/v2-contracts.md`,
+//! sections 1 and 4): the enabled observables of `[observables]` in the
+//! order of the list, written after the files of the model and before
+//! the component files of `[output]`. Every observable is
+//! post-processing of the solved `G` and `Sigma` through
+//! `crate::observables`; an observable that cannot be evaluated fails
+//! the run with a diagnostic that names it instead of writing its file.
+
+use std::path::Path;
+
+use kadanoffbaym::linalg::DenseMat;
+use kadanoffbaym::types::{ContourGreen, TimeFunction};
+use kadanoffbaym::weights::Integrator;
+
+use kadanoffbaym::observables::density_matrix;
+
+use crate::config::{ObservableKind, ObservableSpec, Observables, WignerSpec};
+use crate::greens::{GreenSet, KPointIdx};
+use crate::model::Lattice;
+use crate::observables::Spectrum;
+use crate::run::RunError;
+use crate::sigma::KPointMigdal;
+
+use crate::greens::{SPIN, cluster_index};
+
+use crate::observables::{
+    cell_double_occupancy, conductivity, continuity_series, diamagnetic, dos_rows, dos_t_rows,
+    double_occupancy, double_occupancy_total, effective_temperature, fdt_peaks, frequencies,
+    hf_potential_energy, hf_potential_energy_k, kinetic_energy_k, kinetic_energy_site,
+    ldos_rows_cluster, ldos_rows_lattice, mode_occupation, momentum_fluctuation, occupation,
+    pes_spectrum, phonon_spectrum_rows, quasiparticle, quasiparticle_cluster, response,
+    spectral_function, spin_density, tr_arpes_rows, wigner, wigner_two_sided, within,
+};
+
+use crate::output::write_table;
+
+/// The solved input of the observables of a run.
+pub(super) struct ObservableInput<'a> {
+    /// The solved Green's functions of the output.
+    pub g: &'a GreenSet,
+
+    /// The two-time self-energy of the output; the Wigner transform of
+    /// its retarded component is `Sigma^R (omega)`.
+    pub sigma: &'a GreenSet,
+
+    /// The instantaneous self-energy `Sigma^HF` of the library steps
+    /// `0..=nt`, for the energy split: the dense block of a cluster, the
+    /// blocks `(k, spin)` of a lattice-type model (those of the second
+    /// Born part for Hubbard-Holstein); empty for a Holstein run.
+    pub sigma_h: &'a [Vec<DenseMat>],
+
+    /// The number of real-time steps.
+    pub nt: i64,
+
+    /// The real-time step.
+    pub dt: f64,
+
+    /// The inverse temperature of the run, the starting point of the
+    /// FDT fit.
+    pub beta: f64,
+
+    /// The order of the Gregory weights of the run, for the continuity
+    /// residual.
+    pub order: i64,
+
+    /// The particle-number drift of the run (`run.drift_n`): the accuracy
+    /// of an occupation for the FDT fit.
+    pub accuracy: f64,
+
+    /// The sites of a cluster; a lattice has one cell.
+    pub sites: usize,
+
+    /// The orbitals per site.
+    pub orb: usize,
+
+    /// The lattice of a lattice-type model (`None` for a cluster).
+    pub lattice: Option<&'a Lattice>,
+
+    /// The physical one-particle Hamiltonian of a cluster (`None` for a
+    /// lattice-type model).
+    pub h_phys: Option<&'a TimeFunction>,
+
+    /// The solved Migdal part of a Holstein run: the read-only access to
+    /// the phonon propagators `D_q` (`None` for the other models).
+    pub phonons: Option<&'a KPointMigdal>,
+
+    /// The vector potential `A(t)` on the KB steps of a lattice-type
+    /// model, for the optical response; empty for a cluster.
+    pub a_field: &'a [f64],
+
+    /// The potential energy `e_pot` of the library steps `0..=nt`, for
+    /// the total double occupancy and the energy split; empty for a
+    /// Holstein run (the electronic part `e_U` for Hubbard-Holstein).
+    pub e_pot: &'a [f64],
+
+    /// The instantaneous interaction when it is a uniform, non-zero
+    /// on-site `U` alone (`Cluster::uniform_hubbard_u`,
+    /// `Lattice::uniform_hubbard_u`), `None` at every time otherwise.
+    pub uniform_u: &'a dyn Fn(f64) -> Option<f64>,
+
+    /// The phonon field `g_0 x`, the instantaneous self-energy of a
+    /// Holstein run, on the library steps `0..=nt`
+    /// (`KPointMigdal::field_at`); empty for the other models.
+    pub phonon_field: &'a [f64],
+}
+
+/// Writes the files of the enabled observables into `dir` and returns
+/// their names in the order of the list with the number of rows of the
+/// total double occupancy (`None` when that observable is not enabled);
+/// nothing is written when no observable is enabled.
+pub(super) fn write_all(
+    dir: &Path,
+    observables: &Observables,
+    input: &ObservableInput,
+) -> Result<(Vec<String>, Option<usize>), RunError> {
+    let mut files = Vec::new();
+    let mut total_rows = None;
+    for spec in &observables.list {
+        let (names, rows) = write_one(dir, spec, input)?;
+        files.extend(names.into_iter().map(str::to_string));
+        total_rows = rows.or(total_rows);
+    }
+    Ok((files, total_rows))
+}
+
+/// The files of one observable and the number of rows of the total double
+/// occupancy (`Some(0)` and no file when `U = 0` at every step).
+type Written = (Vec<&'static str>, Option<usize>);
+
+/// The rows of a table.
+type Rows = Vec<Vec<f64>>;
+
+/// Writes the files of one observable: their names in the order of the
+/// report, and the number of rows of the total double occupancy.
+fn write_one(
+    dir: &Path,
+    spec: &ObservableSpec,
+    input: &ObservableInput,
+) -> Result<Written, RunError> {
+    let kind = spec.kind;
+    let (header, rows) = match kind {
+        ObservableKind::DoubleOccupancyTotal => {
+            let rows = double_occupancy_total_rows(input);
+            let names = if rows.is_empty() {
+                Vec::new()
+            } else {
+                write_table(&dir.join(kind.file()), &["t", "d_U"], &rows)?;
+                vec![kind.file()]
+            };
+            return Ok((names, Some(rows.len())));
+        }
+        ObservableKind::FdtTemperature => {
+            let (peaks, rows) = fdt_file_rows(input, parameters(spec)?)?;
+            write_table(&dir.join("fdt.txt"), &["t", "T_eff", "mu", "n_fit"], &rows)?;
+            write_table(
+                &dir.join("fdt_peaks.txt"),
+                &["t", "eps", "height", "occupation"],
+                &peaks,
+            )?;
+            return Ok((vec!["fdt.txt", "fdt_peaks.txt"], None));
+        }
+        ObservableKind::EnergyTerms => {
+            let (kinetic, name, header, split) = energy_terms_file_rows(input)?;
+            write_table(&dir.join(name), &header, &kinetic)?;
+            write_table(
+                &dir.join("energy_split.txt"),
+                &["t", "e_h", "e_corr"],
+                &split,
+            )?;
+            return Ok((vec![name, "energy_split.txt"], None));
+        }
+        ObservableKind::SpinDensity => spin_density_rows(input),
+        ObservableKind::DoubleOccupancy => double_occupancy_rows(input),
+        ObservableKind::MomentumDensity => momentum_density_rows(input)?,
+        ObservableKind::Ldos => ldos_file_rows(input, parameters(spec)?)?,
+        ObservableKind::Dos => dos_file_rows(input, parameters(spec)?),
+        ObservableKind::Quasiparticle => quasiparticle_file_rows(input, parameters(spec)?)?,
+        ObservableKind::Continuity => continuity_file_rows(input)?,
+        ObservableKind::TrArpes => tr_arpes_file_rows(input, spec)?,
+        ObservableKind::SelfEnergy => self_energy_file_rows(input, spec)?,
+        ObservableKind::TrPes => tr_pes_file_rows(input, spec)?,
+        ObservableKind::DosTime => dos_t_file_rows(input, parameters(spec)?)?,
+        ObservableKind::PhononOccupation => phonon_occupation_file_rows(input)?,
+        ObservableKind::PhononFluctuation => phonon_fluctuation_file_rows(input)?,
+        ObservableKind::PhononSpectrum => phonon_spectrum_file_rows(input, parameters(spec)?)?,
+        ObservableKind::OpticalConductivity => {
+            optical_conductivity_file_rows(input, parameters(spec)?)?
+        }
+    };
+    write_table(&dir.join(kind.file()), &header, &rows)?;
+    Ok((vec![kind.file()], None))
+}
+
+/// The Wigner parameters of an observable with a sub-table; the
+/// configuration rejects the observable without them before the run.
+fn parameters(spec: &ObservableSpec) -> Result<&WignerSpec, RunError> {
+    spec.wigner
+        .as_ref()
+        .ok_or_else(|| RunError::Observable(format!("`{}` needs its parameters", spec.kind.name())))
+}
+
+/// The blocks of the model: the dense block of a cluster, the spin
+/// blocks `(k, spin)` of a lattice-type model.
+fn blocks<'a>(input: &'a ObservableInput<'a>) -> Vec<&'a ContourGreen> {
+    if input.lattice.is_none() {
+        return vec![input.g.get(KPointIdx(0), 0)];
+    }
+    (0..input.g.n_points())
+        .flat_map(|k| (0..SPIN).map(move |spin| (k, spin)))
+        .map(|(k, spin)| input.g.get(KPointIdx(k), spin))
+        .collect()
+}
+
+/// The spectral functions of the blocks of the model at the probe step
+/// `t`, with the window `window` and the padded length `nfft`.
+fn spectra(input: &ObservableInput, t: i64, window: usize, nfft: usize) -> Vec<Spectrum> {
+    blocks(input)
+        .iter()
+        .map(|gb| spectral_function(gb, t, window, nfft, input.dt))
+        .collect()
+}
+
+/// The rows of `ldos.txt`: `# omega site orb A` (the spin sum per
+/// site-orbital of the dense block) for a cluster, `# omega orb A` (the
+/// k average of the spin blocks) for a lattice-type model.
+fn ldos_file_rows(
+    input: &ObservableInput,
+    w: &WignerSpec,
+) -> Result<(Vec<&'static str>, Vec<Vec<f64>>), RunError> {
+    let spectra = spectra(input, w.t[0], w.window, w.nfft);
+    match input.lattice {
+        None => Ok((
+            vec!["omega", "site", "orb", "A"],
+            ldos_rows_cluster(&spectra[0], input.sites, input.orb, w.omega_max),
+        )),
+        Some(lattice) => Ok((
+            vec!["omega", "orb", "A"],
+            ldos_rows_lattice(&spectra, lattice.weight(), w.omega_max),
+        )),
+    }
+}
+
+/// The rows of `dos.txt`: `# omega A`, the trace of the spectra with
+/// the weight `1 / N` of a lattice.
+fn dos_file_rows(input: &ObservableInput, w: &WignerSpec) -> (Vec<&'static str>, Vec<Vec<f64>>) {
+    let weight = input.lattice.map_or(1.0, Lattice::weight);
+    (
+        vec!["omega", "A"],
+        dos_rows(
+            &spectra(input, w.t[0], w.window, w.nfft),
+            weight,
+            w.omega_max,
+        ),
+    )
+}
+
+/// The rows of `quasiparticle.txt`: for a lattice with a single orbital
+/// `# t k spin Z ReSigma ImSigma` at the spectral peak of every `(k,
+/// spin)` block; for a cluster `# t site eps height Z ReSigma ImSigma`
+/// at the probe step, one row per site-orbital `i` (the column `site`
+/// is the index `site * orb + o`): the peak and the height of the spin
+/// sum of the local spectrum and the spin-averaged self-energy there
+/// (`quasiparticle_cluster`). `ReSigma` and `ImSigma` carry the
+/// instantaneous block `Sigma^inst` of the probe step next to the Wigner
+/// transform of the retarded two-time part; `Z` keeps the centered
+/// difference of the two-time part alone (`Sigma^inst` does not depend
+/// on the frequency).
+fn quasiparticle_file_rows(
+    input: &ObservableInput,
+    w: &WignerSpec,
+) -> Result<(Vec<&'static str>, Vec<Vec<f64>>), RunError> {
+    let Some(lattice) = input.lattice else {
+        return Ok(cluster_quasiparticle_rows(input, w));
+    };
+    let t = w.t[0];
+    let mut rows = Vec::new();
+    for k in 0..lattice.nk() {
+        for spin in 0..SPIN {
+            let s = spectral_function(
+                input.g.get(KPointIdx(k), spin),
+                t,
+                w.window,
+                w.nfft,
+                input.dt,
+            );
+            let sb = input.sigma.get(KPointIdx(k), spin);
+            let sigma = wigner(
+                1,
+                |a, b| sb.ret.block(sb.ret.idx(a, b)),
+                t,
+                w.window,
+                w.nfft,
+                input.dt,
+            );
+            let (_, z, re, im) = quasiparticle(&s, &sigma, 0, w.omega_max);
+            let inst = instantaneous(input, t, k, spin);
+            rows.push(vec![
+                t as f64 * input.dt,
+                k as f64,
+                spin as f64,
+                z,
+                re + inst,
+                im,
+            ]);
+        }
+    }
+    Ok((vec!["t", "k", "spin", "Z", "ReSigma", "ImSigma"], rows))
+}
+
+/// The rows of `quasiparticle.txt` of a cluster: the dense block and
+/// its self-energy at the probe step, one row per site-orbital.
+fn cluster_quasiparticle_rows(
+    input: &ObservableInput,
+    w: &WignerSpec,
+) -> (Vec<&'static str>, Vec<Vec<f64>>) {
+    let t = w.t[0];
+    let s = spectral_function(input.g.get(KPointIdx(0), 0), t, w.window, w.nfft, input.dt);
+    let sb = input.sigma.get(KPointIdx(0), 0);
+    // the dense block of the cluster, every site-orbital and spin
+    let sigma = wigner(
+        SPIN * input.sites * input.orb,
+        |a, b| sb.ret.block(sb.ret.idx(a, b)),
+        t,
+        w.window,
+        w.nfft,
+        input.dt,
+    );
+    let mut rows = Vec::new();
+    for i in 0..input.sites * input.orb {
+        let (eps, height, z, re, im) = quasiparticle_cluster(&s, &sigma, i, w.omega_max);
+        // the spin-averaged instantaneous block of the site-orbital
+        let a = SPIN * i;
+        let inst = input
+            .sigma_h
+            .get(t as usize)
+            .filter(|blocks| !blocks.is_empty())
+            .map_or(0.0, |blocks| {
+                0.5 * (blocks[0].get(a, a) + blocks[0].get(a + 1, a + 1)).re
+            });
+        rows.push(vec![
+            t as f64 * input.dt,
+            i as f64,
+            eps,
+            height,
+            z,
+            re + inst,
+            im,
+        ]);
+    }
+    (
+        vec!["t", "site", "eps", "height", "Z", "ReSigma", "ImSigma"],
+        rows,
+    )
+}
+
+/// The rows of `fdt_peaks.txt` and of `fdt.txt`: `# t eps height
+/// occupation`, one row per peak of the spectra of a probe step
+/// (`fdt_peaks`: the maxima of every diagonal element with the
+/// occupation of the lesser component there); `# t T_eff mu n_fit`, the
+/// least-squares temperature of the FDT over the resolvable peaks of
+/// all the diagonal elements, one row per probe step. A probe step
+/// without a determinable temperature fails the run and is named.
+fn fdt_file_rows(input: &ObservableInput, w: &WignerSpec) -> Result<(Rows, Rows), RunError> {
+    let mut peaks_rows = Vec::new();
+    let mut rows = Vec::new();
+    for &t in &w.t {
+        let a = spectra(input, t, w.window, w.nfft);
+        let less: Vec<Vec<DenseMat>> = blocks(input)
+            .iter()
+            .map(|gb| {
+                wigner_two_sided(
+                    gb.size1,
+                    |x, y, i, j| gb.get_less(x, y, i, j),
+                    t,
+                    w.window,
+                    w.nfft,
+                    input.dt,
+                )
+            })
+            .collect();
+        let peaks = fdt_peaks(&a, &less, w.omega_max);
+        for peak in &peaks {
+            peaks_rows.push(vec![
+                t as f64 * input.dt,
+                peak.eps,
+                peak.height,
+                peak.occupation,
+            ]);
+        }
+        let (t_eff, mu, n_fit) = effective_temperature(&peaks, input.beta, input.accuracy)
+            .map_err(|e| {
+                RunError::Observable(format!("fdt_temperature at the probe step {t}: {e}"))
+            })?;
+        rows.push(vec![t as f64 * input.dt, t_eff, mu, n_fit as f64]);
+    }
+    Ok((peaks_rows, rows))
+}
+
+/// The rows of `continuity.txt`: `# t site residual`, the continuity
+/// residual of every physical site of a cluster on every step.
+fn continuity_file_rows(
+    input: &ObservableInput,
+) -> Result<(Vec<&'static str>, Vec<Vec<f64>>), RunError> {
+    let Some(h) = input.h_phys else {
+        return Err(RunError::Observable(
+            "`continuity` is not defined for a lattice".to_string(),
+        ));
+    };
+    Ok((
+        vec!["t", "site", "residual"],
+        continuity_series(
+            input.g,
+            h,
+            input.sites,
+            input.orb,
+            input.nt,
+            input.dt,
+            input.order,
+        ),
+    ))
+}
+
+/// The instantaneous self-energy `Sigma^inst` of the k point `k` and
+/// the spin `spin` at the library step `t`: the recorded Hartree-Fock
+/// block (the electronic part) plus the phonon field `g_0 x`; zero when
+/// the run records neither.
+fn instantaneous(input: &ObservableInput, t: i64, k: usize, spin: usize) -> f64 {
+    let electronic = input
+        .sigma_h
+        .get(t as usize)
+        .filter(|blocks| !blocks.is_empty())
+        .map_or(0.0, |blocks| blocks[k * SPIN + spin].get(0, 0).re);
+    electronic + input.phonon_field.get(t as usize).copied().unwrap_or(0.0)
+}
+
+/// The rows of `self_energy.txt` for a lattice with a single orbital:
+/// `# t k omega ReSigma ImSigma`, the retarded self-energy
+/// `Sigma^R (k, omega, t) = Sigma^inst (t) + Sigma~^R_dyn (t, omega)` of
+/// the selected k points (every k point when `k` is absent) at every
+/// probe step: the instantaneous block of the probe step (the recorded
+/// Hartree-Fock block, the phonon field `g_0 x` included) and the Wigner
+/// transform of the retarded two-time part on the window of the
+/// sub-table, averaged over the spins.
+fn self_energy_file_rows(
+    input: &ObservableInput,
+    spec: &ObservableSpec,
+) -> Result<(Vec<&'static str>, Vec<Vec<f64>>), RunError> {
+    let Some(lattice) = input.lattice else {
+        return Err(RunError::Observable(
+            "`self_energy` is not defined for a cluster".to_string(),
+        ));
+    };
+    let w = parameters(spec)?;
+    let selected: Vec<usize> = if spec.ks.is_empty() {
+        (0..lattice.nk()).collect()
+    } else {
+        spec.ks.clone()
+    };
+    let mut rows = Vec::new();
+    for &t in &w.t {
+        let time = t as f64 * input.dt;
+        for &k in &selected {
+            assert!(
+                k < lattice.nk(),
+                "self_energy: the k point {k} is outside the {} k points of the model",
+                lattice.nk()
+            );
+            let inst = (0..SPIN)
+                .map(|spin| instantaneous(input, t, k, spin))
+                .sum::<f64>()
+                / SPIN as f64;
+            let mut dynamic = vec![(0.0, 0.0); w.nfft];
+            for spin in 0..SPIN {
+                let sb = input.sigma.get(KPointIdx(k), spin);
+                let sigma = wigner(
+                    1,
+                    |a, b| sb.ret.block(sb.ret.idx(a, b)),
+                    t,
+                    w.window,
+                    w.nfft,
+                    input.dt,
+                );
+                for (p, mat) in sigma.iter().enumerate() {
+                    let value = mat.get(0, 0);
+                    dynamic[p].0 += value.re / SPIN as f64;
+                    dynamic[p].1 += value.im / SPIN as f64;
+                }
+            }
+            for (p, omega) in frequencies(w.nfft, input.dt).into_iter().enumerate() {
+                if within(omega, w.omega_max) {
+                    rows.push(vec![
+                        time,
+                        k as f64,
+                        omega,
+                        inst + dynamic[p].0,
+                        dynamic[p].1,
+                    ]);
+                }
+            }
+        }
+    }
+    Ok((vec!["t", "k", "omega", "ReSigma", "ImSigma"], rows))
+}
+
+/// The rows of `tr_arpes.txt` for a lattice with a single orbital:
+/// `# t k omega A`, the spin-summed spectral function of the selected k
+/// points at every probe step.
+fn tr_arpes_file_rows(
+    input: &ObservableInput,
+    spec: &ObservableSpec,
+) -> Result<(Vec<&'static str>, Vec<Vec<f64>>), RunError> {
+    if input.lattice.is_none() {
+        return Err(RunError::Observable(
+            "`tr_arpes` is not defined for a cluster".to_string(),
+        ));
+    }
+    let w = parameters(spec)?;
+    let mut rows = Vec::new();
+    for &t in &w.t {
+        let spectra = spectra(input, t, w.window, w.nfft);
+        rows.extend(tr_arpes_rows(
+            &spectra,
+            &spec.ks,
+            t as f64 * input.dt,
+            w.omega_max,
+        ));
+    }
+    Ok((vec!["t", "k", "omega", "A"], rows))
+}
+
+/// The rows of `tr_pes.txt` for a lattice with a single orbital:
+/// `# t k omega I`, the spin sum of the photoemission intensity of the
+/// selected k points at every probe step (`observables::pes_spectrum`,
+/// the probe-weighted correlation function of the lesser component).
+fn tr_pes_file_rows(
+    input: &ObservableInput,
+    spec: &ObservableSpec,
+) -> Result<(Vec<&'static str>, Vec<Vec<f64>>), RunError> {
+    if input.lattice.is_none() {
+        return Err(RunError::Observable(
+            "`tr_pes` is not defined for a cluster".to_string(),
+        ));
+    }
+    let w = parameters(spec)?;
+    let mut rows = Vec::new();
+    for &t in &w.t {
+        let spectra: Vec<Spectrum> = (0..input.g.n_points())
+            .flat_map(|k| (0..SPIN).map(move |spin| (k, spin)))
+            .map(|(k, spin)| {
+                let gb = input.g.get(KPointIdx(k), spin);
+                pes_spectrum(
+                    |x, y| gb.get_less(x, y, 0, 0),
+                    t,
+                    w.window,
+                    w.nfft,
+                    input.dt,
+                )
+            })
+            .collect();
+        rows.extend(tr_arpes_rows(
+            &spectra,
+            &spec.ks,
+            t as f64 * input.dt,
+            w.omega_max,
+        ));
+    }
+    Ok((vec!["t", "k", "omega", "I"], rows))
+}
+
+/// The rows of `dos_t.txt`: `# t omega A`, the trace of the spectra at
+/// every probe step, with the weight `1 / N` of a lattice (one spectrum
+/// of weight `1` for a cluster); several orbitals per site are taken.
+fn dos_t_file_rows(
+    input: &ObservableInput,
+    w: &WignerSpec,
+) -> Result<(Vec<&'static str>, Vec<Vec<f64>>), RunError> {
+    let weight = input.lattice.map_or(1.0, Lattice::weight);
+    let mut rows = Vec::new();
+    for &t in &w.t {
+        let spectra = spectra(input, t, w.window, w.nfft);
+        rows.extend(dos_t_rows(
+            &spectra,
+            weight,
+            t as f64 * input.dt,
+            w.omega_max,
+        ));
+    }
+    Ok((vec!["t", "omega", "A"], rows))
+}
+
+/// The rows of `phonon_occupation.txt`: `# t q n_ph`, the phonon number
+/// of every mode at every step of a Holstein run.
+fn phonon_occupation_file_rows(
+    input: &ObservableInput,
+) -> Result<(Vec<&'static str>, Vec<Vec<f64>>), RunError> {
+    let Some(migdal) = input.phonons else {
+        return Err(RunError::Observable(
+            "`phonon_occupation` needs the phonon propagators of a Holstein model".to_string(),
+        ));
+    };
+    let model = migdal.model();
+    let mut rows = Vec::new();
+    for tstp in 0..=input.nt {
+        let t = tstp as f64 * input.dt;
+        for q in 0..model.nq() {
+            rows.push(vec![
+                t,
+                q as f64,
+                mode_occupation(tstp, migdal.phonon_at(q), model.omega(q), input.dt),
+            ]);
+        }
+    }
+    Ok((vec!["t", "q", "n_ph"], rows))
+}
+
+/// The rows of `phonon_spectrum.txt`: `# t q omega A`, the spectral
+/// function `- Im D~^R (omega) / pi` of every mode at every probe step,
+/// in the order of the steps and of the modes.
+fn phonon_spectrum_file_rows(
+    input: &ObservableInput,
+    w: &WignerSpec,
+) -> Result<(Vec<&'static str>, Vec<Vec<f64>>), RunError> {
+    let Some(migdal) = input.phonons else {
+        return Err(RunError::Observable(
+            "`phonon_spectrum` needs the phonon propagators of a Holstein model".to_string(),
+        ));
+    };
+    let model = migdal.model();
+    let mut rows = Vec::new();
+    for &t in &w.t {
+        let spectra: Vec<Spectrum> = (0..model.nq())
+            .map(|q| spectral_function(migdal.phonon_at(q), t, w.window, w.nfft, input.dt))
+            .collect();
+        rows.extend(phonon_spectrum_rows(
+            &spectra,
+            t as f64 * input.dt,
+            w.omega_max,
+        ));
+    }
+    Ok((vec!["t", "q", "omega", "A"], rows))
+}
+
+/// The rows of `phonon_fluctuation.txt`: `# t q x2 p2`, the second
+/// moments of the modes at every step of a Holstein run:
+/// `x2 = i D_q^< (t, t)`, the contribution of the mode to `< X_R^2 >`,
+/// and `p2 = < P_q P_{-q} > / Omega_q^2`; `phonon_number (x2, p2)` is
+/// the `n_ph (q)` of `phonon_occupation.txt`.
+fn phonon_fluctuation_file_rows(
+    input: &ObservableInput,
+) -> Result<(Vec<&'static str>, Vec<Vec<f64>>), RunError> {
+    let Some(migdal) = input.phonons else {
+        return Err(RunError::Observable(
+            "`phonon_fluctuation` needs the phonon propagators of a Holstein model".to_string(),
+        ));
+    };
+    let model = migdal.model();
+    let mut rows = Vec::new();
+    for tstp in 0..=input.nt {
+        let t = tstp as f64 * input.dt;
+        for q in 0..model.nq() {
+            let omega = model.omega(q);
+            rows.push(vec![
+                t,
+                q as f64,
+                migdal.fluctuation_at(tstp, q),
+                momentum_fluctuation(tstp, migdal.phonon_at(q), input.dt) / (omega * omega),
+            ]);
+        }
+    }
+    Ok((vec!["t", "q", "x2", "p2"], rows))
+}
+
+/// The rows of `energy_terms` (`docs/acceptance/v2-contracts.md`, section
+/// 12): the kinetic energy per k point of a lattice-type model
+/// (`kinetic_k.txt`, `# t k e_kin`, the grid weight carried) or per site
+/// of a cluster (`kinetic_site.txt`, `# t site e_kin`, the terms of a
+/// bond split between its two ends), and the split of the potential
+/// energy (`energy_split.txt`, `# t e_h e_corr`): `e_h = 1/2 Re Tr
+/// [Sigma^HF rho]`, the Hartree-Fock part from the recorded
+/// instantaneous self-energy (the Fock terms of the bonds and the
+/// Kanamori terms included), and `e_corr = e_pot - e_h`; for
+/// Hubbard-Holstein `e_pot` is the electronic part `e_U` alone. The
+/// returned name and header are those of the kinetic file.
+fn energy_terms_file_rows(
+    input: &ObservableInput,
+) -> Result<(Rows, &'static str, Vec<&'static str>, Rows), RunError> {
+    let split = |e_h: f64, tstp: usize| vec![tstp as f64 * input.dt, e_h, input.e_pot[tstp] - e_h];
+    if let Some(lattice) = input.lattice {
+        let kinetic: Vec<Vec<f64>> = (0..=input.nt)
+            .flat_map(|tstp| {
+                let t = tstp as f64 * input.dt;
+                kinetic_energy_k(tstp, lattice, input.g, input.a_field, input.dt)
+                    .into_iter()
+                    .enumerate()
+                    .map(move |(k, e)| vec![t, k as f64, e])
+            })
+            .collect();
+        let split: Vec<Vec<f64>> = (0..=input.nt)
+            .map(|tstp| {
+                split(
+                    hf_potential_energy_k(tstp, lattice, input.g, &input.sigma_h[tstp as usize]),
+                    tstp as usize,
+                )
+            })
+            .collect();
+        return Ok((kinetic, "kinetic_k.txt", vec!["t", "k", "e_kin"], split));
+    }
+    let Some(h) = input.h_phys else {
+        return Err(RunError::Observable(
+            "`energy_terms` needs the one-particle Hamiltonian of the cluster".to_string(),
+        ));
+    };
+    let gb = input.g.get(KPointIdx(0), 0);
+    let per = SPIN * input.orb;
+    let kinetic: Vec<Vec<f64>> = (0..=input.nt)
+        .flat_map(|tstp| {
+            let t = tstp as f64 * input.dt;
+            let rho = density_matrix(gb, tstp);
+            kinetic_energy_site(h.block(tstp), &rho, input.sites, per)
+                .into_iter()
+                .enumerate()
+                .map(move |(i, e)| vec![t, i as f64, e])
+        })
+        .collect();
+    let split: Vec<Vec<f64>> = (0..=input.nt)
+        .map(|tstp| {
+            let rho = density_matrix(gb, tstp);
+            split(
+                hf_potential_energy(&input.sigma_h[tstp as usize][0], &rho),
+                tstp as usize,
+            )
+        })
+        .collect();
+    Ok((
+        kinetic,
+        "kinetic_site.txt",
+        vec!["t", "site", "e_kin"],
+        split,
+    ))
+}
+
+/// The rows of `optical_conductivity.txt` for a lattice-type model
+/// (the full bubble and the diamagnetic term of the cell orbitals):
+/// `# t omega ReSigma ImSigma`, the windowed optical response
+/// at the RPA level at every probe step
+/// (`docs/acceptance/v2-contracts.md`, section 9), the rows of the
+/// positive frequencies within the cutoff. The Drude row (`omega = 0`,
+/// `ReSigma = 0`, `ImSigma = D = K`) is written for the stationary free
+/// reference only: a lattice without phonons, interaction, drive or
+/// pulse, whose Kubo bubble vanishes. Any other run has the rows of the
+/// windowed kernel itself and asserts no Drude weight (section 9.4).
+fn optical_conductivity_file_rows(
+    input: &ObservableInput,
+    w: &WignerSpec,
+) -> Result<(Vec<&'static str>, Vec<Vec<f64>>), RunError> {
+    let Some(lattice) = input.lattice else {
+        return Err(RunError::Observable(
+            "`optical_conductivity` is not defined for a cluster".to_string(),
+        ));
+    };
+    let (g, a_field, dt) = (input.g, input.a_field, input.dt);
+    let integ = Integrator::new(input.order);
+    let free = input.phonons.is_none() && lattice.is_stationary_free();
+    let mut rows = Vec::new();
+    for &t in &w.t {
+        let drude = free.then(|| diamagnetic(t, lattice, g, a_field, dt));
+        let c = conductivity(t, w.window, w.nfft, dt, drude, |x, s| {
+            response(x, s, lattice, g, a_field, dt, &integ)
+        });
+        rows.extend(
+            c.rows(dt)
+                .into_iter()
+                .filter(|row| within(row[1], w.omega_max)),
+        );
+    }
+    Ok((vec!["t", "omega", "ReSigma", "ImSigma"], rows))
+}
+
+/// The rows of `spin_density.txt`: `# t site orb spin n` for a cluster
+/// (the dense block), `# t spin n` (the cell density per spin) for a
+/// lattice-type model.
+fn spin_density_rows(input: &ObservableInput) -> (Vec<&'static str>, Vec<Vec<f64>>) {
+    let mut rows = Vec::new();
+    if let Some(lattice) = input.lattice {
+        for tstp in 0..=input.nt {
+            for spin in 0..SPIN {
+                let n: f64 = (0..lattice.nk())
+                    .map(|k| occupation(tstp, input.g, k, spin))
+                    .sum::<f64>()
+                    * lattice.weight();
+                rows.push(vec![tstp as f64 * input.dt, spin as f64, n]);
+            }
+        }
+        return (vec!["t", "spin", "n"], rows);
+    }
+    for tstp in 0..=input.nt {
+        let rho = density_matrix(input.g.get(KPointIdx(0), 0), tstp);
+        for site in 0..input.sites {
+            for orb in 0..input.orb {
+                for spin in 0..SPIN {
+                    let a = cluster_index(site, orb, input.orb, spin);
+                    rows.push(vec![
+                        tstp as f64 * input.dt,
+                        site as f64,
+                        orb as f64,
+                        spin as f64,
+                        spin_density(&rho, a),
+                    ]);
+                }
+            }
+        }
+    }
+    (vec!["t", "site", "orb", "spin", "n"], rows)
+}
+
+/// The rows of `double_occupancy.txt`: `# t site orb d` for a cluster,
+/// `# t d` for a lattice-type model, the determinant of the `2 x 2` spin
+/// block of the density matrix: the double occupancy of a determinant
+/// state (Wick's theorem), the Hartree-Fock value and the one of a free
+/// trajectory, not the one of a correlated trajectory, which is
+/// `double_occupancy_total.txt` (`double_occupancy_total_rows`).
+fn double_occupancy_rows(input: &ObservableInput) -> (Vec<&'static str>, Vec<Vec<f64>>) {
+    if let Some(lattice) = input.lattice {
+        let rows = (0..=input.nt)
+            .map(|tstp| {
+                vec![
+                    tstp as f64 * input.dt,
+                    cell_double_occupancy(tstp, lattice, input.g),
+                ]
+            })
+            .collect();
+        return (vec!["t", "d"], rows);
+    }
+    let mut rows = Vec::new();
+    for tstp in 0..=input.nt {
+        let rho = density_matrix(input.g.get(KPointIdx(0), 0), tstp);
+        for i in 0..input.sites * input.orb {
+            rows.push(vec![
+                tstp as f64 * input.dt,
+                (i / input.orb) as f64,
+                (i % input.orb) as f64,
+                double_occupancy(&rho, i),
+            ]);
+        }
+    }
+    (vec!["t", "site", "orb", "d"], rows)
+}
+
+/// The rows of `double_occupancy_total.txt`: `# t d_U` with the total
+/// double occupancy of a correlated trajectory,
+/// `d_U = sum_i < n_{i up} n_{i down} > = e_pot / U (t)`, at the steps
+/// where the interaction is a uniform, non-zero on-site `U` alone; a
+/// step with `U = 0` carries no row (the quotient is undefined there).
+fn double_occupancy_total_rows(input: &ObservableInput) -> Vec<Vec<f64>> {
+    (0..=input.nt)
+        .filter_map(|tstp| {
+            let u = (input.uniform_u)(tstp as f64 * input.dt)?;
+            Some(vec![
+                tstp as f64 * input.dt,
+                double_occupancy_total(input.e_pot[tstp as usize], u)?,
+            ])
+        })
+        .collect()
+}
+
+/// The rows of `momentum_density.txt`: `# t k spin n` for a
+/// lattice-type model.
+fn momentum_density_rows(
+    input: &ObservableInput,
+) -> Result<(Vec<&'static str>, Vec<Vec<f64>>), RunError> {
+    let Some(lattice) = input.lattice else {
+        return Err(RunError::Observable(
+            "`momentum_density` is not defined for a cluster".to_string(),
+        ));
+    };
+    let mut rows = Vec::new();
+    for tstp in 0..=input.nt {
+        for k in 0..lattice.nk() {
+            for spin in 0..SPIN {
+                rows.push(vec![
+                    tstp as f64 * input.dt,
+                    k as f64,
+                    spin as f64,
+                    occupation(tstp, input.g, k, spin),
+                ]);
+            }
+        }
+    }
+    Ok((vec!["t", "k", "spin", "n"], rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::env;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::process;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use kadanoffbaym::types::Contour;
+
+    use kadanoffbaym::equilibrium::from_ham;
+    use kadanoffbaym::types::MATSUBARA;
+
+    use kadanoffbaym::complex::Complex;
+
+    use crate::config::{ObservableSpec, WignerSpec};
+    use crate::greens::SpinLayout;
+    use crate::model::{Coupling, Term};
+
+    use crate::observables::{one_particle_block, total_kinetic_energy};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    /// A vanishing vector potential on the KB steps of the tests.
+    const ZERO_FIELD: [f64; 64] = [0.0; 64];
+
+    /// A fresh directory under the system temp dir, unique per call.
+    fn scratch() -> PathBuf {
+        let dir = env::temp_dir().join(format!(
+            "feynman-registry-{}-{}",
+            process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The observables with the single `kind` of the list and the
+    /// Wigner parameters `w` (`None` for a kind without parameters).
+    fn single(kind: ObservableKind, w: Option<WignerSpec>) -> Observables {
+        Observables {
+            list: vec![ObservableSpec {
+                kind,
+                wigner: w,
+                ks: Vec::new(),
+            }],
+        }
+    }
+
+    /// A free ring of `n` cells with the hopping `- 1` and `mu = 0.5`,
+    /// solved on a grid of `nt` steps of `0.1`: the lattice, its Green's
+    /// functions and the zero two-time self-energy.
+    fn free_ring(n: usize, nt: i64) -> (Lattice, GreenSet, GreenSet) {
+        let lattice = Lattice::new(
+            vec![n],
+            vec![vec![1.0]],
+            vec![vec![0.0]],
+            1,
+            vec![Coupling::constant(0.0)],
+            vec![Term {
+                a: 0,
+                b: 0,
+                r: vec![1],
+                c: Coupling::constant(-1.0),
+            }],
+            vec![Coupling::constant(0.0)],
+            vec![],
+            Coupling::constant(0.5),
+        )
+        .unwrap();
+        let contour = Contour::new(nt, 8, 1, 1, nt as f64 * 0.1, 5.0);
+        let layout = SpinLayout::Diagonal { n_orb: 1 };
+        let mut g = GreenSet::zeros(&contour, layout, lattice.nk());
+        for k in 0..lattice.nk() {
+            let hb = one_particle_block(&lattice, k, MATSUBARA, 0.1, 0.0);
+            for spin in 0..SPIN {
+                from_ham(g.get_mut(KPointIdx(k), spin), 0.5, &hb, 5.0, 0.1);
+            }
+        }
+        let sigma = GreenSet::zeros(&contour, layout, lattice.nk());
+        (lattice, g, sigma)
+    }
+
+    /// The input of the registry of a lattice-type run at `beta = 5`.
+    fn input_of<'a>(
+        lattice: &'a Lattice,
+        g: &'a GreenSet,
+        sigma: &'a GreenSet,
+        nt: i64,
+    ) -> ObservableInput<'a> {
+        ObservableInput {
+            g,
+            sigma,
+            sigma_h: &[],
+            nt,
+            dt: 0.1,
+            beta: 5.0,
+            order: 4,
+            accuracy: 0.0,
+            sites: 1,
+            orb: 1,
+            lattice: Some(lattice),
+            h_phys: None,
+            phonons: None,
+            a_field: &ZERO_FIELD,
+            e_pot: &[],
+            uniform_u: &|_| None,
+            phonon_field: &[],
+        }
+    }
+
+    /// The Wigner parameters of the probe step `t` with the window 4.
+    fn wigner_spec(t: i64) -> WignerSpec {
+        WignerSpec {
+            t: vec![t],
+            window: 4,
+            nfft: 64,
+            omega_max: None,
+        }
+    }
+
+    /// No observable enabled: no file, no error.
+    #[test]
+    fn empty_list_writes_nothing() {
+        let dir = scratch();
+        let (lattice, g, sigma) = free_ring(2, 20);
+        let (files, total_rows) = write_all(
+            &dir,
+            &Observables::default(),
+            &input_of(&lattice, &g, &sigma, 20),
+        )
+        .unwrap();
+        assert!(files.is_empty());
+        assert_eq!(total_rows, None);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A kind with a missing sub-table and the phonon kinds without a
+    /// propagator fail the run and name themselves; the optical
+    /// conductivity of a cluster is rejected.
+    #[test]
+    fn missing_input_is_an_error() {
+        let dir = scratch();
+        let (lattice, g, sigma) = free_ring(2, 20);
+        let input = input_of(&lattice, &g, &sigma, 20);
+        let cluster = ObservableInput {
+            lattice: None,
+            a_field: &[],
+            ..input_of(&lattice, &g, &sigma, 20)
+        };
+        let error = write_all(
+            &dir,
+            &single(ObservableKind::OpticalConductivity, Some(wigner_spec(10))),
+            &cluster,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "observable: `optical_conductivity` is not defined for a cluster"
+        );
+        let error = write_all(&dir, &single(ObservableKind::Ldos, None), &input).unwrap_err();
+        assert_eq!(error.to_string(), "observable: `ldos` needs its parameters");
+        let error = write_all(
+            &dir,
+            &single(ObservableKind::PhononOccupation, None),
+            &input,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "observable: `phonon_occupation` needs the phonon propagators of a Holstein model"
+        );
+        let error = write_all(
+            &dir,
+            &single(ObservableKind::PhononSpectrum, Some(wigner_spec(5))),
+            &input,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "observable: `phonon_spectrum` needs the phonon propagators of a Holstein model"
+        );
+        let error = write_all(
+            &dir,
+            &single(ObservableKind::PhononFluctuation, None),
+            &input,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "observable: `phonon_fluctuation` needs the phonon propagators of a Holstein model"
+        );
+        let error = write_all(
+            &dir,
+            &single(ObservableKind::SelfEnergy, Some(wigner_spec(10))),
+            &cluster,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "observable: `self_energy` is not defined for a cluster"
+        );
+        let error = write_all(
+            &dir,
+            &single(ObservableKind::TrPes, Some(wigner_spec(10))),
+            &cluster,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "observable: `tr_pes` is not defined for a cluster"
+        );
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The rows of a file of the directory, without the header.
+    fn rows_of(dir: &Path, name: &str) -> Vec<Vec<f64>> {
+        fs::read_to_string(dir.join(name))
+            .unwrap()
+            .lines()
+            .skip(1)
+            .map(|line| {
+                line.split_whitespace()
+                    .map(|x| x.parse::<f64>().unwrap())
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The energy terms of the free ring: `kinetic_k.txt` carries the
+    /// kinetic energy per k point with the grid weight
+    /// (`2 f (eps_k - mu) eps_k / 2`), the sum over the k points of a step
+    /// is the kinetic energy of the cell, and the split of a vanishing
+    /// potential energy is zero; the files come in the order of the
+    /// report.
+    #[test]
+    fn energy_terms_of_a_free_ring() {
+        let dir = scratch();
+        let (lattice, g, sigma) = free_ring(2, 20);
+        let zeros: Vec<Vec<DenseMat>> = vec![vec![DenseMat::zeros(1); 2 * SPIN]; 21];
+        let e_pot = vec![0.0; 21];
+        let input = ObservableInput {
+            sigma_h: &zeros,
+            e_pot: &e_pot,
+            ..input_of(&lattice, &g, &sigma, 20)
+        };
+        let (files, total_rows) =
+            write_all(&dir, &single(ObservableKind::EnergyTerms, None), &input).unwrap();
+        assert_eq!(total_rows, None);
+        assert_eq!(files, ["kinetic_k.txt", "energy_split.txt"]);
+        assert!(
+            fs::read_to_string(dir.join("kinetic_k.txt"))
+                .unwrap()
+                .starts_with("# t k e_kin\n")
+        );
+        let f = |eps: f64| 1.0 / (1.0 + (5.0 * eps).exp());
+        let kinetic = rows_of(&dir, "kinetic_k.txt");
+        assert_eq!(kinetic.len(), 21 * 2);
+        let mut worst = 0.0f64;
+        for row in &kinetic {
+            assert_eq!(row.len(), 3);
+            let eps = if row[1] == 0.0 { -2.0 } else { 2.0 };
+            let want = f(eps - 0.5) * eps;
+            worst = worst.max((row[2] - want).abs());
+        }
+        assert!(worst < 1e-12, "{worst:.3e}");
+        for tstp in 0..=20i64 {
+            let first = 2 * tstp as usize;
+            let sum: f64 = kinetic[first..first + 2].iter().map(|r| r[2]).sum();
+            let total = total_kinetic_energy(tstp, &lattice, &g, &ZERO_FIELD, 0.1);
+            assert!((sum - total).abs() < 1e-12);
+        }
+        let split = rows_of(&dir, "energy_split.txt");
+        assert_eq!(split.len(), 21);
+        assert!(
+            split
+                .iter()
+                .all(|row| row.len() == 3 && row[1] == 0.0 && row[2] == 0.0)
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `optical_conductivity.txt` of the stationary free ring at the
+    /// probe step 10: the header, the Drude row `omega = 0` with
+    /// `ReSigma = 0` and `ImSigma = D = K`, the diamagnetic term built
+    /// here from the density matrices and the poles at `- 2` and `+ 2`,
+    /// and a regular part vanishing on the `32` positive frequencies.
+    #[test]
+    fn optical_conductivity_of_a_free_ring() {
+        let dir = scratch();
+        let (lattice, g, sigma) = free_ring(2, 20);
+        let input = input_of(&lattice, &g, &sigma, 20);
+        let (files, total_rows) = write_all(
+            &dir,
+            &single(ObservableKind::OpticalConductivity, Some(wigner_spec(10))),
+            &input,
+        )
+        .unwrap();
+        assert_eq!(total_rows, None);
+        assert_eq!(files, ["optical_conductivity.txt"]);
+        let text = fs::read_to_string(dir.join("optical_conductivity.txt")).unwrap();
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some("# t omega ReSigma ImSigma"));
+        let rows: Vec<Vec<f64>> = lines
+            .map(|line| {
+                line.split_whitespace()
+                    .map(|x| x.parse::<f64>().unwrap())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(rows.len(), 33);
+        assert!(rows.iter().all(|row| row.len() == 4 && row[0] == 1.0));
+        // K = sum_{k sigma} w_k Re rho_{k sigma} (- eps_k), eps_k = - 2 cos k
+        let mut k_term = 0.0;
+        for k in 0..2 {
+            let eps = if k == 0 { -2.0 } else { 2.0 };
+            for spin in 0..SPIN {
+                let rho = density_matrix(g.get(KPointIdx(k), spin), 10);
+                k_term += 0.5 * rho.get(0, 0).re * (-eps);
+            }
+        }
+        assert_eq!(rows[0][1], 0.0);
+        assert_eq!(rows[0][2], 0.0);
+        assert!(
+            (rows[0][3] - k_term).abs() < 1e-13,
+            "{} {k_term}",
+            rows[0][3]
+        );
+        let most = rows[1..]
+            .iter()
+            .flat_map(|row| &row[2..])
+            .fold(0.0_f64, |m, x| m.max(x.abs()));
+        assert!(most < 1e-12, "{most:.3e}");
+        assert!(rows[1..].iter().all(|row| row[1] > 0.0));
+        assert!(rows.windows(2).all(|w| w[0][1] < w[1][1]));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The files of a free ring: the three tier-one files, the three
+    /// spectroscopic ones and the FDT, with their headers and the number
+    /// of their rows, in the order of the list; the free ring at
+    /// `beta = 5` has `T_eff = 0.2`.
+    #[test]
+    fn files_of_a_free_ring() {
+        let dir = scratch();
+        let (lattice, g, sigma) = free_ring(2, 20);
+        let input = input_of(&lattice, &g, &sigma, 20);
+        let of = |kind| ObservableSpec {
+            kind,
+            wigner: None,
+            ks: Vec::new(),
+        };
+        let with = |kind| ObservableSpec {
+            kind,
+            wigner: Some(wigner_spec(10)),
+            ks: Vec::new(),
+        };
+        let observables = Observables {
+            list: vec![
+                of(ObservableKind::SpinDensity),
+                of(ObservableKind::DoubleOccupancy),
+                of(ObservableKind::MomentumDensity),
+                with(ObservableKind::Ldos),
+                with(ObservableKind::Dos),
+                with(ObservableKind::Quasiparticle),
+                with(ObservableKind::FdtTemperature),
+                with(ObservableKind::TrArpes),
+                with(ObservableKind::DosTime),
+            ],
+        };
+        let (files, total_rows) = write_all(&dir, &observables, &input).unwrap();
+        assert_eq!(total_rows, None);
+        assert_eq!(
+            files,
+            [
+                "spin_density.txt",
+                "double_occupancy.txt",
+                "momentum_density.txt",
+                "ldos.txt",
+                "dos.txt",
+                "quasiparticle.txt",
+                "fdt.txt",
+                "fdt_peaks.txt",
+                "tr_arpes.txt",
+                "dos_t.txt",
+            ]
+        );
+        let text = fs::read_to_string(dir.join("spin_density.txt")).unwrap();
+        assert!(text.starts_with("# t spin n\n"));
+        assert_eq!(text.lines().count() - 1, 2 * 21);
+        let text = fs::read_to_string(dir.join("double_occupancy.txt")).unwrap();
+        assert!(text.starts_with("# t d\n"));
+        assert_eq!(text.lines().count() - 1, 21);
+        let text = fs::read_to_string(dir.join("momentum_density.txt")).unwrap();
+        assert!(text.starts_with("# t k spin n\n"));
+        assert_eq!(text.lines().count() - 1, 2 * 2 * 21);
+        let text = fs::read_to_string(dir.join("ldos.txt")).unwrap();
+        assert!(text.starts_with("# omega orb A\n"));
+        assert_eq!(text.lines().count() - 1, 64);
+        let text = fs::read_to_string(dir.join("dos.txt")).unwrap();
+        assert!(text.starts_with("# omega A\n"));
+        assert_eq!(text.lines().count() - 1, 64);
+        let text = fs::read_to_string(dir.join("quasiparticle.txt")).unwrap();
+        assert!(text.starts_with("# t k spin Z ReSigma ImSigma\n"));
+        assert_eq!(text.lines().count() - 1, 4);
+        // the free ring: Z = 1 and no self-energy at every peak
+        for line in text.lines().skip(1) {
+            let cells: Vec<f64> = line
+                .split_whitespace()
+                .map(|x| x.parse::<f64>().unwrap())
+                .collect();
+            assert_eq!(cells[3], 1.0);
+            assert_eq!(cells[4], 0.0);
+            assert_eq!(cells[5], 0.0);
+        }
+        let text = fs::read_to_string(dir.join("fdt.txt")).unwrap();
+        assert!(text.starts_with("# t T_eff mu n_fit\n"));
+        assert_eq!(text.lines().count() - 1, 1);
+        let cells: Vec<f64> = text
+            .lines()
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .map(|x| x.parse::<f64>().unwrap())
+            .collect();
+        // the energies of the peaks are grid points: the temperature is
+        // recovered to the bias of the grid
+        assert_eq!(cells[0], 1.0);
+        assert!((cells[1] - 0.2).abs() <= 0.05, "{cells:?}");
+        assert_eq!(cells[3], 4.0);
+        // the time-resolved spectrum of the two k points at the probe step
+        // 10: the peaks at - 2.5 and 1.5 within one frequency spacing
+        let text = fs::read_to_string(dir.join("tr_arpes.txt")).unwrap();
+        assert!(text.starts_with("# t k omega A\n"));
+        assert_eq!(text.lines().count() - 1, 2 * 64);
+        let mut peaks = [(f64::NAN, f64::NEG_INFINITY); 2];
+        for line in text.lines().skip(1) {
+            let cells: Vec<f64> = line
+                .split_whitespace()
+                .map(|x| x.parse::<f64>().unwrap())
+                .collect();
+            assert_eq!(cells[0], 1.0);
+            let k = cells[1] as usize;
+            if cells[3] > peaks[k].1 {
+                peaks[k] = (cells[2], cells[3]);
+            }
+        }
+        assert!(
+            (peaks[0].0 + 2.5).abs() <= 0.5 && (peaks[1].0 - 1.5).abs() <= 0.5,
+            "{peaks:?}"
+        );
+        // the k-summed spectrum at the probe step 10
+        let text = fs::read_to_string(dir.join("dos_t.txt")).unwrap();
+        assert!(text.starts_with("# t omega A\n"));
+        assert_eq!(text.lines().count() - 1, 64);
+        for line in text.lines().skip(1) {
+            let cells: Vec<f64> = line
+                .split_whitespace()
+                .map(|x| x.parse::<f64>().unwrap())
+                .collect();
+            assert_eq!(cells.len(), 3);
+            assert_eq!(cells[0], 1.0);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The total double occupancy: the rows are the steps with a uniform,
+    /// non-zero `U`, `d_U = e_pot / U`; without such a step no file is
+    /// written and the count is zero.
+    #[test]
+    fn double_occupancy_total_rows_and_file() {
+        let dir = scratch();
+        let (lattice, g, sigma) = free_ring(2, 20);
+        let e_pot: Vec<f64> = (0..=20).map(|i| 0.5 + 0.01 * i as f64).collect();
+        let input = ObservableInput {
+            e_pot: &e_pot,
+            uniform_u: &|t| (t >= 0.05).then_some(2.0),
+            ..input_of(&lattice, &g, &sigma, 20)
+        };
+        let observables = single(ObservableKind::DoubleOccupancyTotal, None);
+        let (files, rows) = write_all(&dir, &observables, &input).unwrap();
+        assert_eq!(files, ["double_occupancy_total.txt"]);
+        assert_eq!(rows, Some(20));
+        let text = fs::read_to_string(dir.join("double_occupancy_total.txt")).unwrap();
+        assert!(text.starts_with("# t d_U\n"));
+        assert_eq!(text.lines().count() - 1, 20);
+        let first: Vec<f64> = text
+            .lines()
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .map(|x| x.parse().unwrap())
+            .collect();
+        assert_eq!(first[0], 0.1);
+        assert!((first[1] - 0.255).abs() < 1e-15, "{first:?}");
+        let _ = fs::remove_dir_all(&dir);
+        // `U = 0` at every step: no file, the count is zero
+        let dir = scratch();
+        let input = ObservableInput {
+            uniform_u: &|_| None,
+            ..input
+        };
+        let (files, rows) = write_all(&dir, &observables, &input).unwrap();
+        assert!(files.is_empty());
+        assert_eq!(rows, Some(0));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The self-energy spectrum and the quasiparticle rows carry the
+    /// instantaneous block: with the blocks `c_t I` on the free ring and
+    /// the phonon field `f_t` the two-time part vanishes, so
+    /// `ReSigma = c_t + f_t` at every frequency and k point and
+    /// `ImSigma = 0`; the quasiparticle rows carry the same block at the
+    /// peak with `Z = 1`.
+    #[test]
+    fn self_energy_carries_the_instantaneous_part() {
+        let dir = scratch();
+        let (lattice, g, sigma) = free_ring(2, 20);
+        let block = |t: usize| {
+            let mut m = DenseMat::zeros(1);
+            m.set(0, 0, Complex::new(0.3 + 0.01 * t as f64, 0.0));
+            vec![m; 2 * SPIN]
+        };
+        let blocks: Vec<Vec<DenseMat>> = (0..=20).map(block).collect();
+        let phonon_field: Vec<f64> = (0..=20).map(|t| -0.2 * t as f64 / 20.0).collect();
+        let input = ObservableInput {
+            sigma_h: &blocks,
+            phonon_field: &phonon_field,
+            ..input_of(&lattice, &g, &sigma, 20)
+        };
+        let spec = |kind: ObservableKind, t: Vec<i64>| ObservableSpec {
+            kind,
+            wigner: Some(WignerSpec {
+                t,
+                window: 4,
+                nfft: 64,
+                omega_max: None,
+            }),
+            ks: Vec::new(),
+        };
+        let observables = Observables {
+            list: vec![
+                spec(ObservableKind::SelfEnergy, vec![10, 12]),
+                spec(ObservableKind::Quasiparticle, vec![10]),
+            ],
+        };
+        let (files, total_rows) = write_all(&dir, &observables, &input).unwrap();
+        assert_eq!(total_rows, None);
+        assert_eq!(files, ["self_energy.txt", "quasiparticle.txt"]);
+        let text = fs::read_to_string(dir.join("self_energy.txt")).unwrap();
+        assert!(text.starts_with("# t k omega ReSigma ImSigma\n"));
+        let rows = rows_of(&dir, "self_energy.txt");
+        assert_eq!(rows.len(), 2 * 2 * 64);
+        let expected = |t: usize| 0.3 + 0.01 * t as f64 - 0.2 * t as f64 / 20.0;
+        for row in &rows {
+            assert_eq!(row.len(), 5);
+            let t = (row[0] * 10.0).round() as usize;
+            assert!((row[3] - expected(t)).abs() < 1e-15, "{row:?}");
+            assert_eq!(row[4], 0.0);
+        }
+        let rows = rows_of(&dir, "quasiparticle.txt");
+        assert_eq!(rows.len(), 4);
+        for row in &rows {
+            assert_eq!(row[3], 1.0);
+            assert!((row[4] - expected(10)).abs() < 1e-15, "{row:?}");
+            assert_eq!(row[5], 0.0);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

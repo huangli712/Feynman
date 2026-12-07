@@ -46,6 +46,11 @@ pub struct RunReport {
     /// the conservation only for a run without a drive and without a
     /// field.
     pub drift_e: f64,
+
+    /// The rows of `double_occupancy_total.txt` when that observable is
+    /// enabled: the steps with a uniform, non-zero `U`; `0` when `U = 0`
+    /// at every step and no file is written (`None` otherwise).
+    pub double_occupancy_total_rows: Option<usize>,
 }
 
 impl Display for RunReport {
@@ -55,6 +60,9 @@ impl Display for RunReport {
         writeln!(f, "run.n_matsubara = {}", fmt_g17(self.n_matsubara))?;
         writeln!(f, "run.drift_n = {}", fmt_g17(self.drift_n))?;
         writeln!(f, "run.drift_e = {}", fmt_g17(self.drift_e))?;
+        if let Some(rows) = self.double_occupancy_total_rows {
+            writeln!(f, "run.double_occupancy_total_rows = {rows}")?;
+        }
         for file in &self.files {
             writeln!(f, "run.file = {file}")?;
         }
