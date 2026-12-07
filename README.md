@@ -9,15 +9,27 @@ the acceptance evidence.
 
 | Model | Representation | Approximations (`approximation` key) |
 |---|---|---|
-| Hubbard cluster (`[cluster]`) | dense real-space block, explicit spins | `hf`, `2b`, `gw`, `tpp`, `tph`, all with the non-local bonds `v` (the ladders in the pair basis) |
-| Kanamori cluster (`[kanamori]`) | dense block, explicit spins and orbitals | `hf`, `2b` (density-density, spin-flip and pair-hopping terms), `gw`, `tpp`, `tph` (`gw` and `tph` screen the density part of the vertex, `tpp` the full vertex) |
-| Lattice (`[lattice]`) | momentum space, one block per k point and spin | `hf`, `2b`, `gw`, `tpp`, `tph` |
+| Hubbard cluster (`[cluster]`) | dense real-space block, explicit spins | `hf`, `2b`, `gw`, `tpp`, `tph`, all with the non-local bonds `v` (the ladders in the pair basis); `flex` and `toa`, the on-site `U` alone, single-orbital sites |
+| Kanamori cluster (`[kanamori]`) | dense block, explicit spins and orbitals | `hf`, `2b` (density-density, spin-flip and pair-hopping terms), `gw`, `tpp`, `tph` (`gw` and `tph` screen the density part of the vertex, `tpp` the full vertex), `toa`, `flex` (the second Born with the two third-order chains of the particle-particle and particle-hole ladders of the full vertex, `docs/theory/kanamori-third-order.md`) |
+| Lattice (`[lattice]`) | momentum space, one block per k point and spin | `hf`, `2b`, `gw`, `tpp`, `tph`, all with the non-local bonds `v` (the ladders in the pair basis, `docs/theory/kpoint_ladder.md`, section 6); `toa` and `flex`, the on-site `U` alone |
 | Holstein lattice (`[holstein]`) | momentum space plus one bosonic mode per q point | `migdal` |
-| Hubbard-Holstein lattice (`[hubbard-holstein]`) | as above | `2b+migdal` (second Born for `U`, Migdal for the phonons) |
+| Hubbard-Holstein lattice (`[hubbard-holstein]`) | as above | `2b+migdal` (second Born for `U`, Migdal for the phonons), `2b+migdal+cross` (plus the cross diagram of the order `U g^2`) |
 
 Every approximation is documented in `docs/theory/` (equations, index
 conventions, `i` factors) and validated in `docs/acceptance/` (case tables
 with the measured numbers and the frozen thresholds).
+
+An approximation that takes the on-site `U` alone (`toa` and `flex`) is
+rejected by the configuration when the table carries a non-local `v`
+bond (the list of bonds counts, a bond of value zero included, also when
+it comes from a preset): the diagnostic names the line of `v`. On the
+lattice, `tpp` and `tph` also reject a bond between a site-orbital and
+itself whose cell vector and its reverse join the same two cells (the
+nearest-neighbour bond of a ring of two sites has no pair basis);
+`hf`, `gw`, `2b`, `tpp` and `tph` take the bonds. `migdal` is rejected
+with a non-zero `u` or `v` of `[holstein]`. These are configuration
+errors (exit code 1); the constructors keep their own checks for the
+library API.
 
 ## Relation to KadanoffBaym and NESSi
 
@@ -39,7 +51,8 @@ mode), the approximations in their explicit-spin form (clusters) and in
 momentum space (lattices), the Kanamori and electron-phonon vertices, the
 observables (densities, energies and their conservation diagnostics, bond
 and total currents, phonon observables, the time-resolved spectral
-function), an exact-diagonalization reference module, and the acceptance
+function, the optical conductivity at the RPA level without vertex
+correction), an exact-diagonalization reference module, and the acceptance
 suite (conservation laws, analytic limits, exact diagonalization at zero
 coupling, golden standards, thread equivalence).
 
@@ -133,7 +146,60 @@ ntau = 200
 
 Base file, then the selected preset (`quick` by default when the file defines
 it), then `--threads` and `--output-dir`. `[solver] mode = "one-shot"`
-evaluates the self-energy once on the free propagator.
+evaluates the self-energy once on the free propagator. The `shape` of a
+drive is `step` (the default), `linear` or `sin2` (ramps to `v1`), or
+`pulse` and `periodic`: a `sin^2` envelope between `t0` and `t1` that
+returns to the initial value, which `periodic` repeats with the period
+`t1 - t0`. A hopping of the cluster may carry a key vector `r`, and the
+optional `[cluster.field]` table (the keys `e0`, `omega`, `t0`, `width` of
+`[lattice.field]`) drives the cluster by the Peierls pulse: the element
+`h_ij` of the hopping `(i, j)` whose `r` points from the site `i` to the
+site `j` carries `t exp(-i A . r)` with `A = -int E dt`, and `h_ji` the
+conjugate (`docs/theory/lattice.md`, section 8).
+
+### Observables
+
+The optional `[observables]` table enables the v2 observables; nothing is
+enabled without it, and the standard files are unchanged:
+
+```toml
+[observables]
+list = ["spin_density", "ldos", "tr_arpes"]
+
+[observables.ldos]               # the Wigner parameters of a spectroscopic observable
+t = 10                           # the probe step, window <= t <= nt - window
+window = 8                       # the half-length of the window
+nfft = 64                        # the even padded length of the transform
+omega_max = 8.0                  # optional cutoff of the output
+
+[observables.tr_arpes]
+t = [5, 10]                      # an array for fdt_temperature, tr_arpes, dos_t, optical_conductivity, phonon_spectrum, self_energy, tr_pes
+window = 4
+nfft = 64
+k = [0, 5, 10, 15]               # the k points of tr_arpes, self_energy and tr_pes (every k point when absent)
+```
+
+| name | file | columns | content |
+|---|---|---|---|
+| `spin_density` | `spin_density.txt` | `t site orb spin n` (cluster), `t spin n` (lattice-type) | the spin-resolved density of a site-orbital or of the cell |
+| `double_occupancy` | `double_occupancy.txt` | `t site orb d` (cluster), `t d` (lattice-type) | the determinant of the `2 x 2` spin block of the density matrix: the Wick double occupancy, the Hartree-Fock value and the one of a free trajectory, not the one of a correlated trajectory |
+| `double_occupancy_total` | `double_occupancy_total.txt` | `t d_U` | the total double occupancy of a correlated trajectory, `sum_i < n_iup n_idown > = e_pot / U (t)`: a row for every step with a uniform, non-zero on-site `U` alone (the cluster and lattice tables without bonds `v`, without Kanamori couplings), no file when there is none; the report prints `run.double_occupancy_total_rows` |
+| `momentum_density` | `momentum_density.txt` | `t k spin n` | the occupation of every k point |
+| `continuity` | `continuity.txt` | `t site residual` | the residual of the continuity equation (clusters) |
+| `ldos`, `dos` | `ldos.txt`, `dos.txt` | `omega site orb A` or `omega orb A`, `omega A` | the local spectral function and its trace at a probe step |
+| `quasiparticle` | `quasiparticle.txt` | `t k spin Z ReSigma ImSigma` (a lattice-type model with a single orbital), `t site eps height Z ReSigma ImSigma` (a cluster, one row per site-orbital) | the weight and the self-energy at the spectral peak of a block, or at the peak of the spin sum of the local spectrum of a site-orbital; the self-energy carries its instantaneous block (the Hartree-Fock block, the phonon field `g x` included), `Z` comes from the frequency derivative of the two-time part |
+| `fdt_temperature` | `fdt.txt`, `fdt_peaks.txt` | `t T_eff mu n_fit`, `t eps height occupation` | the effective temperature through the FDT, and the peaks of the spectra it is fitted over |
+| `tr_arpes`, `dos_t` | `tr_arpes.txt`, `dos_t.txt` | `t k omega A`, `t omega A` | the time-resolved spectral function of a single orbital and the time-resolved density of states (the trace of the spectrum, several orbitals per site included, every model) |
+| `self_energy` | `self_energy.txt` | `t k omega ReSigma ImSigma` | the retarded self-energy per k point: the instantaneous block (the Hartree-Fock block, the phonon field `g x` included) and the Wigner transform of the two-time part, averaged over the spins (a single orbital, the lattice-type models; `k` selects the k points as for `tr_arpes`) |
+| `tr_pes` | `tr_pes.txt` | `t k omega I` | the photoemission intensity per k point: the probe-weighted correlation function of the lesser component with the Hann probe envelope of the window, whose frequency integral is the probe-weighted mean of `n_k (t)` (a single orbital, the lattice-type models; `nfft >= 4 window + 2`, the frequency axis `2 pi k / (nfft h)`) |
+| `phonon_occupation`, `phonon_spectrum`, `phonon_fluctuation` | `phonon_occupation.txt`, `phonon_spectrum.txt`, `phonon_fluctuation.txt` | `t q n_ph`, `t q omega A` (every probe step), `t q x2 p2` | the phonon number per mode, the phonon spectral function and the second moments of every mode (Holstein, Hubbard-Holstein) |
+| `energy_terms` | `kinetic_site.txt` or `kinetic_k.txt`, `energy_split.txt` | `t site e_kin` (cluster), `t k e_kin` (lattice-type), `t e_h e_corr` | the kinetic energy per site (the terms of a bond split between its two ends) or per k point, and the potential energy split into its Hartree-Fock part `1/2 Re Tr[Sigma^HF rho]` and the correlation part (every model but Holstein) |
+| `optical_conductivity` | `optical_conductivity.txt` | `t omega ReSigma ImSigma` | the optical conductivity at the RPA level: the Kubo bubble of the paramagnetic current and the diamagnetic term of the cell orbitals, no vertex correction; several orbitals per site included |
+
+The files are written after the model files; an observable that cannot be
+evaluated (the FDT of a single pole) fails the run with the code 3 and
+names the probe step. The acceptance is `docs/acceptance/v2-observables.md`
+and `docs/acceptance/v2-optical.md`.
 
 ## Examples
 
@@ -153,6 +219,10 @@ rounding.
 interaction `U: 0 -> 2` switched on at `t = 0`, in the five approximations
 of the cluster; every approximation takes the bonds `v` as well (the
 ladders in the pair basis, `docs/theory/vertex.md`, section 5).
+
+`cluster-flex.toml`, `cluster-toa.toml`: the same quench in the FLEX
+approximation (`docs/theory/flex.md`) and in the third-order approximation
+TOA (`docs/theory/toa.md`), which take the on-site `U` alone.
 
 ```sh
 ./target/release/feynman cluster configs/cluster-2b.toml --threads 4
@@ -174,6 +244,8 @@ conserved through the quench and the energy after it:
 | `cluster-gw` | 2.4e-6, 4.2e-6 (8.2 s) | 1.1e-6, 1.4e-6 (16.1 s) |
 | `cluster-tpp` | 5.2e-6, 7.5e-6 (8.1 s) | 1.9e-6, 2.7e-6 (19.1 s) |
 | `cluster-tph` | 4.9e-6, 5.9e-6 (7.1 s) | 2.2e-6, 3.2e-6 (18.5 s) |
+| `cluster-flex` | 6.4e-6, 8.0e-6 (0.6 s) | 2.6e-6, 3.3e-6 (31.3 s) |
+| `cluster-toa` | 8.3e-7, 3.4e-6 (0.4 s) | 5.0e-7, 1.2e-6 (23.5 s) |
 
 ### 2. Kanamori cluster: a two-orbital atom
 
@@ -182,27 +254,54 @@ two orbitals, `U = 2`, `U' = 1.2`, `J = 0.3`, `mu = 1.5`; no drive, so the
 run is stationary. `kanamori-tpp` is the particle-particle ladder of the
 full vertex in the pair basis (`docs/theory/kanamori.md`, section 6); the
 keys `gw` and `tph` of `[kanamori]` select the other two channels.
+`kanamori-toa.toml`: the two-orbital atom with the hopping `t = 0.5`
+between the orbitals, `U = 0.5`, `U' = 0.3`, `J = 0.15`, `mu = 0.5`, the
+third-order approximation of the antisymmetrized vertex
+(`docs/theory/kanamori-third-order.md`); the key `flex` takes the full
+ladders instead of the two chains.
 
 ```sh
 ./target/release/feynman kanamori configs/kanamori-2b.toml --threads 4
 ./target/release/feynman kanamori configs/kanamori-tpp.toml --threads 4
+./target/release/feynman kanamori configs/kanamori-toa.toml --threads 4
 ```
 
-Files: `density.txt` (`t`, `n0`, `n1`), `energy.txt`. Success criteria: exit
-code 0; `N^M = 1.5120040569` (`hf`), `1.6736422529` (`2b`) and
-`1.6674127474` (`tpp`) on the quick grid; the drifts below the thresholds:
+Files: `density.txt` (`t`, `n0`, `n1`), `energy.txt`, and `current.txt`
+for the atom with the hopping (`kanamori-toa`). Success criteria: exit
+code 0; `N^M = 1.5120040569` (`hf`), `1.6736422529` (`2b`),
+`1.6674127474` (`tpp`) and `2.0086249338` (`toa`) on the quick grid; the
+drifts below the thresholds:
 
 | config | quick preset: \|dN\|/N, \|dE\|/N (time, debug) | release preset: \|dN\|/N, \|dE\|/N (time) |
 |---|---|---|
 | `kanamori-hf` | 4.8e-15, 7.5e-15 (6.5 s) | 8.4e-14, 1.3e-13 (7.1 s) |
 | `kanamori-2b` | 6.4e-6, 4.0e-4 (5.1 s) | 3.4e-6, 3.7e-6 (8.0 s) |
 | `kanamori-tpp` | 3.7e-5, 2.2e-4 (1.9 s, release binary) | 2.2e-6, 1.4e-6 (31.9 s) |
+| `kanamori-toa` | 3.5e-9, 3.6e-9 (2.3 s) | 5.6e-9, 2.6e-9 (38.7 s) |
 
 ### 3. Lattice in momentum space: interaction quench and laser pulse on the 4 x 4 square lattice
 
 `lattice-hf.toml`, `lattice-2b.toml`, `lattice-gw.toml`, `lattice-tpp.toml`,
 `lattice-tph.toml`: nearest-neighbour hopping `t = -1`, half filling
 (`mu = 0`), `U: 0 -> 2` at `t = 0`, sixteen k points.
+
+`lattice-toa.toml`: the same quench in the third-order approximation TOA
+in momentum space (`docs/theory/toa.md`, section 7).
+
+`lattice-flex.toml`: the same quench at `mu = 1` in the fluctuation-exchange
+approximation FLEX of the lattice (`docs/theory/flex.md`, section 8); the
+thermal state is the free one at `U = 0` with `N^M = 1.3749886505` electrons
+per cell, so the quenched state stays away from half filling and from the
+Stoner pole of the particle-hole ladder.
+
+`lattice-observables.toml`, `lattice-quasiparticle.toml`,
+`lattice-tr-arpes.toml`, `lattice-optical.toml`: the same quench in the
+second Born approximation with the `[observables]` table: the first-tier
+densities; the local spectral function, the density of states and the
+quasiparticle weight at `t = 0.5`; the time-resolved spectral function
+at `t = 0.25` and `0.5` for four k points (512 rows); the optical
+conductivity at `t = 0.4` and `0.6` (256 rows, the RPA level; no Drude
+weight is asserted for a quenched run).
 
 `lattice-gw-pulse.toml`: GW under a laser pulse. The same lattice at
 `mu = -1` with `U = 1` from the start (an interacting equilibrium state)
@@ -238,6 +337,12 @@ order 4 on the lattice is larger than on the cluster):
 | `lattice-gw-pulse` | 9.0e-6, 1.0e-2 (5.0 s) | 6.4e-5, 1.0e-2 (5.0 s) |
 | `lattice-tpp` | 6.1e-5, 6.3e-5 (2.4 s) | 9.9e-5, 4.4e-4 (3.5 s) |
 | `lattice-tph` | 6.1e-5, 6.3e-5 (2.4 s) | 1.0e-4, 4.4e-4 (3.5 s) |
+| `lattice-toa` | 3.2e-5, 6.1e-5 (0.5 s) | 1.3e-4, 4.7e-4 (5.1 s) |
+| `lattice-flex` | 3.8e-5, 6.9e-5 (1.1 s) | 1.2e-4, 6.6e-4 (14.1 s) |
+| `lattice-observables` | 3.2e-5, 6.1e-5 (0.2 s) | 1.3e-4, 4.7e-4 (the run of `lattice-2b`) |
+| `lattice-quasiparticle` | 3.2e-5, 6.1e-5 (0.2 s) | 1.3e-4, 4.7e-4 (the run of `lattice-2b`) |
+| `lattice-tr-arpes` | 3.2e-5, 6.1e-5 (0.2 s) | 1.3e-4, 4.7e-4 (the run of `lattice-2b`) |
+| `lattice-optical` | 3.2e-5, 6.1e-5 (0.2 s) | 1.3e-4, 4.7e-4 (the run of `lattice-2b`) |
 
 For `lattice-gw-pulse` the success criteria are: exit code 0; `N^M =
 0.6245791911` per cell; the particle number is conserved through the pulse
@@ -257,7 +362,8 @@ the run is stationary and the total energy is conserved.
 ./target/release/feynman holstein configs/holstein-migdal.toml --threads 4
 ```
 
-Files: `density.txt` (`t`, `n_cell`), `phonon.txt` (`t`, the displacement
+Files: `density.txt` (`t`, `n_k{i}` per k point, `n_cell`), `phonon.txt`
+(`t`, the displacement
 `x`, its momentum `p`, the phonon number `n_ph`), `energy.txt` (`t`, `e_0`,
 `e_ep`, `e_ph`, `e_tot`), `current.txt`. Success criteria: exit code 0;
 `N^M = 0.6251432445` on the quick grid; the drifts:
@@ -267,6 +373,13 @@ Files: `density.txt` (`t`, `n_cell`), `phonon.txt` (`t`, the displacement
 | quick (order 2, debug) | 9.1e-4, 3.5e-3 (2.1 s) |
 | release (order 4) | 8.6e-5, 3.5e-4 (3.9 s) |
 
+`holstein-observables.toml`: the ring of four sites at `mu = 1` with
+dispersive phonons (`Omega_q = 1 + 0.2 cos q`, `g = 0.3`), Migdal, with
+the quench `g: 0.2 -> 0.4` at `t = 0` and the phonon observables: the
+number of every mode and the phonon spectrum at `t = 0.5` (512 rows).
+Success criteria: exit code 0; `N^M = 1.5009530053`; the drifts 1.5e-5 /
+3.2e-5 on the quick preset (0.1 s).
+
 ### 5. Hubbard-Holstein lattice and the one-shot mode
 
 `hubbard-holstein-2b-migdal.toml`: the lattice of example 4 with the on-site
@@ -275,6 +388,16 @@ column `e_u` (the potential energy of the Hubbard part: `t`, `e_0`, `e_u`,
 `e_ep`, `e_ph`, `e_tot`). Success criteria: exit code 0; `N^M = 0.6248978715`
 on the quick grid; the drifts 6.8e-4 / 2.3e-3 on the quick preset (3.2 s) and
 7.9e-5 / 3.2e-4 on the release preset (5.4 s).
+
+`hubbard-holstein-cross.toml`: the same lattice with the cross diagram of
+the order `U g^2` (`2b+migdal+cross`, `docs/theory/migdal.md`, section
+4.1) added to the second Born
+and Migdal parts; the energy of the diagram is split between the columns
+`e_u` and `e_ep`. Success criteria: exit code 0; `N^M = 0.6248893911` on
+the quick grid; the drifts 6.7e-4 / 2.3e-3 on the quick preset and
+7.7e-5 / 3.1e-4 on the release preset (the cases H11 to H13 of the
+Holstein suite check the diagram against the exact diagonalization and
+the conservation of its energy).
 
 `lattice-oneshot.toml`: the quench of example 3 in the one-shot mode
 (`[solver] mode = "one-shot"`, `2b`). The self-energy is evaluated once on
@@ -293,12 +416,13 @@ with 17 significant digits, the first column is the time `t` on the steps
 
 | file | columns | written by |
 |---|---|---|
-| `density.txt` | `t`, `n{i}` per site-orbital (cluster) or `n_k{i}` per k point and `n_cell` (lattice) or `n_cell` (phonons) | every run |
+| `density.txt` | `t`, `n{i}` per site-orbital (cluster) or `n_k{i}` per k point and `n_cell` (lattice, phonons) | every run |
 | `energy.txt` | `t`, `e_kin`, `e_pot`, `e_tot` (electrons); `t`, `e_0`, `e_ep`, `e_ph`, `e_tot` (Holstein); `t`, `e_0`, `e_u`, `e_ep`, `e_ph`, `e_tot` (Hubbard-Holstein) | every run |
 | `current.txt` | `t`, `j_{i}_{j}` per bond (cluster, when the cluster has a hopping); `t`, `j_plain`, `j_peierls` (lattice) | clusters with bonds, lattices |
 | `phonon.txt` | `t`, `x`, `p`, `n_ph` | Holstein, Hubbard-Holstein |
 | `g_k{k}_s{spin}.txt` | the Green's function block in the text format of KadanoffBaym | `[output] blocks` |
 | `g_k{k}_s{spin}_{i}{j}_{mat,ret,less,lmix}.dat` | the four components of the element over the stored triangles | `[output] elements` |
+| the files of `[observables]` | see the table of the Configuration section | `[observables]` |
 
 The cluster energies are those of `observables::energy` (the kinetic energy
 with the physical Hamiltonian, the Hartree-Fock part of the instantaneous
@@ -385,6 +509,18 @@ limits (`cluster`, `lattice`, `holstein`, `oneshot`, `vertex`,
 `kanamori_ladder`), the exact
 diagonalization at zero coupling and the approximation-error curves at
 finite coupling (`kanamori`, `spectrum`, `docs/acceptance/approximation-error/`),
+the v2 observables and the approximations FLEX and TOA (`observables`,
+`tr_arpes`, `optical`, `flex`, `flex_sign`, `toa`;
+`docs/acceptance/v2-*.md`), the self-energy spectrum and the photoemission
+intensity (`self_energy`, `tr_pes`; `docs/acceptance/v3-index.md`), the
+finite-coupling thresholds against the exact diagonalization
+(`ed_thresholds`; `docs/acceptance/v3-ed-thresholds.md`), the FLEX
+approximation of the lattice
+(`lattice_flex`; `docs/acceptance/v3-index.md`),
+the Peierls phase of the cluster and the sidebands of a periodic drive
+(`peierls`, S7 of `tr_arpes`; `docs/acceptance/v3-index.md`), the third-order
+approximation and FLEX of the Kanamori vertex against the exact
+diagonalization (`kanamori_third`; `docs/acceptance/v3-index.md`),
 the golden standards (`tests/golden/`, regenerated only with the consent of
 the owner), the thread equivalence (`threading`), the binary (`cli`,
 `examples`) and the unit tests of every module.
@@ -395,8 +531,13 @@ the owner), the thread equivalence (`threading`), the binary (`cli`,
   exit codes) and the measured table of section 6.4.
 - `docs/theory/`: `hf.md`, `born2.md`, `gw.md`, `vertex.md`, `tpp.md`,
   `tph.md`, `kanamori.md`, `kpoint_ladder.md`, `lattice.md`, `threading.md`,
-  `migdal.md`, `oneshot.md`, `spectrum.md`.
+  `migdal.md`, `oneshot.md`, `spectrum.md`, `flex.md`, `toa.md`,
+  `kanamori-third-order.md`, `optical.md`.
 - `docs/acceptance/`: the case table of every stage (`p1-cases.md` to
   `p14-cases.md`), the golden standards (`golden.md`), the comparison with
-  the examples of KadanoffBaym (`kb-comparison.md`) and the approximation
-  errors (`approximation-error/`).
+  the examples of KadanoffBaym (`kb-comparison.md`), the approximation
+  errors (`approximation-error/`) and v2: the contracts and the index
+  (`v2-contracts.md`, `v2-index.md`) with the acceptance of the
+  observables, FLEX, the optical conductivity and TOA
+  (`v2-observables.md`, `v2-flex.md`, `v2-optical.md`, `v2-toa.md`) and v3:
+  the index of the capability stages (`v3-index.md`).
