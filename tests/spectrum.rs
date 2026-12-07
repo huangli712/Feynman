@@ -206,6 +206,71 @@ fn s2_free_dimer_peaks_and_weights() {
     assert!((sum - 1.0).abs() <= 1e-6, "{sum:.3e}");
 }
 
+/// Case S6 (W7, `docs/acceptance/v3-index.md`): the spectral function of
+/// the free run against the Lehmann poles of the exact solution: the
+/// dimer at `U = 0` with the on-site energies `0.3` and `- 0.2`, the
+/// hopping `2` and `mu = 0.1` (stationary; the two poles are four units
+/// apart, resolved by the window); every exact pole of a site with a
+/// merged weight above `0.01` carries a peak of the run within half a
+/// frequency spacing, and the weights of each site sum to one.
+#[test]
+fn s6_free_peaks_at_the_lehmann_poles() {
+    let cluster = dimer(
+        vec![Coupling::constant(0.3), Coupling::constant(-0.2)],
+        Coupling::constant(2.0),
+        Coupling::constant(0.0),
+        Coupling::constant(0.1),
+    );
+    let (_, _, s) = free_spectrum(&cluster);
+    let model = HubbardModel::new(2, vec![0.3, -0.2], vec![(0, 1, 2.0)], vec![0.0; 2], 0.1);
+    let evolution = RealTimeEvolution::new(&model, &model, 5.0);
+    // the one-particle levels of the dimer, `0.05 +- sqrt (0.0625 + 4)`, less `mu`
+    let levels = [0.05 - 4.0625f64.sqrt() - 0.1, 0.05 + 4.0625f64.sqrt() - 0.1];
+    for a in [cluster_index(0, 0, 1, 0), cluster_index(1, 0, 1, 0)] {
+        let mut poles = evolution.poles(&model, a);
+        let total: f64 = poles.iter().map(|p| p.1).sum();
+        assert!(
+            (total - 1.0).abs() < 1e-12,
+            "the weights sum to {total:.12}"
+        );
+        // merge the degenerate poles (the two transitions to the same level)
+        poles.sort_by(|x, y| x.0.partial_cmp(&y.0).expect("ordered"));
+        let mut merged: Vec<(f64, f64)> = Vec::new();
+        for (energy, weight) in poles {
+            match merged.last_mut() {
+                Some(last) if (last.0 - energy).abs() < 1e-9 => last.1 += weight,
+                _ => merged.push((energy, weight)),
+            }
+        }
+        let strong: Vec<(f64, f64)> = merged.iter().copied().filter(|p| p.1 > 0.01).collect();
+        assert_eq!(strong.len(), 2, "two resolved poles per site");
+        for &(energy, weight) in &strong {
+            let exact_level = levels
+                .iter()
+                .copied()
+                .min_by(|x, y| (x - energy).abs().partial_cmp(&(y - energy).abs()).unwrap())
+                .expect("the nearest level");
+            assert!((energy - exact_level).abs() < 1e-10, "pole {energy}");
+            // the largest element of the run within three spacings of the pole
+            let (mut best, mut value) = (f64::NAN, f64::NEG_INFINITY);
+            for (omega, mat) in s.omega.iter().zip(&s.a) {
+                let x = mat.get(a, a).re;
+                if (omega - energy).abs() <= 3.0 * s.domega && x > value {
+                    value = x;
+                    best = *omega;
+                }
+            }
+            eprintln!(
+                "S6: site {a}: exact pole {energy:.4} (weight {weight:.6}), peak of the run {best:.4}"
+            );
+            assert!(
+                (best - energy).abs() <= 0.5 * s.domega + 1e-12,
+                "pole {energy}: peak {best}"
+            );
+        }
+    }
+}
+
 /// The golden run of the Migdal phonon: the ring of `N = 4` k points,
 /// `g = 0.3`, `Omega = 1`, on the spectrum grid, order 4.
 fn phonon_spectrum() -> Spectrum {

@@ -10,8 +10,15 @@
 //! a ramp, the weak-coupling scaling, the free phonons, the stationarity,
 //! the approximation-error curves against the exact diagonalization with
 //! phonons (`ed/holstein.rs`), the limits of the Hubbard-Holstein
-//! combination, the dispersive modes, the one-electron atom and the
-//! golden standard `tests/golden/p12-migdal-ring-quench.txt`, written by
+//! combination and its cross diagram of the order `U g^2` (H11 to H13,
+//! `docs/theory/migdal.md`, section 4.1; on a cell of two sites against
+//! the exact diagonalization, its limits and its conservation H14 to
+//! H16, the two defects of the Migdal part on such a cell H17 and H18,
+//! and the column of the second term of the cross self-energy and the
+//! pairing of the electron line with the phonon mode on a lattice
+//! without inversion symmetry H19 and H20), the dispersive modes, the
+//! one-electron atom and the golden standard
+//! `tests/golden/p12-migdal-ring-quench.txt`, written by
 //! `write_golden_migdal_ring_quench` (ignored).
 
 // the shared helpers of `util` are used in full by the other test binaries
@@ -23,12 +30,18 @@ use std::fs;
 use std::path::PathBuf;
 
 use kadanoffbaym::complex::Complex;
+use kadanoffbaym::convolution::ConvWorkspace;
 use kadanoffbaym::linalg::DenseMat;
+use kadanoffbaym::types::{ContourGreen, Sign};
+
+use kadanoffbaym::convolution::{conv_mat, convolution_timestep};
+use kadanoffbaym::observables::correlation_energy;
 use kadanoffbaym::types::MATSUBARA;
 
 use feynman::ed::{HolsteinModel, RealTimeEvolution, ThermalState};
 use feynman::greens::{GreenSet, HamiltonianSet, KPointIdx, SPIN, SpinLayout};
-use feynman::model::{Coupling, Drive, DriveShape, Lattice};
+use feynman::kernels::Pair;
+use feynman::model::{Coupling, Drive, DriveShape, Holstein, Lattice, Pulse, Term};
 use feynman::observables::{
     cell_particle_number, drift, interaction_energy, momentum_fluctuation_matsubara, phonon_energy,
     phonon_number, potential_energy,
@@ -38,11 +51,16 @@ use feynman::sigma::{
     KPointHartreeFock, KPointHubbardHolstein, KPointMigdal, KPointSecondBorn, SelfEnergy,
 };
 
-use feynman::ed::{thermal_values, values_at};
+use feynman::kernels::{bubble1_step, bubble2_lines_step, clear_step};
+
+use feynman::ed::{eigh_symmetric, thermal_values, values_at};
 
 use crate::util::{HSTEP, LatticeRun, PhononSeries};
 
-use crate::util::{holstein, is_release, max_abs_difference, phonon_scratch, phonon_series, ring};
+use crate::util::{
+    fixed, fourier_to_cluster_general, holstein, is_release, max_abs_difference, phonon_scratch,
+    phonon_series, ring,
+};
 
 /// The solver order of the conservation cases: 2 in the quick profile,
 /// 4 in the release profile.
@@ -461,6 +479,25 @@ fn h5_approximation_error_curves() {
             "H5: {name} quench: max |Migdal - ED| n {:.3e} x {:.3e} n_ph {:.3e} E_ep {:.3e}; G^M (k = 0) {:.3e}",
             dev[0], dev[1], dev[2], dev[3], dg
         );
+        // W5 (`docs/acceptance/v3-ed-thresholds.md`): the grid is fixed, so
+        // the thresholds hold in both profiles; measured on 2026-12-04:
+        // the atom `2.2e-3 / 1.3e-3 / 1.4e-3 / 4.9e-3` and `G^M` `1.9e-3`,
+        // the dimer `5.8e-6 / 4.6e-7 / 6.7e-4 / 3.0e-3` and `G^M` `9.1e-6`;
+        // the thresholds are three times the measured values
+        let (tol, tol_g) = if n == 1 {
+            ([6.7e-3, 3.9e-3, 4.3e-3, 1.5e-2], 5.8e-3)
+        } else {
+            ([1.8e-5, 1.4e-6, 2.1e-3, 9.1e-3], 2.8e-5)
+        };
+        for (label, x, limit) in [
+            ("n", dev[0], tol[0]),
+            ("x", dev[1], tol[1]),
+            ("n_ph", dev[2], tol[2]),
+            ("E_ep", dev[3], tol[3]),
+            ("G^M", dg, tol_g),
+        ] {
+            assert!(x <= limit, "{name}: {label} {x:.3e}");
+        }
         worst.push(dev);
         if !is_release() {
             let dir = PathBuf::from(ERROR_DIR);
@@ -758,8 +795,9 @@ fn write_golden_migdal_ring_quench() {
 /// `mu = 0.7`, `beta = 40`, `g = 0.5`, `Omega = 1`: the exact
 /// displacement obeys `<X> = - 2 g < n > / Omega` (every electron number
 /// carries its own displaced oscillator), the Migdal displacement is
-/// `- 2 g n_0 / Omega` by construction, and the densities agree to the
-/// thermal weight of the two-electron state.
+/// `- 2 g n_0 / Omega` by construction, and the densities carry the error
+/// of the second Born at this coupling (`1.16e-1`, converged in the
+/// Matsubara grid: the same at `ntau = 128` and `512`).
 #[test]
 fn h9_one_electron_atom_matches_the_exact_displacement() {
     let (u, mu, gc, beta) = (2.0, 0.7, 0.5, 40.0);
@@ -784,8 +822,9 @@ fn h9_one_electron_atom_matches_the_exact_displacement() {
         identity.abs() < 1e-8,
         "the exact displacement: {identity:.3e}"
     );
-    // measured: to be calibrated
-    let tol = 1.0;
+    // measured on 2026-12-04: `1.163e-1` (the same at `ntau = 512`), the
+    // error of the approximation; the threshold is 1.5 times it
+    let tol = 1.75e-1;
     assert!(dn <= tol, "n: {dn:.3e}");
     assert!(dx <= tol, "x: {dx:.3e}");
 }
@@ -859,6 +898,23 @@ fn h10_hubbard_holstein_error_curves() {
             dev[0], dev[1], dev[2], dev[3]
         );
         assert!(dev.iter().all(|x| x.is_finite()), "non-finite deviation");
+        // W5 (`docs/acceptance/v3-ed-thresholds.md`): the grid is fixed, so
+        // the thresholds hold in both profiles; measured on 2026-12-04:
+        // the atom `4.4e-3 / 3.5e-3 / 3.8e-2 / 2.8e-2`, the dimer
+        // `2.4e-5 / 6.8e-6 / 2.5e-3 / 6.4e-3`; three times the measured values
+        let tol = if n == 1 {
+            [1.4e-2, 1.1e-2, 1.2e-1, 8.4e-2]
+        } else {
+            [7.4e-5, 2.1e-5, 7.6e-3, 2.0e-2]
+        };
+        for (label, x, limit) in [
+            ("n", dev[0], tol[0]),
+            ("x", dev[1], tol[1]),
+            ("n_ph", dev[2], tol[2]),
+            ("E_U", dev[3], tol[3]),
+        ] {
+            assert!(x <= limit, "{name}: {label} {x:.3e}");
+        }
         if !is_release() {
             let path =
                 PathBuf::from(ERROR_DIR).join(format!("{name}-hubbard-holstein-quench-u.txt"));
@@ -873,4 +929,1067 @@ fn h10_hubbard_holstein_error_curves() {
             .unwrap();
         }
     }
+}
+
+/// The exact density per site of the Hubbard-Holstein ring of `n` sites
+/// in equilibrium.
+fn hh_exact_density(n: usize, t: f64, u: f64, g: f64, mu: f64, m: usize) -> f64 {
+    let model = ed_ring(n, t, u, g, 1.0, mu, m);
+    let state = ThermalState::new(&model, 5.0);
+    thermal_values(&state, &model).density.iter().sum::<f64>() / n as f64
+}
+
+/// The density per site of the Hubbard-Holstein ring of `n` sites in the
+/// Matsubara slot of an undriven run, with the cross diagram or without.
+fn hh_density(
+    n: usize,
+    t: f64,
+    u: f64,
+    g: f64,
+    mu: f64,
+    cross: bool,
+    threads: usize,
+) -> (f64, GreenSet, GreenSet) {
+    let lattice = ring(n, t, Coupling::constant(u), mu);
+    let model = holstein(&lattice, vec![Coupling::constant(g); n], vec![1.0; n]);
+    let mut run = LatticeRun::with_grid(&lattice, 4, 0.5, 10, 64, 5.0, HSTEP);
+    run.solver.threads = threads;
+    let nt = run.contour.nt;
+    let mut hh = if cross {
+        KPointHubbardHolstein::with_cross(&model, nt, HSTEP)
+    } else {
+        KPointHubbardHolstein::new(&model, nt, HSTEP)
+    };
+    let (g, sigma) = run.solve(&mut hh);
+    (cell_particle_number(MATSUBARA, &lattice, &g), g, sigma)
+}
+
+/// Case H11: the cross diagram is the term of the order `U g^2`. On the
+/// atom and on the two-site cluster with the hopping `- 0.3` at
+/// `mu = 0.3` (off half filling) the mixed difference of the error of the
+/// density against the exact diagonalization, `E = e (U, g) - e (U, 0) -
+/// e (0, g)`, per `U g^2` is a constant for `2b + migdal` (of order one
+/// on the atom) and is removed by the cross diagram (below `0.1` on the
+/// atom, below one half on the cluster, where the mixed difference keeps
+/// the Matsubara quadrature error of `e (0, 0)`).
+#[test]
+fn h11_cross_diagram_is_the_mixed_term() {
+    let (mu, m) = (0.3, 8usize);
+    for (name, n, t) in [("atom", 1usize, 0.0), ("dimer", 2, -0.3)] {
+        let error = |u: f64, g: f64, cross: bool| {
+            hh_density(n, t, u, g, mu, cross, 1).0 - hh_exact_density(n, t, u, g, mu, m)
+        };
+        let (mut worst_base, mut worst_cross) = (0.0f64, 0.0f64);
+        for u in [0.1, 0.05] {
+            for g in [0.1, 0.05] {
+                let mixed = |cross: bool| {
+                    (error(u, g, cross) - error(u, 0.0, cross) - error(0.0, g, cross)
+                        + error(0.0, 0.0, cross))
+                        / (u * g * g)
+                };
+                let (base, cross) = (mixed(false), mixed(true));
+                eprintln!(
+                    "H11: {name} U {u:.2} g {g:.2}: E / (U g^2) base {base:+.3e} cross {cross:+.3e}"
+                );
+                worst_base = worst_base.max(base.abs());
+                worst_cross = worst_cross.max(cross.abs());
+            }
+        }
+        eprintln!("H11: {name}: worst |E / (U g^2)| base {worst_base:.3e} cross {worst_cross:.3e}");
+        // measured: the atom base 1.58, cross 2.3e-2; the cluster base
+        // 3.3e-2, cross 9.8e-3
+        let (base_min, cross_max) = if n == 1 {
+            (1.0, 0.1)
+        } else {
+            (1.0e-2, 0.5 * worst_base)
+        };
+        assert!(
+            worst_base > base_min,
+            "{name}: the baseline misses the term ({worst_base:.3e})"
+        );
+        assert!(
+            worst_cross < cross_max,
+            "{name}: the cross diagram leaves {worst_cross:.3e}"
+        );
+    }
+}
+
+/// Case H12: the limits of the cross diagram on the ring of `N = 4`:
+/// `U = 0` leaves the Migdal run and `g = 0` the second Born run, the
+/// cross diagram changes nothing in either; one and two threads agree.
+#[test]
+fn h12_cross_diagram_limits_and_threads() {
+    let (nt, ntau, beta, hstep) = (5, 8, 5.0, 0.05);
+    let gc = Coupling::driven(0.2, 0.4, Drive::step(0.0));
+    // U = 0: the Migdal run
+    let free = ring(4, -1.0, Coupling::constant(0.0), 1.0);
+    let run = LatticeRun::with_grid(&free, 2, 0.5, nt, ntau, beta, hstep);
+    let model = holstein(&free, vec![gc; 4], vec![1.0; 4]);
+    let (gm, sm) = run.solve(&mut KPointMigdal::new(&model, nt, hstep));
+    let (gh, sh) = run.solve(&mut KPointHubbardHolstein::with_cross(&model, nt, hstep));
+    let (dgm, dsm) = (set_difference(&gh, &gm), set_difference(&sh, &sm));
+    // g = 0: the second Born run
+    let u = Coupling::driven(1.0, 2.0, Drive::step(0.0));
+    let born_lattice = ring(4, -1.0, u, 1.0);
+    let run_b = LatticeRun::with_grid(&born_lattice, 2, 0.5, nt, ntau, beta, hstep);
+    let model_b = holstein(
+        &born_lattice,
+        vec![Coupling::constant(0.0); 4],
+        vec![1.0; 4],
+    );
+    let (gb, sb) = run_b.solve(&mut KPointSecondBorn::new(&born_lattice, nt, hstep));
+    let (ghb, shb) = run_b.solve(&mut KPointHubbardHolstein::with_cross(&model_b, nt, hstep));
+    let (dgb, dsb) = (set_difference(&ghb, &gb), set_difference(&shb, &sb));
+    eprintln!("H12: limits U = 0: G {dgm:.3e} Sigma {dsm:.3e}; g = 0: G {dgb:.3e} Sigma {dsb:.3e}");
+    assert!(
+        dgm <= 1e-14 && dsm <= 1e-14,
+        "U = 0: G {dgm:.3e}, Sigma {dsm:.3e}"
+    );
+    assert!(
+        dgb <= 1e-14 && dsb <= 1e-14,
+        "g = 0: G {dgb:.3e}, Sigma {dsb:.3e}"
+    );
+    // one and two threads
+    let (n1, g1, s1) = hh_density(4, -1.0, 1.0, 0.4, 1.0, true, 1);
+    let (n2, g2, s2) = hh_density(4, -1.0, 1.0, 0.4, 1.0, true, 2);
+    let (dg, ds) = (set_difference(&g1, &g2), set_difference(&s1, &s2));
+    eprintln!("H12: threads: n {n1:.9} against {n2:.9}, G {dg:.3e} Sigma {ds:.3e}");
+    assert!(
+        dg <= 1e-13 && ds <= 1e-13,
+        "threads: G {dg:.3e}, Sigma {ds:.3e}"
+    );
+}
+
+/// The interaction energy per cell of a step of a Hubbard-Holstein run
+/// with the cross diagram: `E_U` of the second Born part and the cross
+/// diagram's `1 / 2 Re Tr[ Sigma^cross G ] - E_ep^cross / 2`, the `e_ep`
+/// column carrying `E_ep^cross` (`docs/theory/migdal.md`, section 4.1).
+fn hh_potential_energy(
+    hh: &KPointHubbardHolstein,
+    tstp: i64,
+    run: &LatticeRun,
+    g: &GreenSet,
+) -> f64 {
+    let lattice = &run.lattice;
+    let dt = run.contour.tmax() / run.contour.nt as f64;
+    let born = hh.born();
+    let blocks: Vec<DenseMat> = (0..lattice.nk())
+        .flat_map(|k| (0..SPIN).map(move |spin| (k, spin)))
+        .map(|(k, spin)| born.sigma_at(tstp, k, spin).clone())
+        .collect();
+    let e_u = potential_energy(
+        tstp,
+        lattice,
+        g,
+        hh.sigma_born(),
+        &blocks,
+        &run.integ,
+        run.contour.beta,
+        dt,
+    );
+    let Some(sigma_cross) = hh.sigma_cross() else {
+        return e_u;
+    };
+    let e_cross: f64 = (0..lattice.nk())
+        .flat_map(|k| (0..SPIN).map(move |spin| (k, spin)))
+        .map(|(k, spin)| {
+            correlation_energy(
+                tstp,
+                g.get(KPointIdx(k), spin),
+                sigma_cross.get(KPointIdx(k), spin),
+                &run.integ,
+                run.contour.beta,
+                dt,
+            )
+        })
+        .sum::<f64>()
+        * lattice.weight();
+    e_u + e_cross - 0.5 * hh.migdal().extra_correlation_at(tstp)
+}
+
+/// Case H13: the conservation of the Hubbard-Holstein run with the cross
+/// diagram on the ring of `N = 4` after the quench `U: 1 -> 2` at the
+/// constant `g = 0.4`: `N` and `E_0 + E_U + E_ep + E_ph` per cell, `E_U`
+/// carrying the Galitskii term of the diagram less half of its
+/// correlation term and `E_ep` the correlation term of the total
+/// polarization; the drift is that of the plain `2b + migdal` run.
+#[test]
+fn h13_cross_diagram_conserves_the_energy() {
+    let (beta, gc) = (5.0, 0.4f64);
+    let lattice = ring(4, -1.0, Coupling::driven(1.0, 2.0, Drive::step(0.0)), 1.0);
+    let model = holstein(&lattice, vec![Coupling::constant(gc); 4], vec![1.0; 4]);
+    let run = LatticeRun::with_grid(
+        &lattice,
+        profile_order(),
+        0.5,
+        40,
+        profile_ntau(),
+        beta,
+        HSTEP,
+    );
+    let nt = run.contour.nt;
+    let mut drifts = [(0.0f64, 0.0f64); 2];
+    for cross in [false, true] {
+        let mut hh = if cross {
+            KPointHubbardHolstein::with_cross(&model, nt, HSTEP)
+        } else {
+            KPointHubbardHolstein::new(&model, nt, HSTEP)
+        };
+        let (g, _) = run.solve(&mut hh);
+        let s = phonon_series(&run, &g, hh.migdal());
+        let etot: Vec<f64> = (0..=nt)
+            .map(|tstp| {
+                let e_u = hh_potential_energy(&hh, tstp, &run, &g);
+                s.e0[tstp as usize] + e_u + s.e_ep[tstp as usize] + s.e_ph[tstp as usize]
+            })
+            .collect();
+        let (dn, de) = (drift(&s.n, 0, s.n[0]), drift(&etot, 0, s.n[0]));
+        eprintln!("H13: cross {cross}: quench: |dN|/N {dn:.3e}, |dE|/N {de:.3e}");
+        drifts[cross as usize] = (dn, de);
+        let (tol_n, tol_e) = if is_release() {
+            (2.0e-5, 1.0e-4)
+        } else {
+            (2.0e-3, 5.0e-3)
+        };
+        assert!(dn <= tol_n, "cross {cross}: |dN|/N {dn:.3e}");
+        assert!(de <= tol_e, "cross {cross}: |dE|/N {de:.3e}");
+    }
+    // the drift with the diagram is that of the plain run
+    let ratio = drifts[1].1 / drifts[0].1;
+    eprintln!("H13: |dE|/N with the diagram against the plain run: {ratio:.3}");
+    assert!(
+        ratio <= 2.0,
+        "|dE|/N with the diagram {ratio:.3} times the plain run"
+    );
+}
+
+/// The Hubbard-Holstein model of the ring of four sites as the lattice of
+/// two cells of two single-orbital sites, the second at `1 / 2`: the
+/// uniform hopping `-1` is the terms `(0, 1, r = 0)` and `(1, 0, r = 1)`,
+/// and the site `cell * 2 + alpha` of the cell is the site
+/// `2 cell + alpha` of `ring (4, -1, ...)`; the on-site `u` and `mu`.
+fn folded_cell(u: Coupling, mu: f64) -> Lattice {
+    let c = Coupling::constant;
+    Lattice::new(
+        vec![2],
+        vec![vec![1.0]],
+        vec![vec![0.0], vec![0.5]],
+        1,
+        vec![c(0.0); 2],
+        vec![
+            Term {
+                a: 0,
+                b: 1,
+                r: vec![0],
+                c: c(-1.0),
+            },
+            Term {
+                a: 1,
+                b: 0,
+                r: vec![1],
+                c: c(-1.0),
+            },
+        ],
+        vec![u; 2],
+        vec![],
+        c(mu),
+    )
+    .unwrap()
+}
+
+/// The Hubbard-Holstein atom of two sites: one cell of two
+/// single-orbital sites, the second at `1 / 2`, the hopping `t`, the
+/// on-site `u` and `mu`; the Holstein coupling of the lattice is the one
+/// oscillator of the cell acting on the total density of its two sites.
+fn two_site_atom(t: f64, u: f64, mu: f64) -> Lattice {
+    let c = Coupling::constant;
+    Lattice::new(
+        vec![1],
+        vec![vec![1.0]],
+        vec![vec![0.0], vec![0.5]],
+        1,
+        vec![c(0.0); 2],
+        vec![Term {
+            a: 0,
+            b: 1,
+            r: vec![0],
+            c: c(t),
+        }],
+        vec![c(u); 2],
+        vec![],
+        c(mu),
+    )
+    .unwrap()
+}
+
+/// The exact density per site of the Hubbard-Holstein cluster of `n`
+/// sites with the hopping `t` between the neighbours and one oscillator
+/// shared by the cluster, `H_ep = g (b + b^dag) N_op` of the frequency
+/// `omega`, truncated to `m` phonons: the Hamiltonian in the product
+/// basis of the `4^n` occupation patterns of the spin-orbitals
+/// `site * 2 + spin` and the phonon levels, diagonalized by
+/// `eigh_symmetric`; the thermal expectation value of `N_op` at `beta`
+/// over the number of sites.
+#[allow(clippy::too_many_arguments)]
+fn shared_oscillator_density(
+    n: usize,
+    t: f64,
+    u: f64,
+    g: f64,
+    omega: f64,
+    mu: f64,
+    beta: f64,
+    m: usize,
+) -> f64 {
+    let (patterns, levels) = (1usize << (2 * n), m + 1);
+    let dim = patterns * levels;
+    let occupied = |p: usize, s: usize| (p >> s) & 1 == 1;
+    let number = |p: usize| (0..2 * n).filter(|&s| occupied(p, s)).count();
+    let mut h = vec![0.0; dim * dim];
+    for p in 0..patterns {
+        for q in 0..levels {
+            let i = p * levels + q;
+            let e = (0..2 * n)
+                .map(|s| if occupied(p, s) { -mu } else { 0.0 })
+                .sum::<f64>()
+                + (0..n)
+                    .map(|site| {
+                        if occupied(p, 2 * site) && occupied(p, 2 * site + 1) {
+                            u
+                        } else {
+                            0.0
+                        }
+                    })
+                    .sum::<f64>()
+                + omega * (q as f64 + 0.5);
+            h[i * dim + i] = e;
+            // the oscillator acts on the total density
+            if q + 1 < levels {
+                let v = g * (q as f64 + 1.0).sqrt() * number(p) as f64;
+                h[i * dim + i + 1] = v;
+                h[(i + 1) * dim + i] = v;
+            }
+            // the hopping of each spin between the neighbouring sites
+            for site in 0..n - 1 {
+                for spin in 0..2 {
+                    let (a, b) = (2 * site + spin, 2 * (site + 1) + spin);
+                    for (from, to) in [(a, b), (b, a)] {
+                        if occupied(p, from) && !occupied(p, to) {
+                            let between = (from.min(to) + 1..from.max(to))
+                                .filter(|&s| occupied(p, s))
+                                .count();
+                            let sign = if between % 2 == 0 { 1.0 } else { -1.0 };
+                            let moved = (p & !(1 << from)) | (1 << to);
+                            h[(moved * levels + q) * dim + i] = t * sign;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let (values, vectors) = eigh_symmetric(&h, dim);
+    let weight = |k: usize| (-(values[k] - values[0]) * beta).exp();
+    let z = (0..dim).map(weight).sum::<f64>();
+    let mut total = 0.0;
+    for p in 0..patterns {
+        for q in 0..levels {
+            let i = p * levels + q;
+            total += number(p) as f64
+                * (0..dim)
+                    .map(|k| weight(k) * vectors[i * dim + k].powi(2))
+                    .sum::<f64>();
+        }
+    }
+    total / z / n as f64
+}
+
+/// Case H14: the cross diagram is the term of the order `U g^2` on a
+/// cell of two site-orbitals. The Hubbard-Holstein atom of two sites
+/// (the hopping `- 0.3`, `mu = 0.3` off half filling, the one oscillator
+/// of the cell acting on the density of both sites) against its exact
+/// diagonalization: the mixed difference of the error of the density per
+/// `U g^2` is a constant for `2b + migdal` and is removed by the cross
+/// diagram, whose bubbles carry every pair of the two site-orbitals.
+/// Before the generalization of the diagram its constructor refused the
+/// lattice. The exact reference of the shared oscillator is tied to
+/// `ed_ring` on the one-site atom first.
+#[test]
+fn h14_cross_diagram_on_a_two_site_cell_matches_the_exact_atom() {
+    let (t, mu, omega, beta, m) = (-0.3, 0.3, 1.0, 5.0, 8usize);
+    let (u, g) = (0.1, 0.1);
+    let reference = ed_ring(1, 0.0, u, g, omega, mu, m);
+    let v = thermal_values(&ThermalState::new(&reference, beta), &reference);
+    let n_ed = v.density[0] + v.density[1];
+    let n_mine = shared_oscillator_density(1, 0.0, u, g, omega, mu, beta, m);
+    eprintln!(
+        "H14: one site: the shared-oscillator reference {n_mine:.12} against ed_ring {n_ed:.12}"
+    );
+    assert!(
+        (n_mine - n_ed).abs() <= 1e-12,
+        "one site: {n_mine:.12} against {n_ed:.12}"
+    );
+    let exact = |u: f64, g: f64| shared_oscillator_density(2, t, u, g, omega, mu, beta, m);
+    let density = |u: f64, g: f64, cross: bool| {
+        let lattice = two_site_atom(t, u, mu);
+        let model = holstein(&lattice, vec![Coupling::constant(g)], vec![omega]);
+        let run = LatticeRun::with_grid(&lattice, 4, 0.5, 10, 64, beta, HSTEP);
+        let nt = run.contour.nt;
+        let mut hh = if cross {
+            KPointHubbardHolstein::with_cross(&model, nt, HSTEP)
+        } else {
+            KPointHubbardHolstein::new(&model, nt, HSTEP)
+        };
+        let (green, _) = run.solve(&mut hh);
+        cell_particle_number(MATSUBARA, &lattice, &green) / 2.0
+    };
+    let error = |u: f64, g: f64, cross: bool| density(u, g, cross) - exact(u, g);
+    let (mut worst_base, mut worst_cross) = (0.0f64, 0.0f64);
+    for u in [0.1, 0.05] {
+        for g in [0.1, 0.05] {
+            let mixed = |cross: bool| {
+                (error(u, g, cross) - error(u, 0.0, cross) - error(0.0, g, cross)
+                    + error(0.0, 0.0, cross))
+                    / (u * g * g)
+            };
+            let (base, cross) = (mixed(false), mixed(true));
+            eprintln!(
+                "H14: two sites U {u:.2} g {g:.2}: E / (U g^2) base {base:+.3e} cross {cross:+.3e}"
+            );
+            worst_base = worst_base.max(base.abs());
+            worst_cross = worst_cross.max(cross.abs());
+        }
+    }
+    eprintln!("H14: two sites: worst |E / (U g^2)| base {worst_base:.3e} cross {worst_cross:.3e}");
+    // measured on 2026-12-05: the base 3.740e-1, with the diagram 4.170e-2
+    // (the hopping leaves the Matsubara quadrature error of the mixed
+    // difference, as the dimer of H11); the threshold of the diagram is
+    // one half of the base
+    assert!(
+        worst_base > 1.0e-1,
+        "the baseline misses the term ({worst_base:.3e})"
+    );
+    assert!(
+        worst_cross < 0.5 * worst_base,
+        "the cross diagram leaves {worst_cross:.3e}"
+    );
+}
+
+/// Case H15: the limits of the cross diagram on the two-site cell of
+/// H14: `U = 0` leaves the Migdal run and `g = 0` the second Born run,
+/// the cross diagram changes nothing in either; one and two threads
+/// agree.
+#[test]
+fn h15_cross_diagram_limits_and_threads_on_the_cell() {
+    let (nt, ntau, beta, hstep) = (5, 8, 5.0, 0.05);
+    let gq = Coupling::driven(0.2, 0.4, Drive::step(0.0));
+    // U = 0: the Migdal run
+    let free = folded_cell(Coupling::constant(0.0), 1.0);
+    let run = LatticeRun::with_grid(&free, 2, 0.5, nt, ntau, beta, hstep);
+    let model = holstein(&free, vec![gq; 2], vec![1.0; 2]);
+    let (gm, sm) = run.solve(&mut KPointMigdal::new(&model, nt, hstep));
+    let (gh, sh) = run.solve(&mut KPointHubbardHolstein::with_cross(&model, nt, hstep));
+    let (dgm, dsm) = (set_difference(&gh, &gm), set_difference(&sh, &sm));
+    // g = 0: the second Born run
+    let u = Coupling::driven(1.0, 2.0, Drive::step(0.0));
+    let born_lattice = folded_cell(u, 1.0);
+    let model_b = holstein(
+        &born_lattice,
+        vec![Coupling::constant(0.0); 2],
+        vec![1.0; 2],
+    );
+    let (gb, sb) = run.solve(&mut KPointSecondBorn::new(&born_lattice, nt, hstep));
+    let (ghb, shb) = run.solve(&mut KPointHubbardHolstein::with_cross(&model_b, nt, hstep));
+    let (dgb, dsb) = (set_difference(&ghb, &gb), set_difference(&shb, &sb));
+    eprintln!("H15: limits U = 0: G {dgm:.3e} Sigma {dsm:.3e}; g = 0: G {dgb:.3e} Sigma {dsb:.3e}");
+    assert!(
+        dgm <= 1e-14 && dsm <= 1e-14,
+        "U = 0: G {dgm:.3e}, Sigma {dsm:.3e}"
+    );
+    assert!(
+        dgb <= 1e-14 && dsb <= 1e-14,
+        "g = 0: G {dgb:.3e}, Sigma {dsb:.3e}"
+    );
+    // one and two threads
+    let model_c = holstein(
+        &born_lattice,
+        vec![Coupling::constant(0.4); 2],
+        vec![1.0; 2],
+    );
+    let solve = |threads: usize| {
+        let mut run = LatticeRun::with_grid(&born_lattice, 4, 0.5, 10, 24, 5.0, HSTEP);
+        run.solver.threads = threads;
+        let nt = run.contour.nt;
+        let (g, s) = run.solve(&mut KPointHubbardHolstein::with_cross(&model_c, nt, HSTEP));
+        (cell_particle_number(MATSUBARA, &born_lattice, &g), g, s)
+    };
+    let (n1, g1, s1) = solve(1);
+    let (n2, g2, s2) = solve(2);
+    let (dg, ds) = (set_difference(&g1, &g2), set_difference(&s1, &s2));
+    eprintln!("H15: threads: n {n1:.9} against {n2:.9}, G {dg:.3e} Sigma {ds:.3e}");
+    assert!(
+        dg <= 1e-13 && ds <= 1e-13,
+        "threads: G {dg:.3e}, Sigma {ds:.3e}"
+    );
+}
+
+/// Case H16: the conservation of the Hubbard-Holstein run with the cross
+/// diagram on the two-site cell of H14 after the quench `U: 1 -> 2` at
+/// the constant `g = 0.4`: `N` and `E_0 + E_U + E_ep + E_ph` per cell,
+/// the drift is that of the plain `2b + migdal` run.
+#[test]
+fn h16_cross_diagram_conserves_the_energy_on_the_cell() {
+    let (beta, gc) = (5.0, 0.4f64);
+    let lattice = folded_cell(Coupling::driven(1.0, 2.0, Drive::step(0.0)), 1.0);
+    let model = holstein(&lattice, vec![Coupling::constant(gc); 2], vec![1.0; 2]);
+    let run = LatticeRun::with_grid(
+        &lattice,
+        profile_order(),
+        0.5,
+        20,
+        profile_ntau(),
+        beta,
+        HSTEP,
+    );
+    let nt = run.contour.nt;
+    let mut drifts = [(0.0f64, 0.0f64); 2];
+    for cross in [false, true] {
+        let mut hh = if cross {
+            KPointHubbardHolstein::with_cross(&model, nt, HSTEP)
+        } else {
+            KPointHubbardHolstein::new(&model, nt, HSTEP)
+        };
+        let (g, _) = run.solve(&mut hh);
+        let s = phonon_series(&run, &g, hh.migdal());
+        let etot: Vec<f64> = (0..=nt)
+            .map(|tstp| {
+                let e_u = hh_potential_energy(&hh, tstp, &run, &g);
+                s.e0[tstp as usize] + e_u + s.e_ep[tstp as usize] + s.e_ph[tstp as usize]
+            })
+            .collect();
+        let (dn, de) = (drift(&s.n, 0, s.n[0]), drift(&etot, 0, s.n[0]));
+        eprintln!("H16: cross {cross}: quench: |dN|/N {dn:.3e}, |dE|/N {de:.3e}");
+        drifts[cross as usize] = (dn, de);
+    }
+    // measured on 2026-12-05 with the fixes of H17 and H18 (the
+    // polarization and the gauge of the Migdal part on a split cell):
+    // release (the solver order 4) plain 1.32e-5 / 3.42e-5; quick plain
+    // 8.065e-4 / 1.843e-3, with the diagram 7.694e-4 / 1.747e-3
+    let (tol_n, tol_e) = if is_release() {
+        (5.0e-5, 1.5e-4)
+    } else {
+        (4.0e-3, 3.0e-3)
+    };
+    for (name, (dn, de)) in [("plain", drifts[0]), ("cross", drifts[1])] {
+        assert!(dn <= tol_n, "{name}: |dN|/N {dn:.3e}");
+        assert!(de <= tol_e, "{name}: |dE|/N {de:.3e}");
+    }
+    // the drift with the diagram is that of the plain run
+    let ratio = drifts[1].1 / drifts[0].1;
+    eprintln!("H16: |dE|/N with the diagram against the plain run: {ratio:.3}");
+    assert!(
+        ratio <= 2.0,
+        "|dE|/N with the diagram {ratio:.3} times the plain run"
+    );
+}
+
+/// Case H17: the total self-energy of the plain Hubbard-Holstein
+/// combination (`2b + migdal`) on the split cell of H16 (the quench `U:
+/// 1 -> 2` at `t = 0`, `g = 0.4`, the solver order 2) is the second Born
+/// part and the Migdal part of the same `G`, each evaluated alone,
+/// element by element. Until the fix of 2026-12-05 the Migdal part was
+/// accumulated into the total in the cell-periodic gauge and the whole
+/// step was transformed back: the second Born part, in the gauge of the
+/// solver already, was transformed twice and its off-diagonal
+/// site-orbital elements carried wrong phases on a split basis
+/// (`src/sigma/migdal.rs`, `KPointMigdal::write`). With the cross diagram
+/// the Migdal part is screened by the total polarization and differs from
+/// the Migdal approximation alone; H14 and H16 cover that combination.
+#[test]
+fn h17_combination_is_the_sum_of_its_parts_on_a_split_cell() {
+    let (nt, ntau, beta, hstep) = (5, 8, 5.0, 0.05);
+    let lattice = folded_cell(Coupling::driven(1.0, 2.0, Drive::step(0.0)), 1.0);
+    let model = holstein(&lattice, vec![Coupling::constant(0.4); 2], vec![1.0; 2]);
+    let run = LatticeRun::with_grid(&lattice, 2, 0.5, nt, ntau, beta, hstep);
+    let (g, total) = run.solve(&mut KPointHubbardHolstein::new(&model, nt, hstep));
+    let ctx = run.ctx();
+    let born = fixed(&ctx, &mut KPointSecondBorn::new(&lattice, nt, hstep), &g);
+    let migdal = fixed(&ctx, &mut KPointMigdal::new(&model, nt, hstep), &g);
+    let mut worst = 0.0f64;
+    for k in 0..lattice.nk() {
+        for spin in 0..SPIN {
+            let i = KPointIdx(k);
+            let (t, b, m) = (total.get(i, spin), born.get(i, spin), migdal.get(i, spin));
+            let part = |t: &[Complex], b: &[Complex], m: &[Complex]| {
+                t.iter()
+                    .zip(b)
+                    .zip(m)
+                    .map(|((t, b), m)| (*t - *b - *m).abs())
+                    .fold(0.0, f64::max)
+            };
+            worst = part(t.mat.raw(), b.mat.raw(), m.mat.raw())
+                .max(part(t.ret.raw(), b.ret.raw(), m.ret.raw()))
+                .max(part(t.less.raw(), b.less.raw(), m.less.raw()))
+                .max(part(t.lmix.raw(), b.lmix.raw(), m.lmix.raw()));
+        }
+    }
+    eprintln!("H17: Sigma against Sigma^2B + Sigma^M {worst:.3e}");
+    assert!(
+        worst <= 1e-10,
+        "the total self-energy against its parts: {worst:.3e}"
+    );
+}
+
+/// Case H18: the polarization of the Migdal approximation on the split
+/// cell of H16 (`U = 0`, the quench `g: 0.2 -> 0.4`, the solver order 2)
+/// is the bubble of the total density of the cell: the Matsubara
+/// component of `Pi_q` of every mode equals `- g^2 / N` times the sum
+/// over the spins and over every pair of sites `i, j` of
+/// `e^{- i q (R_i - R_j)} G_{i j} (tau) G_{j i} (beta - tau)` of the
+/// Fourier transform of `G`, `R` the cells (`g` the initial coupling).
+/// Until the fix of 2026-12-05 the diagonal site-orbitals alone entered
+/// the bubble (`src/sigma/migdal.rs`, `KPointMigdal::new`).
+#[test]
+fn h18_polarization_on_a_split_cell_is_the_bubble_of_the_total_density() {
+    let (nt, ntau, beta, hstep) = (5, 8, 5.0, 0.05);
+    let (g0, g1) = (0.2f64, 0.4f64);
+    let lattice = folded_cell(Coupling::constant(0.0), 1.0);
+    let model = holstein(
+        &lattice,
+        vec![Coupling::driven(g0, g1, Drive::step(0.0)); 2],
+        vec![1.0; 2],
+    );
+    let run = LatticeRun::with_grid(&lattice, 2, 0.5, nt, ntau, beta, hstep);
+    let mut migdal = KPointMigdal::new(&model, nt, hstep);
+    let (g, _) = run.solve(&mut migdal);
+    let real = fourier_to_cluster_general(&run, &g);
+    let (d, nk, sites) = (real.size2, lattice.nk(), 2 * lattice.nk());
+    let grid = lattice.grid();
+    let cells: Vec<Vec<f64>> = (0..nk)
+        .map(|c| lattice.cartesian(&grid.multi(KPointIdx(c))))
+        .collect();
+    let mut worst = 0.0f64;
+    for q in 0..nk {
+        let kq = lattice.k_point(KPointIdx(q));
+        let p = migdal.polarization_at(q);
+        for m in 0..=ntau as usize {
+            let mut sum = Complex::ZERO;
+            for spin in 0..SPIN {
+                for i in 0..sites {
+                    for j in 0..sites {
+                        let (ri, rj) = (&cells[i / 2], &cells[j / 2]);
+                        let theta: f64 = kq
+                            .iter()
+                            .zip(ri.iter().zip(rj.iter()))
+                            .map(|(x, (a, b))| x * (a - b))
+                            .sum();
+                        let phase = Complex::new(theta.cos(), -theta.sin());
+                        let (x, y) = (i * SPIN + spin, j * SPIN + spin);
+                        let a = real.mat.block(m)[x * d + y];
+                        let b = real.mat.block(ntau as usize - m)[y * d + x];
+                        sum += phase * a * b;
+                    }
+                }
+            }
+            let want = Complex::new(-g0 * g0 / nk as f64, 0.0) * sum;
+            let got = p.mat.block(m)[0];
+            worst = worst.max((got - want).abs());
+        }
+    }
+    eprintln!("H18: Pi_q against the bubble of the total density {worst:.3e}");
+    assert!(
+        worst <= 1e-12,
+        "the polarization against the bubble of the total density: {worst:.3e}"
+    );
+}
+
+/// The ring of `2 n` sites as `n` cells of two sites on the same position
+/// (the gauge of the solver is the cell-periodic gauge): the uniform
+/// hopping `- 1`, the on-site `u` and `mu`. The two site-orbitals of a
+/// cell are related by the translation of one site, `G^{01}_k = e^{i k}
+/// G^{10}_k`, so the bubble `P_q` is not symmetric in the site-orbitals
+/// unless `q` is `0` or `pi`: `P^{10}_q = e^{- i q} P^{01}_q`.
+fn coincident_cells(n: usize, u: Coupling, mu: f64) -> Lattice {
+    let c = Coupling::constant;
+    Lattice::new(
+        vec![n],
+        vec![vec![1.0]],
+        vec![vec![0.0], vec![0.0]],
+        1,
+        vec![c(0.0); 2],
+        vec![
+            Term {
+                a: 0,
+                b: 1,
+                r: vec![0],
+                c: c(-1.0),
+            },
+            Term {
+                a: 1,
+                b: 0,
+                r: vec![1],
+                c: c(-1.0),
+            },
+        ],
+        vec![u; 2],
+        vec![],
+        c(mu),
+    )
+    .unwrap()
+}
+
+/// The k point `k (a) + sign k (b)` of the lattice, `sign` being `- 1`
+/// or `1`, componentwise modulo the grid.
+fn shifted(lattice: &Lattice, a: usize, sign: i64, b: usize) -> usize {
+    let grid = lattice.grid();
+    let sum: Vec<i64> = grid
+        .multi(KPointIdx(a))
+        .iter()
+        .zip(grid.multi(KPointIdx(b)))
+        .map(|(x, y)| x + sign * y)
+        .collect();
+    grid.index(&sum).raw()
+}
+
+/// The k point `- k (q)` of the lattice.
+fn opposite(lattice: &Lattice, q: usize) -> usize {
+    let grid = lattice.grid();
+    let minus: Vec<i64> = grid.multi(KPointIdx(q)).iter().map(|m| -m).collect();
+    grid.index(&minus).raw()
+}
+
+/// The Hubbard-Holstein model of the ring of six sites as three cells of
+/// two sites on the same position (`coincident_cells`) under the Peierls
+/// pulse `E0 = 3`, `omega = 8`, centered at `0.15` of the width `0.07`
+/// (`g = 0.4`, `Omega = 1`, `mu = 1`, the solver order 2 on a short
+/// grid): under the pulse the state has no inversion symmetry, `D_q`
+/// differs from `D_{-q}`, while the bubbles of the three-cell lattice
+/// are not symmetric in the site-orbitals; the cases H19 and H20 need
+/// both.
+fn pulsed_ring(u: Coupling) -> (Holstein, LatticeRun) {
+    let pulse = Pulse {
+        e0: 3.0,
+        omega: 8.0,
+        t0: 0.15,
+        width: 0.07,
+    };
+    let lattice = coincident_cells(3, u, 1.0).with_pulse(pulse);
+    let nk = lattice.nk();
+    let model = holstein(&lattice, vec![Coupling::constant(0.4); nk], vec![1.0; nk]);
+    let run = LatticeRun::with_grid(&lattice, 2, 0.5, 6, 16, 5.0, 0.05);
+    (model, run)
+}
+
+/// `factor` times the phonon propagators `D_q` of the Migdal part on
+/// every stored element: the screened propagators, one `1 x 1` bosonic
+/// block per mode.
+fn screened(migdal: &KPointMigdal, run: &LatticeRun, factor: f64) -> GreenSet {
+    let nk = migdal.model().lattice().nk();
+    let mut set = GreenSet::from_fn(
+        &run.contour,
+        SpinLayout::Bosonic { n_orb: 1 },
+        nk,
+        |c, _, _| ContourGreen::new(c, Sign::Bose, Complex::ZERO),
+    );
+    let z = Complex::new(factor, 0.0);
+    let (nt, ntau) = (run.contour.nt, run.contour.ntau as usize);
+    for q in 0..nk {
+        let d = migdal.phonon_at(q);
+        let o = set.get_mut(KPointIdx(q), 0);
+        for m in 0..=ntau {
+            o.mat.block_mut(m)[0] = z * d.mat.block(m)[0];
+        }
+        for t in 0..=nt as usize {
+            for m in 0..=t {
+                let b = d.ret.idx(t as i64, m as i64);
+                o.ret.block_mut(b)[0] = z * d.ret.block(b)[0];
+                let b = d.less.idx(m as i64, t as i64);
+                o.less.block_mut(b)[0] = z * d.less.block(b)[0];
+            }
+            for m in 0..=ntau {
+                let b = d.lmix.idx(t as i64, m as i64);
+                o.lmix.block_mut(b)[0] = z * d.lmix.block(b)[0];
+            }
+        }
+    }
+    set
+}
+
+/// Case H19: the Migdal self-energy pairs the electron line with the
+/// phonon mode consistently with the polarization. The vertex at the
+/// first argument of `D_q` carries the density `n_q`, so the line
+/// `G_{k + q}` goes with `S_q = g^2 D_q` and the line `G_{k - q}` with
+/// `S_{-q}`; until the review of 2026-12-05 the line `G_{k - q}` took
+/// `S_q`, the same on a state of inversion symmetry (`D_q = D_{-q}`) and
+/// wrong under the Peierls pulse of `pulsed_ring`. The self-energy of a
+/// fixed `G` against `i sum_q w_q S_q G_{k + q}` and against
+/// `i sum_q w_q S_q G_{k - q}`, both through the kernel of the
+/// contraction.
+#[test]
+fn h19_migdal_self_energy_pairs_the_line_with_the_opposite_mode() {
+    let (model, run) = pulsed_ring(Coupling::driven(1.0, 2.0, Drive::step(0.0)));
+    let (ctx, lattice) = (run.ctx(), model.lattice());
+    let (nt, hstep) = (run.contour.nt, 0.05f64);
+    let (nk, s) = (lattice.nk(), lattice.n_site_orbitals());
+    let mut migdal = KPointMigdal::new(&model, nt, hstep);
+    let (g, _) = run.solve(&mut migdal);
+    let mut mg = KPointMigdal::new(&model, nt, hstep);
+    let sigma = fixed(&ctx, &mut mg, &g);
+    let mut asym = 0.0f64;
+    for q in 0..nk {
+        let d = mg.phonon_at(q);
+        asym = asym.max(max_abs_difference(d, mg.phonon_at(opposite(lattice, q))));
+    }
+    let scr = screened(&mg, &run, 0.16);
+    let pairs: Vec<Pair> = (0..s)
+        .flat_map(|a| {
+            (0..s).map(move |b| Pair {
+                c1: a,
+                c2: b,
+                a1: 0,
+                a2: 0,
+                b1: a,
+                b2: b,
+            })
+        })
+        .collect();
+    let reference = |sign: i64| {
+        let mut out = GreenSet::zeros(&run.contour, sigma.layout(), sigma.n_points());
+        let weight = Complex::new(lattice.weight(), 0.0);
+        for tstp in std::iter::once(MATSUBARA).chain(0..=nt) {
+            for k in 0..nk {
+                for spin in 0..SPIN {
+                    let o = out.get_mut(KPointIdx(k), spin);
+                    for q in 0..nk {
+                        let sc = scr.get(KPointIdx(q), 0);
+                        let gb = g.get(KPointIdx(shifted(lattice, k, sign, q)), spin);
+                        bubble2_lines_step(tstp, o, sc, sc, gb, gb, &pairs, weight);
+                    }
+                }
+            }
+        }
+        out
+    };
+    let (plus, minus) = (reference(1), reference(-1));
+    let (dp, dm) = (
+        set_difference(&plus, &sigma),
+        set_difference(&minus, &sigma),
+    );
+    eprintln!(
+        "H19: D_q against D_-q {asym:.3e}; Sigma^M against i sum_q S_q G_k+q {dp:.3e}, against i sum_q S_q G_k-q {dm:.3e}"
+    );
+    assert!(
+        asym > 1.0e-8,
+        "the pulse does not break the symmetry: D_q against D_-q {asym:.3e}"
+    );
+    assert!(dp <= 1.0e-12, "Sigma^M against i sum_q S_q G_k+q: {dp:.3e}");
+    assert!(
+        dm > 1.0e-10,
+        "the old pairing is not distinguished: {dm:.3e}"
+    );
+}
+
+/// Case H20: the cross self-energy is its formula on the lattice of H19
+/// (`U = 1` constant),
+///
+/// ```text
+/// Sigma^{cross, a b}_k = i sum_q w_q G^{a b}_{k - q}
+///     [ sum_c ( P^{-sigma, a c}_q * S_{-q} ) + sum_c ( S_{-q} * P^{-sigma, c b}_q ) ],
+/// ```
+///
+/// the row of the first bubble and the column of the second, both with
+/// the mode `-q`: the self-energy of a fixed `G` against the formula
+/// evaluated through the kernels of the library (the bubbles by
+/// `bubble1_step`, the convolutions by `conv_mat` and
+/// `convolution_timestep`, the contraction by `bubble2_lines_step`) with
+/// the phonon propagators of the same evaluation. Until the review of
+/// 2026-12-05 the second term took the row `b` of the second bubble and
+/// both terms the mode `q`; the two variants are evaluated too and must
+/// differ from the self-energy.
+#[test]
+fn h20_cross_self_energy_is_its_formula_without_inversion_symmetry() {
+    let (model, run) = pulsed_ring(Coupling::constant(1.0));
+    let ctx = run.ctx();
+    let (nt, hstep) = (run.contour.nt, 0.05f64);
+    let lattice = model.lattice();
+    let (nk, s) = (lattice.nk(), lattice.n_site_orbitals());
+    let mut hh = KPointHubbardHolstein::with_cross(&model, nt, hstep);
+    let (g, _) = run.solve(&mut hh);
+    let mut evaluation = KPointHubbardHolstein::with_cross(&model, nt, hstep);
+    let _ = fixed(&ctx, &mut evaluation, &g);
+    let sigma = evaluation.sigma_cross().unwrap();
+    let steps: Vec<i64> = std::iter::once(MATSUBARA).chain(0..=nt).collect();
+    let pairs: Vec<Pair> = (0..s)
+        .flat_map(|a| {
+            (0..s).map(move |b| Pair {
+                c1: a,
+                c2: b,
+                a1: a,
+                a2: b,
+                b1: a,
+                b2: b,
+            })
+        })
+        .collect();
+    let reference = |column: bool, opposite_mode: bool| {
+        let empty = |n_orb: usize| {
+            GreenSet::from_fn(
+                &run.contour,
+                SpinLayout::Bosonic { n_orb },
+                nk,
+                |c, _, _| ContourGreen::new(c, Sign::Bose, Complex::ZERO),
+            )
+        };
+        let (ntau, w) = (run.contour.ntau as usize, lattice.weight());
+        // the bubbles P_q of both spins on every step
+        let mut bubble = [empty(s), empty(s)];
+        for &tstp in &steps {
+            for (spin, set) in bubble.iter_mut().enumerate() {
+                for q in 0..nk {
+                    let p = set.get_mut(KPointIdx(q), 0);
+                    clear_step(tstp, p);
+                    for k in 0..nk {
+                        let (first, second) = (
+                            g.get(KPointIdx(k), spin),
+                            g.get(KPointIdx(shifted(lattice, k, -1, q)), spin),
+                        );
+                        bubble1_step(
+                            tstp,
+                            p,
+                            first,
+                            first,
+                            second,
+                            second,
+                            &pairs,
+                            Complex::new(-w, 0.0),
+                        );
+                    }
+                }
+            }
+        }
+        // the screened propagators S = g^2 D on the diagonal
+        let g2 = Complex::new(0.16, 0.0);
+        let mut scr = empty(s);
+        for q in 0..nk {
+            let mode = if opposite_mode {
+                opposite(lattice, q)
+            } else {
+                q
+            };
+            let d = evaluation.migdal().phonon_at(mode);
+            let o = scr.get_mut(KPointIdx(q), 0);
+            for m in 0..=ntau {
+                let v = g2 * d.mat.block(m)[0];
+                for a in 0..s {
+                    o.mat.block_mut(m)[a * s + a] = v;
+                }
+            }
+            for t in 0..=nt as usize {
+                for m in 0..=t {
+                    let b = d.ret.idx(t as i64, m as i64);
+                    let v = g2 * d.ret.block(b)[0];
+                    for a in 0..s {
+                        o.ret.block_mut(b)[a * s + a] = v;
+                    }
+                    let b = d.less.idx(m as i64, t as i64);
+                    let v = g2 * d.less.block(b)[0];
+                    for a in 0..s {
+                        o.less.block_mut(b)[a * s + a] = v;
+                    }
+                }
+                for m in 0..=ntau {
+                    let b = d.lmix.idx(t as i64, m as i64);
+                    let v = g2 * d.lmix.block(b)[0];
+                    for a in 0..s {
+                        o.lmix.block_mut(b)[a * s + a] = v;
+                    }
+                }
+            }
+        }
+        // the two convolutions and the bracket of U = 1
+        let (beta, h, integ) = (ctx.solver.beta, ctx.hstep(), ctx.integ);
+        let mut ws = ConvWorkspace::new(s, s, s, s);
+        let mut convolve = |tstp: i64, a: &ContourGreen, b: &ContourGreen, c: &mut ContourGreen| {
+            if tstp == MATSUBARA {
+                conv_mat(&mut c.mat, &a.mat, &b.mat, integ, beta, Sign::Bose);
+            } else {
+                clear_step(tstp, c);
+                convolution_timestep(tstp, c, a, a, None, b, b, integ, beta, h, Some(&mut ws));
+            }
+        };
+        let sums = |f: &[Complex], b: &[Complex], o: &mut [Complex]| {
+            for a in 0..s {
+                let forward = (0..s).fold(Complex::ZERO, |acc, x| acc + f[a * s + x]);
+                for d in 0..s {
+                    let backward = (0..s).fold(Complex::ZERO, |acc, x| {
+                        acc + if column { b[x * s + d] } else { b[d * s + x] }
+                    });
+                    o[a * s + d] = forward + backward;
+                }
+            }
+        };
+        let mut forward = [empty(s), empty(s)];
+        let mut backward = [empty(s), empty(s)];
+        let mut bracket = [empty(s), empty(s)];
+        for &tstp in &steps {
+            for spin in 0..SPIN {
+                for q in 0..nk {
+                    let i = KPointIdx(q);
+                    let (p, sc) = (bubble[spin].get(i, 0), scr.get(i, 0));
+                    let f = forward[spin].get_mut(i, 0);
+                    convolve(tstp, p, sc, f);
+                    let b = backward[spin].get_mut(i, 0);
+                    convolve(tstp, sc, p, b);
+                    let c = bracket[spin].get_mut(i, 0);
+                    for m in 0..=ntau {
+                        sums(f.mat.block(m), b.mat.block(m), c.mat.block_mut(m));
+                    }
+                    for t in 0..=nt as usize {
+                        for m in 0..=t {
+                            let j = f.ret.idx(t as i64, m as i64);
+                            sums(f.ret.block(j), b.ret.block(j), c.ret.block_mut(j));
+                            let j = f.less.idx(m as i64, t as i64);
+                            sums(f.less.block(j), b.less.block(j), c.less.block_mut(j));
+                        }
+                        for m in 0..=ntau {
+                            let j = f.lmix.idx(t as i64, m as i64);
+                            sums(f.lmix.block(j), b.lmix.block(j), c.lmix.block_mut(j));
+                        }
+                    }
+                }
+            }
+        }
+        // the contraction with the line G_{k - q}
+        let mut out = GreenSet::zeros(&run.contour, sigma.layout(), sigma.n_points());
+        for &tstp in &steps {
+            for spin in 0..SPIN {
+                for k in 0..nk {
+                    let o = out.get_mut(KPointIdx(k), spin);
+                    for q in 0..nk {
+                        let c = bracket[SPIN - 1 - spin].get(KPointIdx(q), 0);
+                        let gb = g.get(KPointIdx(shifted(lattice, k, -1, q)), spin);
+                        bubble2_lines_step(tstp, o, c, c, gb, gb, &pairs, Complex::new(w, 0.0));
+                    }
+                }
+            }
+        }
+        out
+    };
+    let (formula, rows, mode) = (
+        reference(true, true),
+        reference(false, true),
+        reference(true, false),
+    );
+    let (df, dr, dm) = (
+        set_difference(&formula, sigma),
+        set_difference(&rows, sigma),
+        set_difference(&mode, sigma),
+    );
+    eprintln!(
+        "H20: Sigma^cross against its formula {df:.3e}; against the row of the second term {dr:.3e}; against the mode q {dm:.3e}"
+    );
+    assert!(df <= 1.0e-12, "Sigma^cross against its formula: {df:.3e}");
+    assert!(
+        dr > 1.0e-10 && dm > 1.0e-10,
+        "the variants are not distinguished: the row {dr:.3e}, the mode q {dm:.3e}"
+    );
 }

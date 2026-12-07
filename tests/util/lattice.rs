@@ -13,6 +13,7 @@
 //! onto the cluster, and the phonon observables of a Migdal run.
 
 use kadanoffbaym::complex::Complex;
+use kadanoffbaym::linalg::DenseMat;
 use kadanoffbaym::types::{Contour, ContourGreen, Sign, TimeFunction};
 use kadanoffbaym::weights::Integrator;
 
@@ -26,7 +27,7 @@ use feynman::driver::solve_with_sigma;
 use feynman::greens::cluster_index;
 use feynman::observables::{
     cell_particle_number, interaction_energy, momentum_fluctuation, phonon_energy, phonon_number,
-    total_kinetic_energy,
+    potential_energy, total_kinetic_energy,
 };
 
 use crate::util::{Grid, Run};
@@ -234,6 +235,53 @@ pub fn cluster_run(run: &LatticeRun, cluster: &Cluster, mix: f64) -> Run {
     )
 }
 
+/// The particle number and the energies of a run per cell on the library
+/// steps `0..=nt`.
+pub struct EnergySeries {
+    /// `N(t)`, the cell particle number.
+    pub n: Vec<f64>,
+
+    /// `E_kin(t)`.
+    pub ekin: Vec<f64>,
+
+    /// `E_pot(t)`, the instantaneous and the two-time self-energy.
+    pub epot: Vec<f64>,
+
+    /// `E_tot(t)`.
+    pub etot: Vec<f64>,
+}
+
+/// The particle number and the energies of a solved run from `G`, the
+/// two-time self-energy `sigma` and the instantaneous blocks
+/// `sigma_h(tstp, k, spin)`, per cell on the steps `0..=nt`.
+pub fn energy_series(
+    run: &LatticeRun,
+    g: &GreenSet,
+    sigma: &GreenSet,
+    sigma_h: &dyn Fn(i64, usize, usize) -> DenseMat,
+) -> EnergySeries {
+    let (nt, nk) = (run.contour.nt, run.lattice.nk());
+    let (beta, dt) = (run.contour.beta, run.contour.tmax() / nt as f64);
+    let mut s = EnergySeries {
+        n: Vec::new(),
+        ekin: Vec::new(),
+        epot: Vec::new(),
+        etot: Vec::new(),
+    };
+    for tstp in 0..=nt {
+        let blocks: Vec<DenseMat> = (0..nk)
+            .flat_map(|k| (0..SPIN).map(move |spin| sigma_h(tstp, k, spin)))
+            .collect();
+        let ekin = total_kinetic_energy(tstp, &run.lattice, g, &run.a_field, dt);
+        let epot = potential_energy(tstp, &run.lattice, g, sigma, &blocks, &run.integ, beta, dt);
+        s.n.push(cell_particle_number(tstp, &run.lattice, g));
+        s.ekin.push(ekin);
+        s.epot.push(epot);
+        s.etot.push(ekin + epot);
+    }
+    s
+}
+
 /// The real-space functions of a ring of `n` single-site cells from its
 /// k-space functions `g` (two scalar blocks per k point):
 /// `F_ij = (1 / N) sum_k e^{i k (R_i - R_j)} F_k`, component by
@@ -287,6 +335,20 @@ pub fn fourier_to_cluster(run: &LatticeRun, g: &GreenSet) -> ContourGreen {
         }
     }
     out
+}
+
+/// The two-time self-energy of one evaluation of `approx` on the fixed
+/// `g`: the Matsubara entry, the start-up block and every propagation
+/// step.
+pub fn fixed(ctx: &SolverContext<'_>, approx: &mut impl SelfEnergy, g: &GreenSet) -> GreenSet {
+    let mut sigma = GreenSet::zeros(ctx.contour, g.layout(), g.n_points());
+    let mut h_eff = HamiltonianSet::new(ctx.contour, g.layout(), g.n_points(), Complex::ZERO);
+    approx.matsubara(ctx, g, &mut sigma, &mut h_eff).unwrap();
+    approx.start(ctx, g, &mut sigma, &mut h_eff).unwrap();
+    for tstp in ctx.order() + 1..=ctx.contour.nt {
+        approx.step(ctx, tstp, g, &mut sigma, &mut h_eff).unwrap();
+    }
+    sigma
 }
 
 /// The largest absolute difference of every stored element of two dense
@@ -473,4 +535,225 @@ pub fn phonon_series(run: &LatticeRun, g: &GreenSet, migdal: &KPointMigdal) -> P
             .push(phonon_energy(omega[0], x, p, &omega, weight, &x2, &p2));
     }
     s
+}
+
+/// The ring of `n` single-orbital sites with the nearest-neighbour bond
+/// `v`: the hopping term `R = a` with the amplitude `t`, the on-site `u`
+/// and the chemical potential `mu`; `n >= 3`, so that every unordered
+/// pair of neighbours is one instance of the bond term.
+pub fn ring_with_bonds(n: usize, t: f64, u: Coupling, v: Coupling, mu: f64) -> Lattice {
+    assert!(n >= 3, "ring_with_bonds: at least three sites");
+    Lattice::new(
+        vec![n],
+        vec![vec![1.0]],
+        vec![vec![0.0]],
+        1,
+        vec![Coupling::constant(0.0)],
+        vec![Term {
+            a: 0,
+            b: 0,
+            r: vec![1],
+            c: Coupling::constant(t),
+        }],
+        vec![u],
+        vec![Term {
+            a: 0,
+            b: 0,
+            r: vec![1],
+            c: v,
+        }],
+        Coupling::constant(mu),
+    )
+    .unwrap()
+}
+
+/// The real-space cluster of the ring of `n` sites with the
+/// nearest-neighbour bond `v`: the hopping of `ring_cluster` and the
+/// bonds `(i, i + 1)` with the wrap bond `(0, n - 1)`.
+pub fn ring_bonds_cluster(n: usize, t: f64, u: Coupling, v: Coupling, mu: f64) -> Cluster {
+    assert!(n >= 3, "ring_bonds_cluster: at least three sites");
+    let constant = |x| Coupling::constant(x);
+    let mut hopping = Vec::new();
+    let mut bonds = Vec::new();
+    for i in 0..n - 1 {
+        hopping.push((i, i + 1, constant(t)));
+        bonds.push((i, i + 1, v));
+    }
+    hopping.push((0, n - 1, constant(t)));
+    bonds.push((0, n - 1, v));
+    Cluster::new(
+        n,
+        1,
+        vec![constant(0.0); n],
+        hopping,
+        vec![u; n],
+        bonds,
+        constant(mu),
+    )
+    .unwrap()
+}
+
+/// The ring of `n` single-orbital sites with two bonds, the
+/// nearest-neighbour bond `v` and the next-nearest bond `w`: the hopping
+/// term `R = a` with the amplitude `t`, the on-site `u` and the chemical
+/// potential `mu`; `n >= 5`, so that the two directions of every bond
+/// join two different pairs of cells.
+pub fn ring_with_two_bonds(
+    n: usize,
+    t: f64,
+    u: Coupling,
+    v: Coupling,
+    w: Coupling,
+    mu: f64,
+) -> Lattice {
+    assert!(n >= 5, "ring_with_two_bonds: at least five sites");
+    Lattice::new(
+        vec![n],
+        vec![vec![1.0]],
+        vec![vec![0.0]],
+        1,
+        vec![Coupling::constant(0.0)],
+        vec![Term {
+            a: 0,
+            b: 0,
+            r: vec![1],
+            c: Coupling::constant(t),
+        }],
+        vec![u],
+        vec![
+            Term {
+                a: 0,
+                b: 0,
+                r: vec![1],
+                c: v,
+            },
+            Term {
+                a: 0,
+                b: 0,
+                r: vec![2],
+                c: w,
+            },
+        ],
+        Coupling::constant(mu),
+    )
+    .unwrap()
+}
+
+/// The real-space cluster of the ring of `n` sites with two bonds: the
+/// bonds `(i, i + 1)` of `v` and `(i, i + 2)` of `w`, every unordered
+/// pair once (`n >= 5`).
+pub fn ring_two_bonds_cluster(
+    n: usize,
+    t: f64,
+    u: Coupling,
+    v: Coupling,
+    w: Coupling,
+    mu: f64,
+) -> Cluster {
+    assert!(n >= 5, "ring_two_bonds_cluster: at least five sites");
+    let constant = |x| Coupling::constant(x);
+    let mut hopping = Vec::new();
+    let mut bonds = Vec::new();
+    for i in 0..n {
+        hopping.push((i, (i + 1) % n, constant(t)));
+        bonds.push((i, (i + 1) % n, v));
+        bonds.push((i, (i + 2) % n, w));
+    }
+    Cluster::new(
+        n,
+        1,
+        vec![constant(0.0); n],
+        hopping,
+        vec![u; n],
+        bonds,
+        constant(mu),
+    )
+    .unwrap()
+}
+
+/// `n` cells of two single-orbital sites, the second at the basis
+/// position `split`: the intra-cell hopping `-1`, the inter-cell hopping
+/// `-0.6` (the term `(1, 0, r = 1)`), `U = 1` and `mu = 1`; with `bonds`
+/// the intra-cell bond `(0, 1, 0)` of `0.5` and the inter-cell bond
+/// `(0, 1, 1)` of `0.3`. Every lattice bond couples `(R, a)` to
+/// `(R + r, b)` and to `(R - r, b)` with its amplitude each; the cluster
+/// site is `cell * 2 + site` (`docs/theory/lattice.md`, section 3).
+pub fn two_site_cell(n: usize, split: f64, bonds: bool) -> (Lattice, Cluster) {
+    assert!(n >= 2, "two_site_cell: at least two cells");
+    let c = Coupling::constant;
+    let (v1, v2) = (0.5, 0.3);
+    let v = if bonds {
+        vec![
+            Term {
+                a: 0,
+                b: 1,
+                r: vec![0],
+                c: c(v1),
+            },
+            Term {
+                a: 0,
+                b: 1,
+                r: vec![1],
+                c: c(v2),
+            },
+        ]
+    } else {
+        Vec::new()
+    };
+    let lattice = Lattice::new(
+        vec![n],
+        vec![vec![1.0]],
+        vec![vec![0.0], vec![split]],
+        1,
+        vec![c(0.0); 2],
+        vec![
+            Term {
+                a: 0,
+                b: 1,
+                r: vec![0],
+                c: c(-1.0),
+            },
+            Term {
+                a: 1,
+                b: 0,
+                r: vec![1],
+                c: c(-0.6),
+            },
+        ],
+        vec![c(1.0); 2],
+        v,
+        c(1.0),
+    )
+    .unwrap();
+    let mut hopping = Vec::new();
+    let mut cluster_bonds = Vec::new();
+    for cell in 0..n {
+        let i = 2 * cell;
+        hopping.push((i, i + 1, c(-1.0)));
+        hopping.push((i + 1, 2 * ((cell + 1) % n), c(-0.6)));
+        if bonds {
+            // `r = 0`: the two orientations join the same pair
+            cluster_bonds.push((i, i + 1, c(2.0 * v1)));
+            // `r = 1`: the pairs to the next cell and to the previous one
+            let next = 2 * ((cell + 1) % n) + 1;
+            let previous = 2 * ((cell + n - 1) % n) + 1;
+            if next == previous {
+                cluster_bonds.push((i, next, c(2.0 * v2)));
+            } else {
+                cluster_bonds.push((i, next, c(v2)));
+                cluster_bonds.push((i, previous, c(v2)));
+            }
+        }
+    }
+    let cluster = Cluster::new(
+        2 * n,
+        1,
+        vec![c(0.0); 2 * n],
+        hopping,
+        vec![c(1.0); 2 * n],
+        cluster_bonds,
+        c(1.0),
+    )
+    .unwrap();
+    (lattice, cluster)
 }

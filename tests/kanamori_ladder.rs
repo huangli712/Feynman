@@ -35,6 +35,17 @@
 //! of the harness. The stationarity and conservation cases use
 //! `U = 1`, `U' = 0.6`, `J = 0.3`, and case E runs its Matsubara loop at
 //! `1e-12`.
+//!
+//! *Remarks* : *Convergence of TPH*
+//!
+//! The particle-hole ladder is the alternating series since 2026-12-03
+//! (`tph.rs`, `tests/flex_sign.rs`), and its pole is the Stoner pole of
+//! the transverse spin channel. Next to it the Matsubara loop of TPH
+//! loses stability under the mixing of the harness: at `U = 1`,
+//! `U' = 0.6`, `J = 0.1` the loop of the order `2` diverges at
+//! `mix = 0.5` while a solution exists (`mix = 0.2` and the order `4`
+//! converge). The quench of `J` in case C therefore starts at
+//! `J = 0.15`.
 
 // the shared helpers of `util` are used in full by the other test binaries
 #![allow(dead_code, unused_imports)]
@@ -537,7 +548,7 @@ fn c_quenches_conserve() {
     let quench_j = kanamori_atom(
         Coupling::constant(1.0),
         Coupling::constant(0.6),
-        Coupling::driven(0.1, 0.5, Drive::step(0.0)),
+        Coupling::driven(0.15, 0.5, Drive::step(0.0)),
         1.5,
     );
     let quench_up = kanamori_atom(

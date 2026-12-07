@@ -8,19 +8,22 @@
 //! The shared helpers of the integration tests: the common input of the
 //! acceptance case tables (`input`), the self-energy approximations that
 //! validate the driver (`sigma`), the run harness of the cluster
-//! acceptance cases (`cluster`) and the run harness of the k-space
-//! acceptance cases (`lattice`), with the phonon observables of a Migdal
-//! run.
+//! acceptance cases (`cluster`), with the models and the exact-diagonalization
+//! references of its approximation-error cases, the run harness of the
+//! k-space acceptance cases (`lattice`), with the phonon observables of a
+//! Migdal run, and the file helpers (`tables`).
 
 mod cluster;
 mod input;
 mod lattice;
 mod sigma;
+mod tables;
 
-pub use cluster::{Grid, Run, Solved};
+pub use cluster::{Grid, Run, Solve, Solved, SolvedRun};
 pub use input::TestGrid;
 pub use lattice::{
-    LatticeRun, PhononSeries, holstein, phonon_scratch, phonon_series, ring, ring_cluster,
+    EnergySeries, LatticeRun, PhononSeries, holstein, phonon_scratch, phonon_series, ring,
+    ring_bonds_cluster, ring_cluster, ring_two_bonds_cluster, ring_with_bonds, ring_with_two_bonds,
 };
 pub use sigma::{
     AuxiliarySelfEnergy, GivenSelfEnergy, InstantaneousSelfEnergy, NonConvergingSelfEnergy,
@@ -31,9 +34,20 @@ pub use sigma::{
 #[allow(unused_imports)]
 pub use cluster::{K, grid};
 #[allow(unused_imports)]
+pub use cluster::{
+    asymmetric_density_error, asymmetric_dimer, dimer_double_occupancy_error,
+    dimer_equilibrium_kinetic_error, ed_models, error_rows, hubbard_atom, hubbard_dimer,
+    quench_atom, quench_dimer, site_density, total_double_occupancy,
+};
+#[allow(unused_imports)]
 pub use input::{
     HSTEP, MU, ham_a, is_release, max_abs_difference, test_grid, test_sigma,
     time_dependent_hamiltonian,
 };
 #[allow(unused_imports)]
-pub use lattice::{cluster_run, dense_difference, fourier_to_cluster, fourier_to_cluster_general};
+pub use lattice::{
+    cluster_run, dense_difference, energy_series, fixed, fourier_to_cluster,
+    fourier_to_cluster_general, two_site_cell,
+};
+#[allow(unused_imports)]
+pub use tables::{read_table, scratch};

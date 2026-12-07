@@ -1,0 +1,2065 @@
+//
+// Project : QuYuan (曲院)
+// File    : tests/observables.rs
+// Author  : Li Huang (email: huangli at caep.cn)
+// Purpose : the acceptance cases of the [observables] table (v2)
+//
+
+//! The acceptance cases of the `[observables]` table
+//! (`docs/acceptance/v2-contracts.md`, section 2). S1: the registry
+//! skeleton, the diagnostics, the summary and the presets. A free ring
+//! of two cells in momentum space, solved at Hartree-Fock, is the
+//! model of the cases.
+
+// the shared helpers of `util` are used in full by the other test binaries
+#![allow(dead_code, unused_imports)]
+
+mod util;
+
+use std::env;
+use std::f64::consts::PI;
+use std::fs;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process;
+use std::process::Command;
+
+use kadanoffbaym::complex::Complex;
+use kadanoffbaym::linalg::DenseMat;
+
+use feynman::config::Config;
+use feynman::config::Diag;
+use feynman::config::Model;
+use feynman::config::{Overrides, Preset};
+use feynman::ed::{HubbardModel, RealTimeEvolution, ThermalState};
+use feynman::observables::Spectrum;
+
+use feynman::config::{parse, resolve};
+use feynman::observables::{cell_occupation, phonon_number, spectrum_occupation};
+use feynman::run::execute;
+use util::{read_table, scratch};
+
+/// Exit code of a failed run.
+const EXIT_RUN: i32 = 3;
+
+/// A free ring of two cells with the hopping `- 1` and `mu = 0.5`, on
+/// a grid of 20 steps; lines 1-11, the `[solver]` table is the open
+/// table afterwards.
+const RING: &str = "[lattice]\nnk = [2]\nhopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\n\
+                    mu = 0.5\n[solver]\nnt = 20\nntau = 8\ntmax = 1.0\nbeta = 5.0\norder = 2\n\
+                    threads = 2\n";
+
+/// The files of the lattice run without observables.
+const MODEL_FILES: [&str; 3] = ["density.txt", "energy.txt", "current.txt"];
+
+/// Resolves `text` as the lattice model with the output directory `dir`.
+fn config(text: &str, dir: &Path, preset: Preset) -> Result<Config, Vec<Diag>> {
+    resolve(
+        &parse(text).unwrap(),
+        Model::Lattice,
+        preset,
+        &Overrides {
+            threads: None,
+            output_dir: Some(dir.display().to_string()),
+        },
+    )
+}
+
+/// Case S1-1: an empty `list` changes nothing: the same files, byte
+/// for byte, and the same report as a configuration without the table.
+#[test]
+fn s1_1_empty_list_leaves_the_default_output_unchanged() {
+    let (plain_dir, empty_dir) = (scratch("plain"), scratch("empty"));
+    let plain = execute(
+        &config(RING, &plain_dir, Preset::Default).unwrap(),
+        &mut |_| {},
+    )
+    .unwrap();
+    let empty = execute(
+        &config(
+            &format!("{RING}[observables]\nlist = []\n"),
+            &empty_dir,
+            Preset::Default,
+        )
+        .unwrap(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(plain.files, MODEL_FILES);
+    assert_eq!(plain.files, empty.files);
+    for name in &plain.files {
+        assert_eq!(
+            fs::read(plain_dir.join(name)).unwrap(),
+            fs::read(empty_dir.join(name)).unwrap(),
+            "{name}"
+        );
+    }
+    assert_eq!(plain.to_string(), empty.to_string());
+    let _ = fs::remove_dir_all(&plain_dir);
+    let _ = fs::remove_dir_all(&empty_dir);
+}
+
+/// Case S1-2: an unknown name, an observable of another model, a
+/// missing sub-table and a probe step outside the window are
+/// configuration errors with their lines.
+#[test]
+fn s1_2_observable_errors_report_path_and_line() {
+    let dir = scratch("errors");
+    let cases = [
+        (
+            format!("{RING}[observables]\nlist = [\"flux\"]\n"),
+            "observables.list.0 (line 13): unknown observable \"flux\"",
+        ),
+        (
+            format!("{RING}[observables]\nlist = [\"continuity\"]\n"),
+            "observables.list.0 (line 13): not defined for the lattice table",
+        ),
+        (
+            format!("{RING}[observables]\nlist = [\"dos\"]\n"),
+            "observables.dos: missing required table",
+        ),
+        (
+            format!(
+                "{RING}[observables]\nlist = [\"dos\"]\n[observables.dos]\nt = 30\nwindow = 4\nnfft = 16\n"
+            ),
+            "observables.dos.t.0 (line 15): expected an integer in 4..=16, found 30",
+        ),
+    ];
+    for (text, expected) in cases {
+        let diags = config(&text, &dir, Preset::Default).unwrap_err();
+        let texts: Vec<String> = diags.iter().map(|d| d.to_string()).collect();
+        assert_eq!(texts, [expected.to_string()], "{text}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A ring of one cell: a single pole at `- 2 - mu`, at the chemical
+/// potential for `mu = - 2`; lines 1-11, the `[solver]` table is the open
+/// table afterwards.
+const SINGLE: &str = "[lattice]\nnk = [1]\nhopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\n\
+                      mu = -2.0\n[solver]\nnt = 20\nntau = 8\ntmax = 1.0\nbeta = 5.0\n\
+                      order = 2\nthreads = 2\n";
+
+/// The observables of the failing run: the spin densities, then the FDT
+/// of the single pole (not identifiable), then the density of states.
+const FAILING: &str = "[observables]\nlist = [\"spin_density\", \"fdt_temperature\", \"dos\"]\n\
+                       [observables.fdt_temperature]\nt = [10]\nwindow = 4\nnfft = 64\n\
+                       [observables.dos]\nt = 10\nwindow = 4\nnfft = 64\n";
+
+/// Case S1-3 (revised on 2026-12-04 with S14): an observable that cannot
+/// be evaluated, the FDT of a single pole, fails the run after the files
+/// of the model; the observables before it in the list are written, it
+/// writes nothing of its own and the run stops there. Until that date
+/// the case took `optical_conductivity`, the last kind without an
+/// implementation; every kind of the contract has its writer since S14.
+#[test]
+fn s1_3_failing_observable_fails_the_run() {
+    let dir = scratch("failing");
+    let resolved = config(&format!("{SINGLE}{FAILING}"), &dir, Preset::Default).unwrap();
+    let error = execute(&resolved, &mut |_| {}).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "observable: fdt_temperature at the probe step 10: fewer than two peaks at distinct energies: not identifiable"
+    );
+    for name in MODEL_FILES {
+        assert!(dir.join(name).is_file(), "{name}");
+    }
+    assert!(dir.join("spin_density.txt").is_file());
+    assert!(!dir.join("fdt.txt").exists());
+    assert!(!dir.join("dos.txt").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case S1-4: a preset replaces the list and carries the sub-table;
+/// the summary lists the merged observables and their parameters.
+#[test]
+fn s1_4_preset_merges_the_observables_table() {
+    let dir = scratch("preset");
+    let text = format!(
+        "{RING}[observables]\nlist = [\"spin_density\"]\n\
+         [profile.release.observables]\nlist = [\"ldos\"]\n\
+         [profile.release.observables.ldos]\nt = 10\nwindow = 4\nnfft = 64\n"
+    );
+    let base = config(&text, &dir, Preset::Default).unwrap();
+    let names: Vec<&str> = base
+        .observables
+        .list
+        .iter()
+        .map(|spec| spec.kind.name())
+        .collect();
+    assert_eq!(names, ["spin_density"]);
+    let release = config(&text, &dir, Preset::Named("release".to_string())).unwrap();
+    let names: Vec<&str> = release
+        .observables
+        .list
+        .iter()
+        .map(|spec| spec.kind.name())
+        .collect();
+    assert_eq!(names, ["ldos"]);
+    let wigner = release.observables.list[0].wigner.as_ref().unwrap();
+    assert_eq!(wigner.t, [10]);
+    assert_eq!(wigner.window, 4);
+    assert_eq!(wigner.nfft, 64);
+    assert!(release.to_string().ends_with(
+        "observables = ldos\nobservables.ldos.t = 10\nobservables.ldos.window = 4\n\
+         observables.ldos.nfft = 64\n"
+    ));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case S1-5: the binary prints the enabled observables in the
+/// `--dry-run` summary (the k points of `tr_arpes` included), and a run
+/// with an observable that cannot be evaluated exits with code 3.
+#[test]
+fn s1_5_binary_summary_and_exit_code() {
+    let path = env::temp_dir().join(format!("feynman-observables-{}.toml", process::id()));
+    fs::write(
+        &path,
+        format!(
+            "{RING}[observables]\nlist = [\"spin_density\", \"tr_arpes\"]\n\
+             [observables.tr_arpes]\nk = [1]\nt = [10, 12]\nwindow = 4\nnfft = 64\nomega_max = 8\n"
+        ),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_feynman"))
+        .args(["--dry-run", "lattice", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "{stdout}");
+    assert!(stdout.ends_with(
+        "observables = spin_density tr_arpes\nobservables.tr_arpes.k = 1\n\
+         observables.tr_arpes.t = 10 12\nobservables.tr_arpes.window = 4\n\
+         observables.tr_arpes.nfft = 64\nobservables.tr_arpes.omega_max = 8\n"
+    ));
+    // a run with an observable that cannot be evaluated (the FDT of a
+    // single pole) exits with the code of a failed run
+    let path_run = env::temp_dir().join(format!("feynman-observables-run-{}.toml", process::id()));
+    fs::write(&path_run, format!("{SINGLE}{FAILING}")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_feynman"))
+        .args(["lattice", path_run.to_str().unwrap(), "--threads", "2"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(EXIT_RUN), "{stderr}");
+    assert!(
+        stderr.contains(
+            "run failed: observable: fdt_temperature at the probe step 10: fewer than two peaks at distinct energies: not identifiable"
+        ),
+        "{stderr}"
+    );
+    let _ = fs::remove_dir_all("out");
+    let _ = fs::remove_file(&path);
+    let _ = fs::remove_file(&path_run);
+}
+
+/// The tier-one observable files of the ring.
+const TIER_ONE: [&str; 3] = [
+    "spin_density.txt",
+    "double_occupancy.txt",
+    "momentum_density.txt",
+];
+
+/// The golden standards of the ring.
+const GOLDEN_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden");
+
+/// The golden standard of the observable file `name`.
+fn golden_of(name: &str) -> PathBuf {
+    Path::new(GOLDEN_DIR).join(format!(
+        "v2-{}-ring.txt",
+        name.trim_end_matches(".txt").replace('_', "-")
+    ))
+}
+
+/// A free ring of two cells with the hopping `- 1` and `mu = 0.5`, on
+/// a finer grid of 128 Matsubara intervals and the order 4, for the
+/// comparison with the analytic Fermi function; lines 1-11.
+const RING_FINE: &str = "[lattice]\nnk = [2]\nhopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\n\
+                       mu = 0.5\n[solver]\nnt = 20\nntau = 128\ntmax = 1.0\nbeta = 5.0\norder = 4\n\
+                       threads = 2\n";
+
+/// The ring `base` with the three tier-one observables, run into
+/// `dir`; the files written.
+fn tier_one_of(dir: &Path, base: &str) -> Vec<String> {
+    let config = config(
+        &format!(
+            "{base}[observables]\nlist = [\"spin_density\", \"double_occupancy\", \"momentum_density\"]\n"
+        ),
+        dir,
+        Preset::Default,
+    )
+    .unwrap();
+    execute(&config, &mut |_| {}).unwrap().files
+}
+
+/// The free ring with the three tier-one observables, run into `dir`;
+/// the files written.
+fn tier_one(dir: &Path) -> Vec<String> {
+    tier_one_of(dir, RING)
+}
+
+/// Case S2-1: the spin sum of `spin_density.txt` and the k sum of
+/// `momentum_density.txt` equal the cell density of `density.txt` at
+/// every step, and the free double occupancy is the Wick product of
+/// the cell spin densities.
+#[test]
+fn s2_1_spin_sums_and_wick_double_occupancy() {
+    let dir = scratch("tier-one");
+    let files = tier_one(&dir);
+    assert_eq!(
+        files,
+        [MODEL_FILES.as_slice(), TIER_ONE.as_slice()].concat()
+    );
+    let density = read_table(&dir.join("density.txt"));
+    let spin = read_table(&dir.join("spin_density.txt"));
+    let momentum = read_table(&dir.join("momentum_density.txt"));
+    let double = read_table(&dir.join("double_occupancy.txt"));
+    let steps = density.len();
+    assert_eq!(steps, 21);
+    assert_eq!(spin.len(), 2 * steps);
+    assert_eq!(momentum.len(), 2 * 2 * steps);
+    assert_eq!(double.len(), steps);
+    let nk = 2;
+    for (i, row) in density.iter().enumerate() {
+        let n_cell = row[3];
+        let (n_up, n_down) = (spin[2 * i][2], spin[2 * i + 1][2]);
+        assert!((n_up + n_down - n_cell).abs() <= 1e-12, "step {i}");
+        let k_sum: f64 = momentum[i * 2 * nk..(i + 1) * 2 * nk]
+            .iter()
+            .map(|r| r[3])
+            .sum::<f64>()
+            / nk as f64;
+        assert!((k_sum - n_cell).abs() <= 1e-12, "step {i}");
+        assert!(
+            (double[i][1] - n_up * n_down).abs() <= 1e-12,
+            "step {i}: {} vs {}",
+            double[i][1],
+            n_up * n_down
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case S2-2: the occupation of a free ring is the Fermi function of
+/// the band, `n(k) = f(2 t cos k - mu)`, on every step and every k
+/// point, up to the quadrature and the propagation error of the grid
+/// (measured 1.0e-5 and 1.6e-5 on 128 Matsubara intervals of the order
+/// 4: the Matsubara slot and the real-time steps use different
+/// quadratures, and the free propagation changes the occupation in time
+/// at the level of its own error, as the `drift_n` of the examples).
+#[test]
+fn s2_2_free_momentum_distribution_is_the_fermi_function() {
+    let dir = scratch("fermi");
+    tier_one_of(&dir, RING_FINE);
+    let (t, mu, beta, nk) = (-1.0, 0.5, 5.0, 2.0);
+    let rows = read_table(&dir.join("momentum_density.txt"));
+    let per_step = 2 * nk as usize;
+    let (mut worst, mut drift) = (0.0f64, 0.0f64);
+    for (i, row) in rows.iter().enumerate() {
+        let k = 2.0 * PI * row[1] / nk;
+        let eps = 2.0 * t * k.cos() - mu;
+        let f = 1.0 / (1.0 + (beta * eps).exp());
+        worst = worst.max((row[3] - f).abs());
+        // the real-time steps against the first one (the rows of the
+        // Matsubara slot come first)
+        if i >= per_step {
+            drift = drift.max((row[3] - rows[per_step + i % per_step][3]).abs());
+        }
+    }
+    eprintln!("S2-2: |n(k) - f| {worst:.3e}, |n(k, t) - n(k, h)| {drift:.3e}");
+    assert!(worst <= 1e-4, "|n(k) - f| {worst:.3e}");
+    assert!(drift <= 1e-4, "|n(k, t) - n(k, h)| {drift:.3e}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Writes the golden standards of the tier-one observables of the ring
+/// (ignored; the grid of the ring is its own, the same in both
+/// profiles).
+#[test]
+#[ignore]
+fn write_golden_tier_one_ring() {
+    let dir = scratch("golden-write");
+    tier_one(&dir);
+    for name in TIER_ONE {
+        fs::copy(dir.join(name), golden_of(name)).unwrap();
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case S2-3: the golden standards of the tier-one observables are
+/// reproduced.
+#[test]
+fn s2_3_tier_one_golden_standards() {
+    let dir = scratch("golden");
+    tier_one(&dir);
+    for name in TIER_ONE {
+        let golden = golden_of(name);
+        let expected = read_table(&golden);
+        let rows = read_table(&dir.join(name));
+        assert_eq!(rows.len(), expected.len(), "{}", golden.display());
+        let mut worst = 0.0f64;
+        for (x, y) in rows.iter().zip(&expected) {
+            assert_eq!(x.len(), y.len());
+            for (a, b) in x.iter().zip(y) {
+                worst = worst.max((a - b).abs());
+            }
+        }
+        eprintln!(
+            "golden standard {}: reproduced to {worst:.3e}",
+            golden.display()
+        );
+        assert!(worst <= 1e-12, "{}: {worst:.3e}", golden.display());
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Resolves `text` as `model` with the output directory `dir`.
+fn config_model(text: &str, dir: &Path, model: Model, preset: Preset) -> Result<Config, Vec<Diag>> {
+    resolve(
+        &parse(text).unwrap(),
+        model,
+        preset,
+        &Overrides {
+            threads: None,
+            output_dir: Some(dir.display().to_string()),
+        },
+    )
+}
+
+/// A free ring of two cells on the spectrum grid of `tests/spectrum.rs`
+/// (100 steps of `0.05`, the order 4, 128 Matsubara intervals): the
+/// probe step `T = 50`, the window `S = 40`, the padded length `N = 256`.
+const SPECTRUM_RING: &str = "[lattice]\nnk = [2]\nhopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\n\
+                            mu = 0.5\n[solver]\nnt = 100\nntau = 128\ntmax = 5.0\nbeta = 5.0\n\
+                            order = 4\nthreads = 2\n[observables]\n\
+                            list = [\"ldos\", \"dos\", \"quasiparticle\"]\n\
+                            [observables.ldos]\nt = 50\nwindow = 40\nnfft = 256\n\
+                            [observables.dos]\nt = 50\nwindow = 40\nnfft = 256\n\
+                            [observables.quasiparticle]\nt = 50\nwindow = 40\nnfft = 256\n";
+
+/// The Hubbard dimer `t = 2` without interaction at `mu = 0` on the
+/// spectrum grid, with its local spectrum.
+const DIMER: &str = "[cluster]\nsites = 2\norbitals = 1\nonsite = [0.0, 0.0]\n\
+                     hopping = [{ i = 0, j = 1, t = 2.0 }]\nu = [0.0, 0.0]\nmu = 0.0\n\
+                     [solver]\nnt = 100\nntau = 128\ntmax = 5.0\nbeta = 5.0\norder = 4\n\
+                     threads = 2\n[observables]\nlist = [\"ldos\"]\n\
+                     [observables.ldos]\nt = 50\nwindow = 40\nnfft = 256\n";
+
+/// The frequency spacing of the spectrum grid, `pi / (256 * 0.05)`.
+const DOMEGA: f64 = PI / (256.0 * 0.05);
+
+/// The spectroscopic files of the ring.
+const SPECTRA: [&str; 3] = ["ldos.txt", "dos.txt", "quasiparticle.txt"];
+
+/// The free ring on the spectrum grid, run into `dir`.
+fn spectrum_ring(dir: &Path) {
+    let config = config(SPECTRUM_RING, dir, Preset::Default).unwrap();
+    execute(&config, &mut |_| {}).unwrap();
+}
+
+/// The frequency of the largest value in the column `column` of `rows`
+/// among the rows whose first column is within `1` of `target`.
+fn peak_near(rows: &[Vec<f64>], column: usize, target: f64) -> f64 {
+    let (mut best, mut value) = (f64::NAN, f64::NEG_INFINITY);
+    for row in rows {
+        if (row[0] - target).abs() <= 1.0 && row[column] > value {
+            value = row[column];
+            best = row[0];
+        }
+    }
+    best
+}
+
+/// Compares the files `names` of `dir` with their golden standards.
+fn assert_golden(dir: &Path, names: &[&str]) {
+    for name in names {
+        let golden = golden_of(name);
+        let expected = read_table(&golden);
+        let rows = read_table(&dir.join(name));
+        assert_eq!(rows.len(), expected.len(), "{}", golden.display());
+        let mut worst = 0.0f64;
+        for (x, y) in rows.iter().zip(&expected) {
+            assert_eq!(x.len(), y.len());
+            for (a, b) in x.iter().zip(y) {
+                worst = worst.max((a - b).abs());
+            }
+        }
+        eprintln!(
+            "golden standard {}: reproduced to {worst:.3e}",
+            golden.display()
+        );
+        assert!(worst <= 1e-12, "{}: {worst:.3e}", golden.display());
+    }
+}
+
+/// Case S3-1: the local spectrum of the free ring integrates to the spin
+/// sum per orbital (2) on the full grid, equals `dos.txt` for the single
+/// orbital to rounding, and its first moment is the spin-summed k average of the band
+/// energies `eps_k - mu` (the window leaves a small error, measured).
+#[test]
+fn s3_1_sum_rule_and_first_moment() {
+    let dir = scratch("spectra");
+    spectrum_ring(&dir);
+    let ldos = read_table(&dir.join("ldos.txt"));
+    let dos = read_table(&dir.join("dos.txt"));
+    assert_eq!(ldos.len(), 256);
+    assert_eq!(dos.len(), 256);
+    // the single orbital: the local spectrum is the density of states
+    for (a, b) in ldos.iter().zip(&dos) {
+        assert_eq!(a[0], b[0]);
+        // the two sums associate differently: equal to rounding
+        assert!((a[2] - b[1]).abs() <= 1e-15, "{} vs {}", a[2], b[1]);
+    }
+    let (mut sum, mut moment) = (0.0f64, 0.0f64);
+    for row in &ldos {
+        sum += row[2] * DOMEGA;
+        moment += row[0] * row[2] * DOMEGA;
+    }
+    // 2 sum_k w_k (eps_k - mu) with eps_k = -2 cos k, k = 0, pi
+    let want = 2.0 * 0.5 * ((-2.0 - 0.5) + (2.0 - 0.5));
+    eprintln!("S3-1: sum rule {sum:.6}, first moment {moment:.6} (band {want})");
+    assert!((sum - 2.0).abs() <= 1e-6, "{sum:.6}");
+    assert!((moment - want).abs() <= 0.1, "{moment:.6} vs {want}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case S3-2: the free ring has `Z = 1` and no self-energy at every
+/// peak, and the peaks of the local spectrum lie at the band energies
+/// `eps_k - mu` of the two k points within one frequency spacing.
+#[test]
+fn s3_2_free_quasiparticles_and_peaks() {
+    let dir = scratch("quasiparticle");
+    spectrum_ring(&dir);
+    let rows = read_table(&dir.join("quasiparticle.txt"));
+    assert_eq!(rows.len(), 4);
+    for row in &rows {
+        assert_eq!(row[0], 2.5, "{row:?}");
+        assert_eq!(row[3], 1.0, "{row:?}");
+        assert_eq!(row[4], 0.0, "{row:?}");
+        assert_eq!(row[5], 0.0, "{row:?}");
+    }
+    let ldos = read_table(&dir.join("ldos.txt"));
+    let (minus, plus) = (peak_near(&ldos, 2, -2.5), peak_near(&ldos, 2, 1.5));
+    eprintln!("S3-2: peaks {minus} / {plus} (-2.5 / 1.5), spacing {DOMEGA:.4}");
+    assert!((minus + 2.5).abs() <= DOMEGA, "{minus}");
+    assert!((plus - 1.5).abs() <= DOMEGA, "{plus}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case S3-3: the local spectrum of the free dimer peaks at `+-2` for
+/// both sites, each site carrying the weight 1 per spin (2 in total).
+#[test]
+fn s3_3_free_dimer_local_spectrum() {
+    let dir = scratch("dimer");
+    let config = config_model(DIMER, &dir, Model::Cluster, Preset::Default).unwrap();
+    execute(&config, &mut |_| {}).unwrap();
+    let ldos = read_table(&dir.join("ldos.txt"));
+    assert_eq!(ldos.len(), 512);
+    for site in 0..2 {
+        let rows: Vec<Vec<f64>> = ldos
+            .iter()
+            .filter(|r| r[1] == site as f64)
+            .cloned()
+            .collect();
+        let (minus, plus) = (peak_near(&rows, 3, -2.0), peak_near(&rows, 3, 2.0));
+        let sum: f64 = rows.iter().map(|r| r[3] * DOMEGA).sum();
+        eprintln!("S3-3: site {site}: peaks {minus} / {plus}, weight {sum:.6}");
+        assert!((minus + 2.0).abs() <= DOMEGA, "{minus}");
+        assert!((plus - 2.0).abs() <= DOMEGA, "{plus}");
+        assert!((sum - 2.0).abs() <= 1e-6, "{sum:.6}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Writes the golden standards of the spectroscopic observables of the
+/// ring (ignored; the grid of the ring is its own).
+#[test]
+#[ignore]
+fn write_golden_spectra_ring() {
+    let dir = scratch("golden-spectra");
+    spectrum_ring(&dir);
+    for name in SPECTRA {
+        fs::copy(dir.join(name), golden_of(name)).unwrap();
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case S3-4: the golden standards of the spectroscopic observables of
+/// the ring are reproduced.
+#[test]
+fn s3_4_spectra_golden_standards() {
+    let dir = scratch("golden-spectra-check");
+    spectrum_ring(&dir);
+    assert_golden(&dir, &SPECTRA);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A free ring of two cells with the hopping `- 0.25` at `mu = 0` (the
+/// poles at `+- 0.5`, unsaturated at `beta = 5`) on the spectrum grid of
+/// `tests/spectrum.rs` (100 steps of `0.05`, the order 4, 128 Matsubara
+/// intervals), with the FDT at the probe steps `T = 40` and `T = 50` (the
+/// window `S = 40`, the padded length `N = 256`).
+const FDT_RING: &str = "[lattice]\nnk = [2]\nhopping = [{ oi = 0, oj = 0, r = [1], t = -0.25 }]\n\
+                        mu = 0.0\n[solver]\nnt = 100\nntau = 128\ntmax = 5.0\nbeta = 5.0\n\
+                        order = 4\nthreads = 2\n[observables]\nlist = [\"fdt_temperature\"]\n\
+                        [observables.fdt_temperature]\nt = [40, 50]\nwindow = 40\nnfft = 256\n";
+
+/// The ring of `SPECTRUM_RING` (the hopping `- 1` at `mu = 0.5`: the deep
+/// pole at `- 2.5` is saturated at `beta = 5`, `1 - n = e^{- 12.5}`, and
+/// the upper pole at `1.5` has `n = e^{- 7.5}`; neither is resolved at
+/// ten times the particle-number drift of the run, `1.1e-4`) with the
+/// FDT at `T = 50`.
+const DEEP_RING: &str = "[lattice]\nnk = [2]\nhopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\n\
+                         mu = 0.5\n[solver]\nnt = 100\nntau = 128\ntmax = 5.0\nbeta = 5.0\n\
+                         order = 4\nthreads = 2\n[observables]\nlist = [\"fdt_temperature\"]\n\
+                         [observables.fdt_temperature]\nt = [50]\nwindow = 40\nnfft = 256\n";
+
+/// A cluster of one site with one orbital: a single pole.
+const ATOM: &str = "[cluster]\nsites = 1\norbitals = 1\nonsite = [0.0]\nu = [0.0]\nmu = 0.0\n\
+                    [solver]\nnt = 100\nntau = 128\ntmax = 5.0\nbeta = 5.0\norder = 4\nthreads = 2\n\
+                    [observables]\nlist = [\"fdt_temperature\"]\n\
+                    [observables.fdt_temperature]\nt = [50]\nwindow = 40\nnfft = 256\n";
+
+/// Case S4-1: the free ring without a drive at `beta = 5` recovers
+/// `T_eff = 0.2` within `1e-2` on the standard window at both probe
+/// steps (the energies of the peaks are grid points, which biases the
+/// fit slightly), with the four peaks of its `(k, spin)` blocks; the
+/// energies of the spectrum carry `- mu`, so the chemical potential of
+/// the fit is zero.
+#[test]
+fn s4_1_equilibrium_recovers_the_temperature() {
+    let dir = scratch("fdt");
+    let ring = config(FDT_RING, &dir, Preset::Default).unwrap();
+    execute(&ring, &mut |_| {}).unwrap();
+    let rows = read_table(&dir.join("fdt.txt"));
+    assert_eq!(rows.len(), 2);
+    for (row, t) in rows.iter().zip([2.0, 2.5]) {
+        eprintln!(
+            "S4-1: T {t}: T_eff {}, mu {}, n_fit {}",
+            row[1], row[2], row[3]
+        );
+        assert!((row[0] - t).abs() <= 1e-15, "{}", row[0]);
+        assert!((row[1] - 0.2).abs() <= 1e-2, "T_eff {}", row[1]);
+        assert!(row[2].abs() <= 1e-2, "mu {}", row[2]);
+        assert_eq!(row[3], 4.0);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case S4-1b (revision of 2026-12-04): neither pole of the deep ring
+/// has an occupation resolved at the accuracy of the run (`1 - n =
+/// e^{- 12.5}` at the lower pole, `n = e^{- 7.5}` at the upper one, both
+/// below ten times the particle-number drift `1.1e-4`): the run fails
+/// and the diagnostic names the probe step.
+/// Until that date the saturated pole entered the fit and the single
+/// informative peak returned `T_eff = 0.2238`, `mu = - 0.206`.
+#[test]
+fn s4_1b_saturated_pole_is_not_resolved() {
+    let dir = scratch("fdt-deep");
+    let deep = config(DEEP_RING, &dir, Preset::Default).unwrap();
+    let error = execute(&deep, &mut |_| {}).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "observable: fdt_temperature at the probe step 50: fewer than two peaks at distinct energies with an occupation resolved at the accuracy of the run"
+    );
+    assert!(!dir.join("fdt.txt").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case S4-2: a single pole is not identifiable; the run fails after the
+/// files of the model, the diagnostic names the probe step, and nothing
+/// of the observable is written.
+#[test]
+fn s4_2_single_pole_is_not_identifiable() {
+    let dir = scratch("atom");
+    let config = config_model(ATOM, &dir, Model::Cluster, Preset::Default).unwrap();
+    let error = execute(&config, &mut |_| {}).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "observable: fdt_temperature at the probe step 50: fewer than two peaks at distinct energies: not identifiable"
+    );
+    assert!(dir.join("density.txt").is_file());
+    assert!(!dir.join("fdt.txt").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The Hubbard dimer `t = 1` without interaction at `mu = 0` on a grid
+/// of 40 steps of `0.05` (`beta = 5`, the order 4), with the spin-resolved
+/// densities and the continuity residual; with `quench`, the on-site
+/// energy of the site `0` rises from `0` to `0.5` at `t = 0`.
+fn dimer_config(quench: bool) -> String {
+    let drive = if quench {
+        "\n[[cluster.drive]]\ntarget = \"onsite.0\"\nv1 = 0.5\nt0 = 0.0\n"
+    } else {
+        ""
+    };
+    format!(
+        "[cluster]\nsites = 2\norbitals = 1\nonsite = [0.0, 0.0]\n\
+         hopping = [{{ i = 0, j = 1, t = 1.0 }}]\nu = [0.0, 0.0]\nmu = 0.0\n{drive}\n\
+         [solver]\nnt = 40\nntau = 24\ntmax = 2.0\nbeta = 5.0\norder = 4\nthreads = 2\n\
+         [observables]\nlist = [\"spin_density\", \"continuity\"]\n"
+    )
+}
+
+/// The site densities `n_i (t)` of a run from `spin_density.txt` (the
+/// rows per step, site, orbital and spin): one row per step, the spin
+/// sum of every site.
+fn site_densities(dir: &Path, n_sites: usize) -> Vec<Vec<f64>> {
+    let rows = read_table(&dir.join("spin_density.txt"));
+    let mut out = vec![vec![0.0; n_sites]; rows.len() / (2 * n_sites)];
+    for (k, row) in rows.iter().enumerate() {
+        out[k / (2 * n_sites)][(k / 2) % n_sites] += row[4];
+    }
+    out
+}
+
+/// The exact site densities `n_i (t)` of the quenched dimer (the spin
+/// sum) on the steps `0..=nt` of the step `h`: the exact-diagonalization
+/// evolution from the thermal state of the unquenched dimer at `beta`.
+fn ed_site_densities(nt: i64, h: f64, beta: f64) -> Vec<[f64; 2]> {
+    let hopping = vec![(0, 1, 1.0)];
+    let model0 = HubbardModel::new(2, vec![0.0; 2], hopping.clone(), vec![0.0; 2], 0.0);
+    let model1 = HubbardModel::new(2, vec![0.5, 0.0], hopping, vec![0.0; 2], 0.0);
+    let evolution = RealTimeEvolution::new(&model0, &model1, beta);
+    (0..=nt)
+        .map(|k| {
+            let t = k as f64 * h;
+            [
+                (0..2)
+                    .map(|s| evolution.density(&model1, 0, s, t))
+                    .sum::<f64>(),
+                (0..2)
+                    .map(|s| evolution.density(&model1, 1, s, t))
+                    .sum::<f64>(),
+            ]
+        })
+        .collect()
+}
+
+/// The largest absolute continuity residual of `continuity.txt`.
+fn max_residual(dir: &Path) -> f64 {
+    read_table(&dir.join("continuity.txt"))
+        .iter()
+        .map(|r| r[2].abs())
+        .fold(0.0, f64::max)
+}
+
+/// The golden standard `v2-<stem>-<case>.txt`.
+fn golden_case(stem: &str, case: &str) -> PathBuf {
+    Path::new(GOLDEN_DIR).join(format!("v2-{stem}-{case}.txt"))
+}
+
+/// Case S4-3: the continuity residual of the free dimer. Without a drive
+/// the current vanishes and the residual stays at the propagation error
+/// of the grid (measured 1.5e-7). With the
+/// quench the site `0` loses particles in the run as in the exact
+/// evolution (the orientation of the current: the integrated current
+/// cancels the density change instead of doubling it), and the residual
+/// stays far below the density change.
+#[test]
+fn s4_3_continuity_of_the_free_dimer() {
+    let (nt, h, beta) = (40i64, 0.05, 5.0);
+    let dir = scratch("still");
+    let config = config_model(&dimer_config(false), &dir, Model::Cluster, Preset::Default).unwrap();
+    execute(&config, &mut |_| {}).unwrap();
+    let still = max_residual(&dir);
+    eprintln!("S4-3: residual without a drive {still:.3e}");
+    assert!(still <= 1e-6, "{still:.3e}");
+    let _ = fs::remove_dir_all(&dir);
+
+    let dir = scratch("quench");
+    let config = config_model(&dimer_config(true), &dir, Model::Cluster, Preset::Default).unwrap();
+    execute(&config, &mut |_| {}).unwrap();
+    let residual = max_residual(&dir);
+    let (density, exact) = (site_densities(&dir, 2), ed_site_densities(nt, h, beta));
+    assert_eq!(density.len(), exact.len());
+    let drop = |series: &[Vec<f64>]| {
+        series
+            .iter()
+            .map(|n| n[0] - series[0][0])
+            .fold(0.0f64, f64::min)
+    };
+    let drop_exact: f64 = exact.iter().map(|n| n[0] - exact[0][0]).fold(0.0, f64::min);
+    let drop_run = drop(&density);
+    let mut worst = 0.0f64;
+    for (x, y) in density.iter().zip(&exact) {
+        for i in 0..2 {
+            worst = worst.max((x[i] - y[i]).abs());
+        }
+    }
+    eprintln!(
+        "S4-3: quench: residual {residual:.3e}; largest density loss of the site 0: run {drop_run:.6}, ED {drop_exact:.6}; |run - ED| {worst:.3e}"
+    );
+    // the site 0 loses particles after its energy rose, in the run and in
+    // the exact evolution alike
+    assert!(
+        drop_run < -0.01 && drop_exact < -0.01,
+        "{drop_run:.6} {drop_exact:.6}"
+    );
+    assert!(
+        (drop_run - drop_exact).abs() <= 1e-3 && worst <= 1e-3,
+        "{worst:.3e}"
+    );
+    // a wrong orientation of the current would leave twice the change
+    assert!(residual <= 1e-2 * drop_run.abs(), "{residual:.3e}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Writes the golden standards of the FDT of the ring and of the
+/// continuity residual of the quenched dimer (ignored; the grids are
+/// those of the cases).
+#[test]
+#[ignore]
+fn write_golden_s4() {
+    let dir = scratch("golden-s4-ring");
+    let config = config(FDT_RING, &dir, Preset::Default).unwrap();
+    execute(&config, &mut |_| {}).unwrap();
+    fs::copy(dir.join("fdt.txt"), golden_case("fdt", "ring")).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    let dir = scratch("golden-s4-dimer");
+    let config = config_model(&dimer_config(true), &dir, Model::Cluster, Preset::Default).unwrap();
+    execute(&config, &mut |_| {}).unwrap();
+    fs::copy(
+        dir.join("continuity.txt"),
+        golden_case("continuity", "dimer"),
+    )
+    .unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case S4-4: the golden standards of the FDT of the ring and of the
+/// continuity residual of the quenched dimer are reproduced.
+#[test]
+fn s4_4_diagnostics_golden_standards() {
+    let dir = scratch("golden-s4-check");
+    let config = config(FDT_RING, &dir, Preset::Default).unwrap();
+    execute(&config, &mut |_| {}).unwrap();
+    assert_golden(&dir, &["fdt.txt"]);
+    let _ = fs::remove_dir_all(&dir);
+    let dir = scratch("golden-s4-dimer-check");
+    let config = config_model(&dimer_config(true), &dir, Model::Cluster, Preset::Default).unwrap();
+    execute(&config, &mut |_| {}).unwrap();
+    let golden = golden_case("continuity", "dimer");
+    let (rows, expected) = (read_table(&dir.join("continuity.txt")), read_table(&golden));
+    assert_eq!(rows.len(), expected.len(), "{}", golden.display());
+    let mut worst = 0.0f64;
+    for (x, y) in rows.iter().zip(&expected) {
+        assert_eq!(x.len(), y.len());
+        for (a, b) in x.iter().zip(y) {
+            worst = worst.max((a - b).abs());
+        }
+    }
+    eprintln!(
+        "golden standard {}: reproduced to {worst:.3e}",
+        golden.display()
+    );
+    assert!(worst <= 1e-12, "{}: {worst:.3e}", golden.display());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The free dimer `t = 1` without interaction at `mu = 0` with the
+/// on-site energies `- 0.5` and `+ 0.5` (asymmetric sites) on the grid of
+/// `dimer_config`, with the spin-resolved densities.
+const ASYMMETRIC_DIMER: &str = "[cluster]\nsites = 2\norbitals = 1\nonsite = [-0.5, 0.5]\n\
+                              hopping = [{ i = 0, j = 1, t = 1.0 }]\nu = [0.0, 0.0]\nmu = 0.0\n\
+                              [solver]\nnt = 40\nntau = 24\ntmax = 2.0\nbeta = 5.0\norder = 4\n\
+                              threads = 2\n[observables]\nlist = [\"spin_density\"]\n";
+
+/// Case S2-5 (revision of 2026-12-04): `density.txt` of a cluster
+/// carries the density of every site-orbital summed over its spins: at
+/// every step it equals the spin sum of `spin_density.txt` and the
+/// analytic densities of the free dimer,
+/// `n_i = 2 sum_lambda |<i|lambda>|^2 f(eps_lambda - mu)`. Until that
+/// date the file carried the spin-up component alone.
+#[test]
+fn s2_5_cluster_density_file_sums_the_spins() {
+    let dir = scratch("asymmetric");
+    let config = config_model(ASYMMETRIC_DIMER, &dir, Model::Cluster, Preset::Default).unwrap();
+    execute(&config, &mut |_| {}).unwrap();
+    let density = read_table(&dir.join("density.txt"));
+    let spin = read_table(&dir.join("spin_density.txt"));
+    assert_eq!(density.len(), 41);
+    assert_eq!(spin.len(), 164);
+    let mut worst = 0.0f64;
+    for (k, row) in density.iter().enumerate() {
+        assert_eq!(row.len(), 3);
+        // the rows of the step: the site 0 (two spins), the site 1
+        let summed = |c: usize| spin[4 * k + c][4] + spin[4 * k + c + 1][4];
+        worst = worst
+            .max((row[1] - summed(0)).abs())
+            .max((row[2] - summed(2)).abs());
+    }
+    let (eps, beta) = (1.25f64.sqrt(), 5.0);
+    let fermi = |x: f64| 1.0 / (1.0 + (beta * x).exp());
+    let weight = 0.5 * (1.0 + 0.5 / eps);
+    let n0 = 2.0 * (weight * fermi(-eps) + (1.0 - weight) * fermi(eps));
+    let n1 = 2.0 * (fermi(-eps) + fermi(eps)) - n0;
+    eprintln!(
+        "S2-5: n0 {}, n1 {} (analytic {n0}, {n1}); |file - spin sum| {worst:.3e}",
+        density[0][1], density[0][2]
+    );
+    assert!(worst <= 1e-15, "{worst:.3e}");
+    assert!((density[0][1] - n0).abs() <= 1e-6, "{} {n0}", density[0][1]);
+    assert!((density[0][2] - n1).abs() <= 1e-6, "{} {n1}", density[0][2]);
+    assert!((density[0][1] - density[0][2]).abs() > 0.5);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The frequencies of the phonon modes of the ring of `N = 4` sites.
+const OMEGA: [f64; 4] = [1.2, 1.0, 0.8, 1.0];
+
+/// The free dispersive phonons of the ring of `N = 4` sites at `mu = 1`
+/// (`g = 0`), Migdal, 20 steps of `0.05`, the order 4, with the phonon
+/// occupation.
+const FREE_PHONONS: &str = "[holstein]\napproximation = \"migdal\"\nnk = [4]\n\
+                           hopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\nu = [0.0]\n\
+                           mu = 1.0\ng = 0.0\nomega = [1.2, 1.0, 0.8, 1.0]\n[solver]\n\
+                           nt = 20\nntau = 24\ntmax = 1.0\nbeta = 5.0\norder = 4\nthreads = 2\n\
+                           [observables]\nlist = [\"phonon_occupation\"]\n";
+
+/// The same ring with the Migdal self-energy and the quench `g: 0.2 -> 0.4`
+/// at `t = 0` (the example `configs/holstein-observables.toml`).
+const QUENCHED_PHONONS: &str = "[holstein]\napproximation = \"migdal\"\nnk = [4]\n\
+                               hopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\nu = [0.0]\n\
+                               mu = 1.0\ng = 0.2\nomega = [1.2, 1.0, 0.8, 1.0]\n\
+                               [[holstein.drive]]\ntarget = \"g\"\nv1 = 0.4\nt0 = 0.0\n\
+                               [solver]\nnt = 20\nntau = 24\ntmax = 1.0\nbeta = 5.0\norder = 4\n\
+                               threads = 2\n[observables]\nlist = [\"phonon_occupation\"]\n";
+
+/// The Hubbard-Holstein ring: `U = 1`, Einstein phonons `g = 0.3`,
+/// `Omega = 1`, at `mu = 1`, undriven.
+const HUBBARD_HOLSTEIN_RING: &str = "[hubbard-holstein]\napproximation = \"2b+migdal\"\nnk = [4]\n\
+                                    hopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\nu = [1.0]\n\
+                                    mu = 1.0\ng = 0.3\nomega = 1.0\n[solver]\nnt = 20\nntau = 24\n\
+                                    tmax = 1.0\nbeta = 5.0\norder = 4\nthreads = 2\n\
+                                    [observables]\nlist = [\"phonon_occupation\"]\n";
+
+/// The largest difference, over the steps, between the cell phonon number
+/// of `phonon.txt` of the run in `dir` and the coherent part plus the
+/// modes of its `phonon_occupation.txt` (four modes, the weight `1 / 4`).
+fn cell_versus_modes(dir: &Path) -> f64 {
+    let modes = read_table(&dir.join("phonon_occupation.txt"));
+    let cell = read_table(&dir.join("phonon.txt"));
+    assert_eq!(modes.len(), 4 * cell.len());
+    cell.iter()
+        .enumerate()
+        .map(|(k, row)| {
+            let numbers: Vec<f64> = (0..4).map(|q| modes[4 * k + q][2]).collect();
+            (cell_occupation(row[1], row[2], 0.25, &numbers) - row[3]).abs()
+        })
+        .fold(0.0, f64::max)
+}
+
+/// Case S11-1: the free dispersive phonons give `n_B (Omega_q)` for
+/// every mode at every step (the Matsubara slot is the unit test U11).
+#[test]
+fn s11_1_free_phonons_have_the_bose_occupation() {
+    let dir = scratch("phonon-free");
+    let config = config_model(FREE_PHONONS, &dir, Model::Holstein, Preset::Default).unwrap();
+    execute(&config, &mut |_| {}).unwrap();
+    let text = fs::read_to_string(dir.join("phonon_occupation.txt")).unwrap();
+    assert!(text.starts_with("# t q n_ph\n"));
+    let rows = read_table(&dir.join("phonon_occupation.txt"));
+    assert_eq!(rows.len(), 84);
+    let mut worst = 0.0f64;
+    for row in &rows {
+        let nb = 1.0 / ((5.0 * OMEGA[row[1] as usize]).exp() - 1.0);
+        worst = worst.max((row[2] - nb).abs());
+    }
+    eprintln!("S11-1: |n_ph(q) - n_B(Omega_q)| {worst:.3e}");
+    assert!(worst <= 1e-5, "{worst:.3e}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case S11-2: after the Migdal quench the cell phonon number of
+/// `phonon.txt` is the coherent part `( x^2 + p^2 ) / 4` plus
+/// `sum_q w_q n_ph (q)` at every step, and the golden standard of the
+/// quench is reproduced.
+#[test]
+fn s11_2_modes_sum_to_the_cell_number() {
+    let dir = scratch("phonon-quench");
+    let config = config_model(QUENCHED_PHONONS, &dir, Model::Holstein, Preset::Default).unwrap();
+    execute(&config, &mut |_| {}).unwrap();
+    let worst = cell_versus_modes(&dir);
+    eprintln!("S11-2: |cell - (coherent + modes)| {worst:.3e}");
+    assert!(worst <= 1e-15, "{worst:.3e}");
+    let golden = golden_case("phonon-occupation", "ring");
+    let (rows, expected) = (
+        read_table(&dir.join("phonon_occupation.txt")),
+        read_table(&golden),
+    );
+    assert_eq!(rows.len(), expected.len(), "{}", golden.display());
+    let mut gap = 0.0f64;
+    for (x, y) in rows.iter().zip(&expected) {
+        assert_eq!(x.len(), y.len());
+        for (a, b) in x.iter().zip(y) {
+            gap = gap.max((a - b).abs());
+        }
+    }
+    eprintln!(
+        "golden standard {}: reproduced to {gap:.3e}",
+        golden.display()
+    );
+    assert!(gap <= 1e-12, "{}: {gap:.3e}", golden.display());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case S11-3: the same decomposition in the Hubbard-Holstein run, whose
+/// Migdal part is reached through the second Born part.
+#[test]
+fn s11_3_hubbard_holstein_modes_sum_to_the_cell_number() {
+    let dir = scratch("phonon-hh");
+    let config = config_model(
+        HUBBARD_HOLSTEIN_RING,
+        &dir,
+        Model::HubbardHolstein,
+        Preset::Default,
+    )
+    .unwrap();
+    execute(&config, &mut |_| {}).unwrap();
+    let worst = cell_versus_modes(&dir);
+    eprintln!("S11-3: |cell - (coherent + modes)| {worst:.3e}");
+    assert!(worst <= 1e-15, "{worst:.3e}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Writes the golden standard of the phonon occupation of the quench
+/// (ignored).
+#[test]
+#[ignore]
+fn write_golden_s11() {
+    let dir = scratch("golden-s11");
+    let config = config_model(QUENCHED_PHONONS, &dir, Model::Holstein, Preset::Default).unwrap();
+    execute(&config, &mut |_| {}).unwrap();
+    fs::copy(
+        dir.join("phonon_occupation.txt"),
+        golden_case("phonon-occupation", "ring"),
+    )
+    .unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A phonon spectrum grid of the S12 cases: the solver and observables
+/// text, the inverse temperature, the probe step, the padded length and
+/// the frequency spacing; every grid has `h = 0.05`, `ntau = 64`, the
+/// order 4 and two threads.
+struct SpectrumGrid {
+    /// The solver and observables text, with the two phonon observables.
+    text: &'static str,
+
+    /// The inverse temperature.
+    beta: f64,
+
+    /// The probe step `T`.
+    probe: usize,
+
+    /// The padded length `N`.
+    nfft: usize,
+
+    /// The frequency spacing `pi / (N h)`.
+    domega: f64,
+}
+
+/// The standard spectrum grid: 100 steps, `beta = 5`, the probe step 50,
+/// the window `S = 40`, the padded length `N = 256`.
+const NARROW: SpectrumGrid = SpectrumGrid {
+    text: "[solver]\nnt = 100\nntau = 64\ntmax = 5.0\nbeta = 5.0\norder = 4\nthreads = 2\n\
+           [observables]\nlist = [\"phonon_occupation\", \"phonon_spectrum\"]\n\
+           [observables.phonon_spectrum]\nt = [50]\nwindow = 40\nnfft = 256\n",
+    beta: 5.0,
+    probe: 50,
+    nfft: 256,
+    domega: PI / (256.0 * 0.05),
+};
+
+/// The doubled window: 200 steps of `0.05` (`tmax = 10`), `beta = 5`, the
+/// probe step 100, the window `S = 90`, the padded length `N = 512`.
+const WIDE: SpectrumGrid = SpectrumGrid {
+    text: "[solver]\nnt = 200\nntau = 64\ntmax = 10.0\nbeta = 5.0\norder = 4\nthreads = 2\n\
+           [observables]\nlist = [\"phonon_occupation\", \"phonon_spectrum\"]\n\
+           [observables.phonon_spectrum]\nt = [100]\nwindow = 90\nnfft = 512\n",
+    beta: 5.0,
+    probe: 100,
+    nfft: 512,
+    domega: PI / (512.0 * 0.05),
+};
+
+/// The outcome of a run of the ring on a spectrum grid.
+struct PhononRun {
+    /// The directory of the run.
+    dir: PathBuf,
+
+    /// The spectrum of every mode at the probe step.
+    spectra: Vec<Spectrum>,
+
+    /// Per mode the absolute differences `|Bose integral - n_B (Omega_q)|`
+    /// and `|Bose integral - n_ph (q)|` of the same run at the probe step.
+    bose: Vec<[f64; 2]>,
+}
+
+/// The Holstein ring of `N = 4` sites at `mu = 1` with the dispersive
+/// modes `OMEGA` and the Migdal coupling `g`, on the spectrum grid.
+fn phonon_ring(g: f64, grid: &SpectrumGrid) -> String {
+    format!(
+        "[holstein]\napproximation = \"migdal\"\nnk = [4]\n\
+         hopping = [{{ oi = 0, oj = 0, r = [1], t = -1.0 }}]\nu = [0.0]\nmu = 1.0\n\
+         g = {g:?}\nomega = [1.2, 1.0, 0.8, 1.0]\n{}",
+        grid.text
+    )
+}
+
+/// Runs the ring with the Migdal coupling `g` on `grid`.
+fn run_ring(g: f64, grid: &SpectrumGrid, name: &str) -> PhononRun {
+    let dir = scratch(name);
+    let config = config_model(
+        &phonon_ring(g, grid),
+        &dir,
+        Model::Holstein,
+        Preset::Default,
+    )
+    .unwrap();
+    execute(&config, &mut |_| {}).unwrap();
+    let text = fs::read_to_string(dir.join("phonon_spectrum.txt")).unwrap();
+    assert!(text.starts_with("# t q omega A\n"));
+    let rows = read_table(&dir.join("phonon_spectrum.txt"));
+    let occupation = read_table(&dir.join("phonon_occupation.txt"));
+    let probe = grid.probe as f64 * 0.05;
+    let mut spectra = Vec::new();
+    for (q, block) in rows.chunks(grid.nfft).enumerate() {
+        assert_eq!(block.len(), grid.nfft);
+        assert!(
+            block
+                .iter()
+                .all(|r| (r[0] - probe).abs() <= 1e-12 && r[1] == q as f64)
+        );
+        let a = block
+            .iter()
+            .map(|r| {
+                let mut mat = DenseMat::zeros(1);
+                mat.set(0, 0, Complex::new(r[3], 0.0));
+                mat
+            })
+            .collect();
+        spectra.push(Spectrum {
+            t_avg: grid.probe as i64,
+            omega: block.iter().map(|r| r[2]).collect(),
+            domega: grid.domega,
+            a,
+        });
+    }
+    let bose = spectra
+        .iter()
+        .enumerate()
+        .map(|(q, s)| {
+            let n = spectrum_occupation(s, OMEGA[q], grid.beta, None);
+            let nb = 1.0 / ((grid.beta * OMEGA[q]).exp() - 1.0);
+            let file = occupation[grid.probe * OMEGA.len() + q][2];
+            [(n - nb).abs(), (n - file).abs()]
+        })
+        .collect();
+    PhononRun { dir, spectra, bose }
+}
+
+/// The frequencies of the largest and the smallest value of the spectrum
+/// of one mode: the positive and the negative peak.
+fn peaks(s: &Spectrum) -> (f64, f64) {
+    let (mut high, mut low) = ((f64::NAN, f64::NEG_INFINITY), (f64::NAN, f64::INFINITY));
+    for (w, mat) in s.omega.iter().zip(&s.a) {
+        let a = mat.get(0, 0).re;
+        if a > high.1 {
+            high = (*w, a);
+        }
+        if a < low.1 {
+            low = (*w, a);
+        }
+    }
+    (high.0, low.0)
+}
+
+/// Case S12-1: the free dispersive phonons on the two spectrum grids.
+/// On the doubled window the spectrum of every mode peaks at the grid
+/// points nearest to `+ Omega_q` and `- Omega_q`, its zeroth moment
+/// vanishes and its first moment is `2 Omega_q`; on the standard window
+/// the peak lies within one spacing of `Omega_q` (the main lobe of the
+/// window is six spacings wide and the tail of the negative delta pushes
+/// the peak of the softest mode to the next grid point). The Bose
+/// integral misses `n_B (Omega_q)` by the window truncation: the main
+/// lobe crosses `omega = 0`, where the Bose factor changes sign, so the
+/// difference of every mode falls when the window doubles.
+#[test]
+fn s12_1_free_phonon_spectrum() {
+    let narrow = run_ring(0.0, &NARROW, "phonon-spectrum-narrow");
+    let wide = run_ring(0.0, &WIDE, "phonon-spectrum-wide");
+    assert_eq!(narrow.spectra.len(), OMEGA.len());
+    assert_eq!(wide.spectra.len(), OMEGA.len());
+    let mut within = 0.0f64;
+    for (q, s) in narrow.spectra.iter().enumerate() {
+        within = within.max((peaks(s).0 - OMEGA[q]).abs());
+    }
+    eprintln!(
+        "S12-1: |peak - Omega_q| on the standard window {within:.3e} (one spacing {:.3e})",
+        NARROW.domega
+    );
+    assert!(within <= NARROW.domega, "{within:.3e}");
+    let (mut nearest, mut mirror, mut zeroth, mut first) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for (q, s) in wide.spectra.iter().enumerate() {
+        let w = OMEGA[q];
+        let (high, low) = peaks(s);
+        nearest = nearest.max((high - w).abs());
+        mirror = mirror.max((high + low).abs());
+        zeroth = zeroth.max(s.moment(0, 0, -1.0).abs());
+        first = first.max((s.first_moment(0, 0, -1.0) - 2.0 * w).abs());
+    }
+    eprintln!(
+        "S12-1: |peak - Omega_q| {nearest:.3e} (half a spacing {:.3e}), |peak+ + peak-| {mirror:.3e}, zeroth moment {zeroth:.3e}, |first - 2 Omega_q| {first:.3e}",
+        WIDE.domega / 2.0
+    );
+    assert!(nearest <= WIDE.domega / 2.0 + 1e-12, "{nearest:.3e}");
+    assert!(mirror <= 1e-12, "{mirror:.3e}");
+    assert!(zeroth <= 1e-12, "{zeroth:.3e}");
+    assert!(first <= 1e-5, "{first:.3e}");
+    for q in 0..OMEGA.len() {
+        eprintln!(
+            "S12-1: mode {q}: |Bose integral - n_B| {:.3e} -> {:.3e}, |Bose integral - n_ph(q)| {:.3e} -> {:.3e} under the doubling of the window",
+            narrow.bose[q][0], wide.bose[q][0], narrow.bose[q][1], wide.bose[q][1]
+        );
+        assert!(wide.bose[q][0] < narrow.bose[q][0], "mode {q}");
+        assert!(wide.bose[q][1] < narrow.bose[q][1], "mode {q}");
+    }
+    let _ = fs::remove_dir_all(&narrow.dir);
+    let _ = fs::remove_dir_all(&wide.dir);
+}
+
+/// Case S12-2: the stationary Migdal run on the doubled window: the Bose
+/// integral of the spectrum of every mode against the occupation
+/// `n_ph (q)` of the same run at the probe step, up to the window
+/// truncation (the difference is recorded and has the size of the free
+/// truncation of the same window), and the golden standard of the
+/// spectrum.
+#[test]
+fn s12_2_spectrum_occupation_of_the_migdal_phonon() {
+    let run = run_ring(0.3, &WIDE, "phonon-spectrum-migdal");
+    let mut worst = 0.0f64;
+    for q in 0..OMEGA.len() {
+        eprintln!(
+            "S12-2: mode {q}: |Bose integral - n_B| {:.3e}, |Bose integral - n_ph(q)| {:.3e}",
+            run.bose[q][0], run.bose[q][1]
+        );
+        worst = worst.max(run.bose[q][1]);
+    }
+    eprintln!("S12-2: |Bose integral - n_ph(q)| {worst:.3e}");
+    assert!(worst <= 0.06, "{worst:.3e}");
+    let golden = golden_case("phonon-spectrum", "ring");
+    let (rows, expected) = (
+        read_table(&run.dir.join("phonon_spectrum.txt")),
+        read_table(&golden),
+    );
+    assert_eq!(rows.len(), expected.len(), "{}", golden.display());
+    let mut gap = 0.0f64;
+    for (x, y) in rows.iter().zip(&expected) {
+        assert_eq!(x.len(), y.len());
+        for (a, b) in x.iter().zip(y) {
+            gap = gap.max((a - b).abs());
+        }
+    }
+    eprintln!(
+        "golden standard {}: reproduced to {gap:.3e}",
+        golden.display()
+    );
+    assert!(gap <= 1e-12, "{}: {gap:.3e}", golden.display());
+    let _ = fs::remove_dir_all(&run.dir);
+}
+
+/// Writes the golden standard of the phonon spectrum of the stationary
+/// Migdal run on the doubled window (ignored).
+#[test]
+#[ignore]
+fn write_golden_s12() {
+    let run = run_ring(0.3, &WIDE, "golden-s12");
+    fs::copy(
+        run.dir.join("phonon_spectrum.txt"),
+        golden_case("phonon-spectrum", "ring"),
+    )
+    .unwrap();
+    let _ = fs::remove_dir_all(&run.dir);
+}
+
+// --- N3: the total double occupancy of a correlated trajectory ---
+
+/// Resolves `text` as the cluster model with the output directory `dir`.
+fn cluster_config(text: &str, dir: &Path) -> Result<Config, Vec<Diag>> {
+    resolve(
+        &parse(text).unwrap(),
+        Model::Cluster,
+        Preset::Default,
+        &Overrides {
+            threads: None,
+            output_dir: Some(dir.display().to_string()),
+        },
+    )
+}
+
+/// The Hubbard dimer in the second Born approximation on the quench
+/// `U: 0 -> u1` at `mu = 1` (`beta`, 20 steps of `0.05`), with the two
+/// double-occupancy files enabled.
+fn dimer_quench(u1: f64, beta: f64) -> String {
+    format!(
+        "[cluster]\nsites = 2\nhopping = [{{ i = 0, j = 1, t = 1.0 }}]\nu = [0.0, 0.0]\nmu = 1.0\n\
+         approximation = \"2b\"\n\n[[cluster.drive]]\ntarget = \"u.0\"\nv1 = {u1}\nt0 = 0.0\n\n\
+         [[cluster.drive]]\ntarget = \"u.1\"\nv1 = {u1}\nt0 = 0.0\n\n[solver]\nnt = 20\n\
+         ntau = 24\ntmax = 1.0\nbeta = {beta}\norder = 2\nthreads = 1\n\n\
+         [observables]\nlist = [\"double_occupancy\", \"double_occupancy_total\"]\n"
+    )
+}
+
+/// Case N3-1: `double_occupancy_total.txt` of the quenched dimer is
+/// `d_U = e_pot / U` of the same run and the total double occupancy
+/// against the exact evolution; the report counts the rows.
+#[test]
+fn n3_1_quenched_dimer_against_ed() {
+    let dir = scratch("n3-dimer");
+    let report = execute(
+        &cluster_config(&dimer_quench(1.0, 5.0), &dir).unwrap(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(
+        report
+            .files
+            .contains(&"double_occupancy_total.txt".to_string())
+    );
+    let rows = read_table(&dir.join("double_occupancy_total.txt"));
+    let energy = read_table(&dir.join("energy.txt"));
+    assert_eq!(rows.len(), energy.len());
+    assert_eq!(report.double_occupancy_total_rows, Some(rows.len()));
+    let model0 = HubbardModel::new(2, vec![0.0; 2], vec![(0, 1, 1.0)], vec![0.0; 2], 1.0);
+    let model1 = HubbardModel::new(2, vec![0.0; 2], vec![(0, 1, 1.0)], vec![1.0; 2], 1.0);
+    let evolution = RealTimeEvolution::new(&model0, &model1, 5.0);
+    let mut worst = 0.0f64;
+    for (row, e) in rows.iter().zip(&energy) {
+        assert_eq!(row[0], e[0]);
+        // `U = 1` after the quench: `d_U = e_pot`
+        assert!((row[1] - e[2]).abs() <= 1e-12, "{row:?} {e:?}");
+        let exact: f64 = (0..2)
+            .map(|i| evolution.double_occupancy(&model1, i, row[0]))
+            .sum();
+        worst = worst.max((row[1] - exact).abs());
+    }
+    eprintln!("N3-1: dimer quench U: 0 -> 1 (2B): |d_U - ED| {worst:.3e}");
+    assert!(worst <= 5e-3, "|d_U - ED| {worst:.3e}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case N3-2: on the free reference state (`U = 0`, no drive) the Wick
+/// value of `double_occupancy.txt` equals the exact double occupancy at
+/// every step, and the total double occupancy is undefined: no file, the
+/// count is zero.
+#[test]
+fn n3_2_free_reference_state() {
+    let dir = scratch("n3-free");
+    let text = "[cluster]\nsites = 2\nhopping = [{ i = 0, j = 1, t = 1.0 }]\nu = [0.0, 0.0]\n\
+               mu = 0.7\napproximation = \"2b\"\n[solver]\nnt = 20\nntau = 24\n\
+               tmax = 1.0\nbeta = 5.0\norder = 2\nthreads = 1\n\n[observables]\n\
+               list = [\"double_occupancy\", \"double_occupancy_total\"]\n";
+    let report = execute(&cluster_config(text, &dir).unwrap(), &mut |_| {}).unwrap();
+    assert_eq!(
+        report.files,
+        [
+            "density.txt",
+            "energy.txt",
+            "current.txt",
+            "double_occupancy.txt",
+        ]
+    );
+    assert_eq!(report.double_occupancy_total_rows, Some(0));
+    assert!(
+        report
+            .to_string()
+            .contains("run.double_occupancy_total_rows = 0\n")
+    );
+    let model = HubbardModel::new(2, vec![0.0; 2], vec![(0, 1, 1.0)], vec![0.0; 2], 0.7);
+    let state = ThermalState::new(&model, 5.0);
+    let rows = read_table(&dir.join("double_occupancy.txt"));
+    let density = read_table(&dir.join("density.txt"));
+    let (mut worst_d, mut worst_n) = (0.0f64, 0.0f64);
+    for (k, row) in rows.iter().enumerate() {
+        let site = row[1] as usize;
+        let exact = state.double_occupancy(&model, site);
+        worst_d = worst_d.max((row[3] - exact).abs());
+        // the density of the site at the same step (two rows per step)
+        let n: f64 = (0..2).map(|sigma| state.density(&model, site, sigma)).sum();
+        worst_n = worst_n.max((density[k / 2][1 + site] - n).abs());
+    }
+    eprintln!("N3-2: free reference state, |d_Wick - ED| {worst_d:.3e}, |n - ED| {worst_n:.3e}");
+    // the quadrature and propagation error of the grid, the one of the
+    // densities
+    assert!(worst_d <= 1e-3, "|d_Wick - ED| {worst_d:.3e}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case N3-3: the difference between the total and the Wick double
+/// occupancy is linear in `U` on the half-filled Hubbard atom in
+/// equilibrium (second Born): `(d_U - 1/4) / U` tends to
+/// `- beta / 16`, the linear term of the exact
+/// `d_U = 1 / (2 (1 + e^{beta U / 2}))`, and the deviation from the limit
+/// shrinks by four when `U` is halved (`O (U^2)`: the cubic term of the
+/// second Born is not the exact one, the linear term is).
+#[test]
+fn n3_3_half_filled_atom_slope() {
+    let beta: f64 = 10.0;
+    let couplings = [0.1f64, 0.05, 0.025];
+    let mut slopes = Vec::new();
+    for u in couplings {
+        let dir = scratch(&format!("n3-atom-{u}"));
+        let text = format!(
+            "[cluster]\nsites = 1\nu = [{u}]\nmu = {}\napproximation = \"2b\"\n[solver]\n\
+             nt = 4\nntau = 128\ntmax = 0.2\nbeta = {beta}\norder = 2\nthreads = 1\n\n\
+             [observables]\nlist = [\"double_occupancy\", \"double_occupancy_total\"]\n",
+            u / 2.0
+        );
+        execute(&cluster_config(&text, &dir).unwrap(), &mut |_| {}).unwrap();
+        let d = read_table(&dir.join("double_occupancy_total.txt"));
+        let w = read_table(&dir.join("double_occupancy.txt"));
+        // the static atom: every step carries the equilibrium value
+        slopes.push((d[0][1] - w[0][3]) / u);
+        let _ = fs::remove_dir_all(&dir);
+    }
+    for (u, slope) in couplings.iter().zip(&slopes) {
+        eprintln!(
+            "N3-3: U = {u}: (d_U - d_Wick) / U = {slope:.6} against - beta / 16 = {}",
+            -beta / 16.0
+        );
+    }
+    let dev = |i: usize| (slopes[i] + beta / 16.0).abs();
+    let (r1, r2) = (dev(0) / dev(1), dev(1) / dev(2));
+    eprintln!(
+        "N3-3: deviations {:.3e} / {:.3e} / {:.3e}, ratios {r1:.3} {r2:.3}",
+        dev(0),
+        dev(1),
+        dev(2)
+    );
+    assert!(
+        (r1 - 4.0).abs() <= 0.4 && (r2 - 4.0).abs() <= 0.4,
+        "the deviation does not shrink as U^2: ratios {r1:.3} {r2:.3}"
+    );
+    // the limit by the Richardson extrapolation of the last two slopes
+    let limit = (4.0 * slopes[2] - slopes[1]) / 3.0;
+    eprintln!("N3-3: extrapolated limit {limit:.6}");
+    assert!(
+        (limit + beta / 16.0).abs() <= 2e-3,
+        "the limit is not - beta / 16: {limit:.6}"
+    );
+}
+
+/// Case N3-4: `double_occupancy_total` is defined for the cluster and
+/// the lattice tables alone: the phonon tables and the Kanamori table
+/// report it on the line of `list`.
+#[test]
+fn n3_4_model_support() {
+    let solver = "[solver]\nnt = 10\nntau = 16\ntmax = 0.5\nbeta = 5.0\norder = 2\n\n\
+                 [observables]\nlist = [\"double_occupancy_total\"]\n";
+    for (model, table) in [
+        ("holstein", "[holstein]\nnk = [2]\ng = 0.3\n"),
+        (
+            "hubbard-holstein",
+            "[hubbard-holstein]\nnk = [2]\nu = [1.0]\ng = 0.3\n",
+        ),
+        ("kanamori", "[kanamori]\n"),
+    ] {
+        let text = format!("{table}{solver}");
+        let diags = resolve(
+            &parse(&text).unwrap(),
+            Model::from_name(model).unwrap(),
+            Preset::Default,
+            &Overrides::default(),
+        )
+        .unwrap_err();
+        assert!(
+            diags.iter().any(
+                |d| d.path == "observables.list.0" && d.message.contains("not defined for the")
+            ),
+            "{model}: {diags:?}"
+        );
+    }
+    for (model, table) in [
+        (
+            "cluster",
+            "[cluster]\nsites = 2\nu = [1.0, 1.0]\nmu = 0.5\n",
+        ),
+        ("lattice", "[lattice]\nnk = [2]\nu = [1.0]\nmu = 0.5\n"),
+    ] {
+        let text = format!("{table}{solver}");
+        resolve(
+            &parse(&text).unwrap(),
+            Model::from_name(model).unwrap(),
+            Preset::Default,
+            &Overrides::default(),
+        )
+        .unwrap();
+    }
+}
+
+// --- N4: thread equivalence over every enabled file ---
+
+/// Runs `text` as `model` into a fresh directory with `threads` threads
+/// and returns the directory with the files written.
+fn run_into(model: Model, text: &str, name: &str, threads: usize) -> PathBuf {
+    let dir = scratch(name);
+    let config = resolve(
+        &parse(text).unwrap(),
+        model,
+        Preset::Default,
+        &Overrides {
+            threads: Some(threads.to_string()),
+            output_dir: Some(dir.display().to_string()),
+        },
+    )
+    .unwrap();
+    execute(&config, &mut |_| {}).unwrap();
+    dir
+}
+
+/// Case N4: thread equivalence over every file of a run: a lattice run
+/// and a cluster run with several observables enabled, one thread against
+/// two threads, every written file byte for byte.
+#[test]
+fn n4_thread_equivalence_over_every_file() {
+    let solver = "[solver]\nnt = 20\nntau = 24\ntmax = 1.0\nbeta = 5.0\norder = 2\n";
+    let observables = "[observables]\nlist = [\"spin_density\", \"double_occupancy\", \
+                       \"double_occupancy_total\", \"ldos\", \"dos\"]\n\
+                       [observables.ldos]\nt = 10\nwindow = 4\nnfft = 64\n\
+                       [observables.dos]\nt = 10\nwindow = 4\nnfft = 64\n";
+    let lattice = format!(
+        "[lattice]\nnk = [2, 2]\n\
+         hopping = [{{ oi = 0, oj = 0, r = [1, 0], t = -1.0 }}]\nu = [1.0]\nmu = 0.5\n\
+         approximation = \"2b\"\n{solver}{observables}"
+    );
+    let cluster = format!(
+        "[cluster]\nsites = 2\nhopping = [{{ i = 0, j = 1, t = 1.0 }}]\nu = [1.0, 1.0]\n\
+         mu = 0.5\napproximation = \"2b\"\n{solver}{observables}"
+    );
+    for (model, text, name) in [
+        (Model::Lattice, &lattice, "n4-lattice"),
+        (Model::Cluster, &cluster, "n4-cluster"),
+    ] {
+        let (one, two) = (
+            run_into(model, text, &format!("{name}-1"), 1),
+            run_into(model, text, &format!("{name}-2"), 2),
+        );
+        let mut files: Vec<String> = fs::read_dir(&one)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        // the three model files and the five observables
+        assert_eq!(files.len(), 8, "{name}: {files:?}");
+        for file in &files {
+            assert_eq!(
+                fs::read(one.join(file)).unwrap(),
+                fs::read(two.join(file)).unwrap(),
+                "{name}/{file}"
+            );
+        }
+        eprintln!(
+            "N4: {name}: {} files identical with one and two threads",
+            files.len()
+        );
+        let _ = fs::remove_dir_all(&one);
+        let _ = fs::remove_dir_all(&two);
+    }
+}
+
+// --- W3: the single-orbital gate lifted ---
+
+/// A lattice with two orbitals per site on the spectrum grid of
+/// `tests/spectrum.rs` (100 steps of `0.05`, the order 4, 128 Matsubara
+/// intervals): two decoupled bands, the hopping `- 1` on the orbital 0
+/// (the poles `- 2.5` and `1.5`) and the hopping `- 0.5` on the orbital 1
+/// with the on-site energy `0.5` (the poles `- 1` and `1`), at `mu = 0.5`,
+/// free; lines 1-14, the `[observables]` table follows.
+const TWO_BAND_RING: &str = "[lattice]\nnk = [2]\norbitals = 2\nonsite = [0.0, 0.5]\n\
+                             hopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }, \
+                             { oi = 1, oj = 1, r = [1], t = -0.5 }]\nu = [0.0, 0.0]\n\
+                             mu = 0.5\n[solver]\nnt = 100\nntau = 128\ntmax = 5.0\n\
+                             beta = 5.0\norder = 4\nthreads = 2\n";
+
+/// The window and the padded length of the spectrum grid.
+const SPECTRUM_WINDOW: &str = "window = 40\nnfft = 256\n";
+
+/// Case W3-1: on the lattice with two orbitals per site `dos_t.txt` is
+/// the sum over the orbitals of `ldos.txt` at the probe step, the bands
+/// sit at their poles and the optical response is accepted with its
+/// Drude row, while the momentum-resolved spectra stay rejected on the
+/// line of `list`.
+#[test]
+fn w3_1_two_orbital_lattice_takes_dos_t_and_optics() {
+    let dir = scratch("w3-lattice");
+    let observables = format!(
+        "[observables]\nlist = [\"ldos\", \"dos_t\", \"optical_conductivity\"]\n\
+         [observables.ldos]\nt = 50\n{SPECTRUM_WINDOW}\
+         [observables.dos_t]\nt = [50]\n{SPECTRUM_WINDOW}\
+         [observables.optical_conductivity]\nt = [50]\n{SPECTRUM_WINDOW}"
+    );
+    let report = execute(
+        &config(
+            &format!("{TWO_BAND_RING}{observables}"),
+            &dir,
+            Preset::Default,
+        )
+        .unwrap(),
+        &mut |_| {},
+    )
+    .unwrap();
+    for name in ["ldos.txt", "dos_t.txt", "optical_conductivity.txt"] {
+        assert!(report.files.contains(&name.to_string()), "{name}");
+    }
+    for (name, header) in [
+        ("dos_t.txt", "# t omega A"),
+        ("optical_conductivity.txt", "# t omega ReSigma ImSigma"),
+    ] {
+        assert_eq!(
+            fs::read_to_string(dir.join(name)).unwrap().lines().next(),
+            Some(header)
+        );
+    }
+    let ldos = read_table(&dir.join("ldos.txt"));
+    let dos_t = read_table(&dir.join("dos_t.txt"));
+    assert_eq!(ldos.len(), 2 * 256);
+    assert_eq!(dos_t.len(), 256);
+    // the rows of a band (an orbital), by the frequency
+    let of_orbital =
+        |orb: f64| -> Vec<Vec<f64>> { ldos.iter().filter(|row| row[1] == orb).cloned().collect() };
+    let (band0, band1) = (of_orbital(0.0), of_orbital(1.0));
+    let mut worst = 0.0f64;
+    for p in 0..256 {
+        assert_eq!(dos_t[p][0], 2.5);
+        assert_eq!(dos_t[p][1], band0[p][0]);
+        let sum = band0[p][2] + band1[p][2];
+        worst = worst.max((dos_t[p][2] - sum).abs());
+    }
+    eprintln!("W3-1: |dos_t - sum_orb ldos| {worst:.3e}");
+    assert!(worst <= 1e-12, "{worst:.3e}");
+    // the poles of the bands (the window of 40 steps resolves them)
+    for (rows, poles) in [(&band0, [-2.5, 1.5]), (&band1, [-1.0, 1.0])] {
+        for pole in poles {
+            let found = peak_near(rows, 2, pole);
+            eprintln!("W3-1: the pole {pole} of a band: {found}");
+            assert!((found - pole).abs() <= DOMEGA, "{pole}: {found}");
+        }
+    }
+    // in the total spectrum the lower pole of the band 1 (`- 1`, the
+    // main lobe of the window is `1.57` wide) outgrows the shoulder of
+    // the pole `- 2.5` of the band 0: the total has no peak there
+    // the stationary free lattice: the Drude row `omega = 0`, `D = K > 0`
+    let optical = read_table(&dir.join("optical_conductivity.txt"));
+    assert_eq!(optical.len(), 129);
+    assert_eq!(optical[0][1], 0.0);
+    assert_eq!(optical[0][2], 0.0);
+    assert!(optical[0][3] > 0.0, "{}", optical[0][3]);
+    // the momentum-resolved spectra need a single orbital
+    for name in ["quasiparticle", "tr_arpes"] {
+        // `tr_arpes` takes an array of probe steps
+        let t = if name == "tr_arpes" { "[50]" } else { "50" };
+        let text = format!(
+            "{TWO_BAND_RING}[observables]\nlist = [\"{name}\"]\n\
+             [observables.{name}]\nt = {t}\n{SPECTRUM_WINDOW}"
+        );
+        let diags = config(&text, &dir, Preset::Default).unwrap_err();
+        assert!(
+            diags.iter().any(|d| d.path == "observables.list.0"
+                && d.message
+                    == format!("{name} needs a single orbital: the model has 2 site-orbitals")),
+            "{name}: {diags:?}"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The Hubbard dimer `t = 2` without interaction at `mu = 0` on the
+/// spectrum grid (the poles of every site at `- 2` and `2`), with the
+/// time-resolved density of states and the quasiparticle rows at
+/// `T = 50`.
+const DIMER_TWO_TIME: &str = "[cluster]\nsites = 2\norbitals = 1\nonsite = [0.0, 0.0]\n\
+                              hopping = [{ i = 0, j = 1, t = 2.0 }]\nu = [0.0, 0.0]\nmu = 0.0\n\
+                              [solver]\nnt = 100\nntau = 128\ntmax = 5.0\nbeta = 5.0\norder = 4\n\
+                              threads = 2\n[observables]\nlist = [\"dos_t\", \"quasiparticle\"]\n\
+                              [observables.dos_t]\nt = [50]\nwindow = 40\nnfft = 256\n\
+                              [observables.quasiparticle]\nt = 50\nwindow = 40\nnfft = 256\n";
+
+/// Case W3-2: `dos_t.txt` of the free dimer, `# t omega A` at `T = 50`,
+/// has its peaks at `- t` and `t` within one frequency spacing.
+#[test]
+fn w3_2_dimer_dos_t_peaks_at_the_poles() {
+    let dir = scratch("w3-dimer");
+    execute(&cluster_config(DIMER_TWO_TIME, &dir).unwrap(), &mut |_| {}).unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.join("dos_t.txt"))
+            .unwrap()
+            .lines()
+            .next(),
+        Some("# t omega A")
+    );
+    let rows = read_table(&dir.join("dos_t.txt"));
+    assert_eq!(rows.len(), 256);
+    assert!(rows.iter().all(|row| row.len() == 3 && row[0] == 2.5));
+    let (mut low, mut high) = ((f64::NAN, f64::NEG_INFINITY), (f64::NAN, f64::NEG_INFINITY));
+    for row in &rows {
+        let best = if row[1] < 0.0 { &mut low } else { &mut high };
+        if row[2] > best.1 {
+            *best = (row[1], row[2]);
+        }
+    }
+    eprintln!("W3-2: dos_t peaks at {} and {}", low.0, high.0);
+    assert!((low.0 + 2.0).abs() <= DOMEGA, "{}", low.0);
+    assert!((high.0 - 2.0).abs() <= DOMEGA, "{}", high.0);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case W3-3: `quasiparticle.txt` of the cluster is `# t site eps height
+/// Z ReSigma ImSigma`, one row per site-orbital at the probe step; the
+/// free dimer has `Z = 1`, no self-energy, and the peak of its local
+/// spectrum at a pole `+- t`.
+#[test]
+fn w3_3_dimer_quasiparticle_rows() {
+    let dir = scratch("w3-quasiparticle");
+    execute(&cluster_config(DIMER_TWO_TIME, &dir).unwrap(), &mut |_| {}).unwrap();
+    let text = fs::read_to_string(dir.join("quasiparticle.txt")).unwrap();
+    assert_eq!(
+        text.lines().next(),
+        Some("# t site eps height Z ReSigma ImSigma")
+    );
+    let rows = read_table(&dir.join("quasiparticle.txt"));
+    assert_eq!(rows.len(), 2);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row.len(), 7);
+        assert_eq!(row[0], 2.5);
+        assert_eq!(row[1], i as f64);
+        eprintln!(
+            "W3-3: site {i}: eps {}, height {}, Z {}, ReSigma {}, ImSigma {}",
+            row[2], row[3], row[4], row[5], row[6]
+        );
+        assert!((row[2].abs() - 2.0).abs() <= DOMEGA, "{}", row[2]);
+        assert!(row[3] > 0.0);
+        assert!((row[4] - 1.0).abs() <= 1e-15, "{}", row[4]);
+        assert!(
+            row[5].abs() <= 1e-15 && row[6].abs() <= 1e-15,
+            "{} {}",
+            row[5],
+            row[6]
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// --- W4: the quantities computed but not written ---
+
+/// Case W4a: `density.txt` of a Holstein run carries the occupation of
+/// every k point before the one of the cell, as the file of the `lattice`
+/// table (the k points unweighted, their mean the cell); for the free
+/// electrons of `FREE_PHONONS` (`g = 0`) they are `2 f (eps_k - mu)`
+/// with `eps_k - mu = - 3, - 1, 1, - 1` (the Matsubara grid of 24
+/// intervals leaves the quadrature error, measured).
+#[test]
+fn w4a_holstein_density_carries_the_k_points() {
+    let dir = scratch("w4a-density");
+    let config = config_model(FREE_PHONONS, &dir, Model::Holstein, Preset::Default).unwrap();
+    execute(&config, &mut |_| {}).unwrap();
+    let text = fs::read_to_string(dir.join("density.txt")).unwrap();
+    assert_eq!(text.lines().next(), Some("# t n_k0 n_k1 n_k2 n_k3 n_cell"));
+    let rows = read_table(&dir.join("density.txt"));
+    assert_eq!(rows.len(), 21);
+    let f = |eps: f64| 1.0 / (1.0 + (5.0 * eps).exp());
+    let (mut sum, mut free) = (0.0f64, 0.0f64);
+    for (k, row) in rows.iter().enumerate() {
+        assert_eq!(row.len(), 6);
+        assert!((row[0] - k as f64 * 0.05).abs() <= 1e-12);
+        let n_k: f64 = row[1..5].iter().sum::<f64>() / 4.0;
+        sum = sum.max((n_k - row[5]).abs());
+        for (q, eps) in [-3.0, -1.0, 1.0, -1.0].into_iter().enumerate() {
+            free = free.max((row[1 + q] - 2.0 * f(eps)).abs());
+        }
+    }
+    eprintln!("W4a: |mean_k n_k - n_cell| {sum:.3e}, |n_k - 2 f (eps_k - mu)| {free:.3e}");
+    assert!(sum <= 1e-12, "{sum:.3e}");
+    assert!(free <= 2e-4, "{free:.3e}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case W4b: `phonon_fluctuation.txt` is `# t q x2 p2`, the four modes at
+/// every step; the phonon number of the second moments of a row is the
+/// `n_ph (q)` of `phonon_occupation.txt` of the same step and mode, and
+/// for the free phonons `n_B (Omega_q)`.
+#[test]
+fn w4b_phonon_fluctuation_matches_the_occupation() {
+    let dir = scratch("w4b-fluctuation");
+    let text = FREE_PHONONS.replace(
+        "\"phonon_occupation\"]",
+        "\"phonon_occupation\", \"phonon_fluctuation\"]",
+    );
+    let config = config_model(&text, &dir, Model::Holstein, Preset::Default).unwrap();
+    execute(&config, &mut |_| {}).unwrap();
+    let text = fs::read_to_string(dir.join("phonon_fluctuation.txt")).unwrap();
+    assert_eq!(text.lines().next(), Some("# t q x2 p2"));
+    let rows = read_table(&dir.join("phonon_fluctuation.txt"));
+    let modes = read_table(&dir.join("phonon_occupation.txt"));
+    assert_eq!(rows.len(), 4 * 21);
+    assert_eq!(modes.len(), rows.len());
+    let (mut same, mut bose) = (0.0f64, 0.0f64);
+    for (row, mode) in rows.iter().zip(&modes) {
+        assert_eq!(row.len(), 4);
+        assert_eq!(row[0], mode[0]);
+        assert_eq!(row[1], mode[1]);
+        let number = phonon_number(row[2], row[3]);
+        same = same.max((number - mode[2]).abs());
+        let n_b = 1.0 / ((5.0 * OMEGA[row[1] as usize]).exp() - 1.0);
+        bose = bose.max((number - n_b).abs());
+    }
+    eprintln!("W4b: |phonon_number (x2, p2) - n_ph (q)| {same:.3e}, |n_ph (q) - n_B| {bose:.3e}");
+    assert!(same <= 1e-12, "{same:.3e}");
+    assert!(bose <= 1e-5, "{bose:.3e}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case W4c: `fdt_temperature` writes `fdt_peaks.txt` next to `fdt.txt`:
+/// `# t eps height occupation`, the maxima of the diagonal elements of
+/// the spectra of every probe step with the occupation of the lesser
+/// component there; on the free ring of `FDT_RING` each probe step has
+/// its four peaks (one per `(k, spin)` block), all with an occupation
+/// between 0 and 1, and the report lists `fdt.txt` then `fdt_peaks.txt`.
+#[test]
+fn w4c_fdt_peaks_file() {
+    let dir = scratch("w4c-fdt-peaks");
+    let ring = config(FDT_RING, &dir, Preset::Default).unwrap();
+    let report = execute(&ring, &mut |_| {}).unwrap();
+    let fit = report.files.iter().position(|f| f == "fdt.txt").unwrap();
+    assert_eq!(report.files[fit + 1], "fdt_peaks.txt");
+    let text = fs::read_to_string(dir.join("fdt_peaks.txt")).unwrap();
+    assert_eq!(text.lines().next(), Some("# t eps height occupation"));
+    let rows = read_table(&dir.join("fdt_peaks.txt"));
+    for row in read_table(&dir.join("fdt.txt")) {
+        let peaks: Vec<&Vec<f64>> = rows.iter().filter(|r| r[0] == row[0]).collect();
+        eprintln!("W4c: T {}: {} peaks, n_fit {}", row[0], peaks.len(), row[3]);
+        assert_eq!(peaks.len(), row[3] as usize);
+        assert!(
+            peaks
+                .iter()
+                .all(|r| r[1].abs() <= 1.0 && r[2] > 0.0 && (0.0..=1.0).contains(&r[3]))
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The Hubbard dimer `t = 1` at `mu = 1` without interaction, at
+/// Hartree-Fock, on the grid of 20 steps and 128 Matsubara intervals at
+/// the order 4, with `energy_terms`: the free reference (the levels
+/// `- 1` and `1` at `mu = 1`).
+const W4_DIMER: &str = "[cluster]\nsites = 2\nhopping = [{ i = 0, j = 1, t = 1.0 }]\n\
+                        u = [0.0, 0.0]\nmu = 1.0\n[solver]\nnt = 20\nntau = 128\n\
+                        tmax = 1.0\nbeta = 5.0\norder = 4\nthreads = 2\n\
+                        [observables]\nlist = [\"energy_terms\"]\n";
+
+/// The free ring of two cells with the hopping `- 0.25` at `mu = 0` (the
+/// poles `- 1 / 2` and `1 / 2`, unsaturated at `beta = 5`; the pole
+/// `- 2.5` of the hopping `- 1` is saturated, `1 - f = 4e-6`, and its
+/// occupation drifts by `2.4e-4` at the first propagated step at the
+/// second order), on the grid of 20 steps and 128 Matsubara intervals at
+/// the order 4, with `energy_terms`.
+const W4_FREE_RING: &str = "[lattice]\nnk = [2]\n\
+                            hopping = [{ oi = 0, oj = 0, r = [1], t = -0.25 }]\nmu = 0.0\n\
+                            [solver]\nnt = 20\nntau = 128\ntmax = 1.0\nbeta = 5.0\norder = 4\n\
+                            threads = 2\n[observables]\nlist = [\"energy_terms\"]\n";
+
+/// The ring of two cells with the hopping `- 1` and the on-site `U = 1`
+/// at `mu = 0.5`, at Hartree-Fock, on the same grid, with `energy_terms`.
+const W4_HF_RING: &str = "[lattice]\nnk = [2]\n\
+                          hopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\nu = [1.0]\n\
+                          mu = 0.5\n[solver]\nnt = 20\nntau = 128\ntmax = 1.0\nbeta = 5.0\n\
+                          order = 4\nthreads = 2\n[observables]\nlist = [\"energy_terms\"]\n";
+
+/// The largest difference, over the steps, between the sum of the kinetic
+/// rows `kinetic` of a step and the column before `column` of
+/// `energy.txt`, and the largest absolute violation of
+/// `e_h + e_corr = e_pot` against the column `column` (`e_pot` of the
+/// electron tables, `e_U` of Hubbard-Holstein).
+fn energy_terms_gap(dir: &Path, kinetic: &str, column: usize) -> (f64, f64) {
+    let kinetic = read_table(&dir.join(kinetic));
+    let split = read_table(&dir.join("energy_split.txt"));
+    let energy = read_table(&dir.join("energy.txt"));
+    assert!(kinetic.len().is_multiple_of(energy.len()));
+    assert_eq!(split.len(), energy.len());
+    let per_step = kinetic.len() / energy.len();
+    let (mut sum, mut total) = (0.0f64, 0.0f64);
+    for (k, row) in energy.iter().enumerate() {
+        assert_eq!(row[0], split[k][0]);
+        assert_eq!(row[0], kinetic[k * per_step][0]);
+        let e: f64 = kinetic[k * per_step..(k + 1) * per_step]
+            .iter()
+            .map(|r| r[2])
+            .sum();
+        sum = sum.max((e - row[column - 1]).abs());
+        total = total.max((split[k][1] + split[k][2] - row[column]).abs());
+    }
+    (sum, total)
+}
+
+/// The largest absolute correlation part of `energy_split.txt`.
+fn largest_correlation(dir: &Path) -> f64 {
+    read_table(&dir.join("energy_split.txt"))
+        .iter()
+        .map(|r| r[2].abs())
+        .fold(0.0, f64::max)
+}
+
+/// Case W4e-1 (free limit, cluster): on the free dimer `kinetic_site.txt`
+/// (`# t site e_kin`) carries the kinetic energy per site,
+/// `E_kin / 2 = f (0) - f (- 2)` (to the drift of the free propagation of
+/// the dense block, `2e-6` per particle on this grid), the site sum is
+/// the kinetic energy of `energy.txt` and the split of the vanishing
+/// potential energy is zero; the report lists the kinetic file then
+/// `energy_split.txt`.
+#[test]
+fn w4e_1_free_dimer_energy_terms() {
+    let dir = scratch("w4e-free-dimer");
+    let report = execute(&cluster_config(W4_DIMER, &dir).unwrap(), &mut |_| {}).unwrap();
+    let kinetic = report
+        .files
+        .iter()
+        .position(|f| f == "kinetic_site.txt")
+        .unwrap();
+    assert_eq!(report.files[kinetic + 1], "energy_split.txt");
+    assert_eq!(
+        fs::read_to_string(dir.join("kinetic_site.txt"))
+            .unwrap()
+            .lines()
+            .next(),
+        Some("# t site e_kin")
+    );
+    let (sum, total) = energy_terms_gap(&dir, "kinetic_site.txt", 2);
+    let f = |eps: f64| 1.0 / (1.0 + (5.0 * eps).exp());
+    let want = f(0.0) - f(-2.0);
+    let mut free = 0.0f64;
+    for (k, row) in read_table(&dir.join("kinetic_site.txt")).iter().enumerate() {
+        assert_eq!(row.len(), 3);
+        assert_eq!(row[1], (k % 2) as f64);
+        free = free.max((row[2] - want).abs());
+    }
+    let corr = largest_correlation(&dir);
+    eprintln!(
+        "W4e-1: |e_kin (site) - E_kin / 2| {free:.3e}, |sum_site e_kin - e_kin| {sum:.3e}, |e_h + e_corr - e_pot| {total:.3e}, max |e_corr| {corr:.3e}"
+    );
+    assert!(free <= 1e-5, "{free:.3e}");
+    assert!(sum <= 1e-12 && total <= 1e-12);
+    assert_eq!(corr, 0.0);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case W4e-2 (the split sums back, cluster): on the quenched dimer of
+/// N3-1 (second Born, `U: 0 -> 1`) the site sum of `kinetic_site.txt`
+/// is the kinetic energy and `e_h + e_corr` the potential energy of
+/// `energy.txt` at every step, with a non-zero correlation part.
+#[test]
+fn w4e_2_quenched_dimer_split_sums_to_the_potential_energy() {
+    let dir = scratch("w4e-quenched-dimer");
+    let text = dimer_quench(1.0, 5.0).replace(
+        "\"double_occupancy_total\"]",
+        "\"double_occupancy_total\", \"energy_terms\"]",
+    );
+    execute(&cluster_config(&text, &dir).unwrap(), &mut |_| {}).unwrap();
+    let (sum, total) = energy_terms_gap(&dir, "kinetic_site.txt", 2);
+    let corr = largest_correlation(&dir);
+    eprintln!(
+        "W4e-2: |sum_site e_kin - e_kin| {sum:.3e}, |e_h + e_corr - e_pot| {total:.3e}, max |e_corr| {corr:.3e}"
+    );
+    assert!(sum <= 1e-12 && total <= 1e-12);
+    assert!(corr > 1e-6, "{corr:.3e}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case W4e-3 (lattice): on the free ring `kinetic_k.txt` (`# t k e_kin`)
+/// carries `e_kin (k) = f (eps_k) eps_k` (`eps_k = - 1 / 2, 1 / 2` at
+/// `mu = 0`, within the propagation error of the run) and the split is
+/// zero; at Hartree-Fock (`U = 1`) the correlation part vanishes, `e_h`
+/// is the potential energy and the k sum the kinetic energy at every
+/// step.
+#[test]
+fn w4e_3_ring_from_free_to_hartree_fock() {
+    for (text, free_run, name) in [
+        (W4_FREE_RING, true, "w4e-free-ring"),
+        (W4_HF_RING, false, "w4e-hf-ring"),
+    ] {
+        let dir = scratch(name);
+        execute(&config(text, &dir, Preset::Default).unwrap(), &mut |_| {}).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("kinetic_k.txt"))
+                .unwrap()
+                .lines()
+                .next(),
+            Some("# t k e_kin")
+        );
+        let (sum, total) = energy_terms_gap(&dir, "kinetic_k.txt", 2);
+        let f = |eps: f64| 1.0 / (1.0 + (5.0 * eps).exp());
+        let mut free = 0.0f64;
+        if free_run {
+            for row in read_table(&dir.join("kinetic_k.txt")) {
+                assert_eq!(row.len(), 3);
+                let eps = if row[1] == 0.0 { -0.5 } else { 0.5 };
+                free = free.max((row[2] - f(eps) * eps).abs());
+            }
+        }
+        let corr = largest_correlation(&dir);
+        eprintln!(
+            "W4e-3 ({name}): |sum_k e_kin - e_kin| {sum:.3e}, |e_h + e_corr - e_pot| {total:.3e}, |e_kin (k) - f eps_k| {free:.3e}, max |e_corr| {corr:.3e}"
+        );
+        assert!(sum <= 1e-12 && total <= 1e-12);
+        if free_run {
+            assert!(free <= 1e-8, "{free:.3e}");
+            assert_eq!(corr, 0.0);
+        } else {
+            assert!(corr <= 1e-14, "{corr:.3e}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// Case W4e-4 (Hubbard-Holstein and Kanamori): the split of
+/// Hubbard-Holstein is the electronic one, `e_h + e_corr = e_U` of
+/// `energy.txt`, and the k sum is `e_0`; on a Kanamori cluster at
+/// Hartree-Fock the correlation part vanishes and `e_h` is the potential
+/// energy.
+#[test]
+fn w4e_4_hubbard_holstein_and_kanamori() {
+    let dir = scratch("w4e-hubbard-holstein");
+    let text = HUBBARD_HOLSTEIN_RING.replace(
+        "\"phonon_occupation\"]",
+        "\"phonon_occupation\", \"energy_terms\"]",
+    );
+    execute(
+        &config_model(&text, &dir, Model::HubbardHolstein, Preset::Default).unwrap(),
+        &mut |_| {},
+    )
+    .unwrap();
+    let (sum, total) = energy_terms_gap(&dir, "kinetic_k.txt", 2);
+    let corr = largest_correlation(&dir);
+    eprintln!(
+        "W4e-4: Hubbard-Holstein |sum_k e_kin - e_0| {sum:.3e}, |e_h + e_corr - e_U| {total:.3e}, max |e_corr| {corr:.3e}"
+    );
+    assert!(sum <= 1e-12 && total <= 1e-12);
+    assert!(corr > 1e-6, "{corr:.3e}");
+    let _ = fs::remove_dir_all(&dir);
+    let dir = scratch("w4e-kanamori");
+    let text = "[kanamori]\n[solver]\nnt = 10\nntau = 16\ntmax = 0.5\nbeta = 5.0\n\
+                order = 2\n[observables]\nlist = [\"energy_terms\"]\n";
+    execute(
+        &config_model(text, &dir, Model::Kanamori, Preset::Default).unwrap(),
+        &mut |_| {},
+    )
+    .unwrap();
+    let (sum, total) = energy_terms_gap(&dir, "kinetic_site.txt", 2);
+    let corr = largest_correlation(&dir);
+    eprintln!(
+        "W4e-4: Kanamori |sum_site e_kin - e_kin| {sum:.3e}, |e_h + e_corr - e_pot| {total:.3e}, max |e_corr| {corr:.3e}"
+    );
+    assert!(sum <= 1e-12 && total <= 1e-12);
+    assert!(corr <= 1e-14, "{corr:.3e}");
+    let _ = fs::remove_dir_all(&dir);
+}

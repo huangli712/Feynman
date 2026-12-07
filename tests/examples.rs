@@ -51,6 +51,35 @@ const COMPONENTS: [&str; 6] = [
     "g_k0_s0_00_lmix.dat",
 ];
 
+/// The files of the observables of `[observables]`: their lengths are
+/// those of the observables, not `nt + 1`.
+const OBSERVABLES: [&str; 3] = [
+    "spin_density.txt",
+    "double_occupancy.txt",
+    "momentum_density.txt",
+];
+
+/// The files of the spectroscopic observables of `[observables]`: their
+/// lengths are those of the observables, not `nt + 1`.
+const SPECTRA: [&str; 3] = ["ldos.txt", "dos.txt", "quasiparticle.txt"];
+
+/// The files of the time-resolved spectral function of `[observables]`:
+/// its length is that of the observable, not `nt + 1`.
+const TR_ARPES: [&str; 1] = ["tr_arpes.txt"];
+
+/// The file of the optical conductivity of `[observables]`: its length
+/// is the number of the positive frequencies times the probe steps, not
+/// `nt + 1`.
+const OPTICAL: [&str; 1] = ["optical_conductivity.txt"];
+
+/// The file of the phonon occupation of `[observables]`: its length is
+/// `(nt + 1)` times the number of the modes, not `nt + 1`.
+const PHONON_OCCUPATION: [&str; 1] = ["phonon_occupation.txt"];
+
+/// The file of the phonon spectrum of `[observables]`: its length is the
+/// padded length times the number of the modes, not `nt + 1`.
+const PHONON_SPECTRUM: [&str; 1] = ["phonon_spectrum.txt"];
+
 /// One example of the quick preset.
 struct Example {
     /// The subcommand.
@@ -85,12 +114,16 @@ struct Example {
 /// quick profile (the release build reproduces the numbers to rounding):
 /// cluster-hf 5.6e-7 / 1.4e-6, cluster-2b 2.2e-6 / 5.2e-6, cluster-gw
 /// 2.4e-6 / 4.2e-6, cluster-tpp 5.2e-6 / 7.5e-6, cluster-tph 4.9e-6 /
-/// 5.9e-6, kanamori-hf 5e-15 / 7e-15, kanamori-2b 6.4e-6 / 4.0e-4,
-/// kanamori-tpp 3.7e-5 / 2.2e-4, lattice-hf 3.8e-6 / 1.1e-5, lattice-2b 3.2e-5 / 6.1e-5, lattice-gw
+/// 5.9e-6, cluster-flex 6.4e-6 / 8.0e-6, cluster-toa 8.3e-7 / 3.4e-6, kanamori-hf 5e-15 /
+/// 7e-15, kanamori-2b 6.4e-6 / 4.0e-4,
+/// kanamori-tpp 3.7e-5 / 2.2e-4, kanamori-toa 3.6e-9 / 3.6e-9, lattice-hf 3.8e-6 / 1.1e-5, lattice-2b 3.2e-5 / 6.1e-5, lattice-gw
 /// 3.4e-5 / 5.9e-5, lattice-gw-pulse 9.0e-6 / 1.0e-2 (the energy changes
 /// by the work of the field), lattice-tpp 6.1e-5 / 6.3e-5, lattice-tph 6.1e-5 /
-/// 6.3e-5, holstein-migdal 9.1e-4 / 3.5e-3, hubbard-holstein 6.8e-4 /
-/// 2.3e-3; lattice-oneshot 7.1e-2 / 3.2e-2 (the one-shot mode is not
+/// 6.3e-5, lattice-toa 3.2e-5 / 6.1e-5, lattice-flex 3.8e-5 / 6.9e-5,
+/// holstein-migdal 9.1e-4 / 3.5e-3,
+/// hubbard-holstein 6.8e-4 /
+/// 2.3e-3, hubbard-holstein-cross 6.7e-4 / 2.3e-3, holstein-observables 1.5e-5 / 3.2e-5, lattice-optical 3.2e-5 /
+/// 6.1e-5; lattice-oneshot 7.1e-2 / 3.2e-2 (the one-shot mode is not
 /// conserving: the self-energy is evaluated on the free propagator, so
 /// the drifts are large by design).
 fn examples() -> Vec<Example> {
@@ -162,6 +195,28 @@ fn examples() -> Vec<Example> {
             2e-5,
         ),
         e(
+            "cluster",
+            "cluster-flex",
+            "flex",
+            "self-consistent",
+            CLUSTER.to_vec(),
+            41,
+            3.0,
+            1.5e-5,
+            2e-5,
+        ),
+        e(
+            "cluster",
+            "cluster-toa",
+            "toa",
+            "self-consistent",
+            CLUSTER.to_vec(),
+            41,
+            3.0,
+            1e-5,
+            2e-5,
+        ),
+        e(
             "kanamori",
             "kanamori-hf",
             "hf",
@@ -193,6 +248,17 @@ fn examples() -> Vec<Example> {
             1.6674127474,
             1e-4,
             1e-3,
+        ),
+        e(
+            "kanamori",
+            "kanamori-toa",
+            "toa",
+            "self-consistent",
+            CLUSTER.to_vec(),
+            11,
+            2.0086249338,
+            1e-7,
+            1e-7,
         ),
         e(
             "lattice",
@@ -262,6 +328,28 @@ fn examples() -> Vec<Example> {
             2e-4,
         ),
         e(
+            "lattice",
+            "lattice-toa",
+            "toa",
+            "self-consistent",
+            LATTICE.to_vec(),
+            21,
+            1.0,
+            1e-4,
+            2e-4,
+        ),
+        e(
+            "lattice",
+            "lattice-flex",
+            "flex",
+            "self-consistent",
+            LATTICE.to_vec(),
+            21,
+            1.3749886505,
+            1e-4,
+            2e-4,
+        ),
+        e(
             "holstein",
             "holstein-migdal",
             "migdal",
@@ -284,6 +372,17 @@ fn examples() -> Vec<Example> {
             1e-2,
         ),
         e(
+            "hubbard-holstein",
+            "hubbard-holstein-cross",
+            "2b+migdal+cross",
+            "self-consistent",
+            PHONON.to_vec(),
+            21,
+            0.6248893911,
+            3e-3,
+            1e-2,
+        ),
+        e(
             "lattice",
             "lattice-oneshot",
             "2b",
@@ -293,6 +392,66 @@ fn examples() -> Vec<Example> {
             1.0,
             0.2,
             0.1,
+        ),
+        e(
+            "lattice",
+            "lattice-observables",
+            "2b",
+            "self-consistent",
+            [LATTICE.as_slice(), OBSERVABLES.as_slice()].concat(),
+            21,
+            1.0,
+            1e-4,
+            2e-4,
+        ),
+        e(
+            "lattice",
+            "lattice-quasiparticle",
+            "2b",
+            "self-consistent",
+            [LATTICE.as_slice(), SPECTRA.as_slice()].concat(),
+            21,
+            1.0,
+            1e-4,
+            2e-4,
+        ),
+        e(
+            "lattice",
+            "lattice-tr-arpes",
+            "2b",
+            "self-consistent",
+            [LATTICE.as_slice(), TR_ARPES.as_slice()].concat(),
+            21,
+            1.0,
+            1e-4,
+            2e-4,
+        ),
+        e(
+            "lattice",
+            "lattice-optical",
+            "2b",
+            "self-consistent",
+            [LATTICE.as_slice(), OPTICAL.as_slice()].concat(),
+            21,
+            1.0,
+            1e-4,
+            2e-4,
+        ),
+        e(
+            "holstein",
+            "holstein-observables",
+            "migdal",
+            "self-consistent",
+            [
+                PHONON.as_slice(),
+                PHONON_OCCUPATION.as_slice(),
+                PHONON_SPECTRUM.as_slice(),
+            ]
+            .concat(),
+            21,
+            1.5009530053,
+            3e-5,
+            6e-5,
         ),
     ]
 }
@@ -416,8 +575,16 @@ fn e1_examples_of_the_quick_preset() {
             assert!(header.starts_with("# "), "{file}: {header:?}");
             let columns = header.split_whitespace().count() - 1;
             let rows: Vec<&str> = lines.collect();
-            // the component tables of an element have their own lengths
-            if file.ends_with(".txt") {
+            // the component tables of an element and the observable
+            // tables have their own lengths
+            if file.ends_with(".txt")
+                && !OBSERVABLES.contains(file)
+                && !SPECTRA.contains(file)
+                && !TR_ARPES.contains(file)
+                && !OPTICAL.contains(file)
+                && !PHONON_OCCUPATION.contains(file)
+                && !PHONON_SPECTRUM.contains(file)
+            {
                 assert_eq!(rows.len(), example.rows, "{file}");
             }
             for row in &rows {

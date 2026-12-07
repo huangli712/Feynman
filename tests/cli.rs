@@ -321,7 +321,9 @@ fn approximation_and_selection_errors() {
     let out = dry(&["cluster", path.as_str()]);
     assert_config_error(
         &out,
-        &["cluster.approximation (line 2): expected one of hf, 2b, gw, tpp, tph, found \"mg\""],
+        &[
+            "cluster.approximation (line 2): expected one of hf, 2b, gw, tpp, tph, flex, toa, found \"mg\"",
+        ],
     );
     let path = scratch(
         "selection-bad",
@@ -331,6 +333,75 @@ fn approximation_and_selection_errors() {
     );
     let out = dry(&["cluster", path.as_str()]);
     assert_config_error(&out, &["output.elements.0.j", "index 2 out of range"]);
+}
+
+/// An approximation that takes the on-site `U` alone with a non-local
+/// `V` bond is a configuration error with the key path and the line (its
+/// constructor would panic), and so are a non-zero `u` of `[holstein]`
+/// and several orbitals per site with FLEX or TOA.
+#[test]
+fn unsupported_combinations_are_configuration_errors() {
+    let path = scratch(
+        "lattice-v",
+        &format!(
+            "[lattice]\napproximation = \"flex\"\nnk = [2]\nu = [1.0]\nv = [{{ oi = 0, oj = 0, r = [1], v = 0.5 }}]{SOLVER}"
+        ),
+    );
+    let out = dry(&["lattice", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "lattice.v (line 5): approximation \"flex\" takes the on-site U alone: the lattice has a non-local V term",
+        ],
+    );
+    let path = scratch(
+        "cluster-v",
+        &format!(
+            "[cluster]\napproximation = \"toa\"\nsites = 2\nu = [1.0, 1.0]\nv = [{{ i = 0, j = 1, v = 0.5 }}]{SOLVER}"
+        ),
+    );
+    let out = dry(&["cluster", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "cluster.v (line 5): approximation \"toa\" takes the on-site U alone: the cluster has a non-local V bond",
+        ],
+    );
+    let path = scratch(
+        "holstein-u",
+        &format!("[holstein]\nnk = [2]\nu = [1.0]\ng = 0.3{SOLVER}"),
+    );
+    let out = dry(&["holstein", path.as_str()]);
+    assert_config_error(
+        &out,
+        &["holstein.u (line 3): approximation \"migdal\" ignores the on-site U"],
+    );
+    let path = scratch(
+        "cluster-orbitals",
+        &format!(
+            "[cluster]\napproximation = \"flex\"\nsites = 2\norbitals = 2\nu = [1.0, 1.0, 1.0, 1.0]{SOLVER}"
+        ),
+    );
+    let out = dry(&["cluster", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "cluster.approximation (line 2): approximation \"flex\" is defined for single-orbital sites alone: the cluster has 2 orbitals per site",
+        ],
+    );
+    let path = scratch(
+        "lattice-orbitals",
+        &format!(
+            "[lattice]\napproximation = \"toa\"\nnk = [2]\norbitals = 2\nu = [1.0, 1.0]{SOLVER}"
+        ),
+    );
+    let out = dry(&["lattice", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "lattice.approximation (line 2): approximation \"toa\" is defined for single-orbital sites alone: the lattice has 2 orbitals per site",
+        ],
+    );
 }
 
 /// `solver.mode` is printed in the summary and is read from the base file.

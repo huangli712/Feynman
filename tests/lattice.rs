@@ -1072,3 +1072,120 @@ fn r15_ladder_approximation_error_tables() {
     fs::write(dir.join("ring-4-equilibrium.txt"), text).unwrap();
     eprintln!("R15: worst |n_approx - n_exact| over the quench {worst:.3e}");
 }
+
+/// The largest difference between the `2 x 2` blocks of `two` (two
+/// site-orbitals on one site) and the scalar blocks of the two
+/// single-orbital runs `one`: the diagonal elements against the blocks
+/// and the off-diagonal elements against zero, in every component.
+fn two_orbital_difference(two: &GreenSet, one: &[&GreenSet; 2]) -> f64 {
+    let mut worst = 0.0f64;
+    for spin in 0..SPIN {
+        let tb = two.get(KPointIdx(0), spin);
+        let ob = |i: usize| one[i].get(KPointIdx(0), spin);
+        let parts = [
+            (tb.mat.raw(), ob(0).mat.raw(), ob(1).mat.raw()),
+            (tb.ret.raw(), ob(0).ret.raw(), ob(1).ret.raw()),
+            (tb.less.raw(), ob(0).less.raw(), ob(1).less.raw()),
+            (tb.lmix.raw(), ob(0).lmix.raw(), ob(1).lmix.raw()),
+        ];
+        for (t, x, y) in parts {
+            assert_eq!(t.len(), 4 * x.len());
+            for (t, (x, y)) in t.as_chunks::<4>().0.iter().zip(x.iter().zip(y)) {
+                worst = worst
+                    .max((t[0] - *x).abs())
+                    .max((t[3] - *y).abs())
+                    .max(t[1].abs())
+                    .max(t[2].abs());
+            }
+        }
+    }
+    worst
+}
+
+/// Case R16: one site with two decoupled orbitals (the bands `-0.3` and
+/// `0.4`, the hoppings `-0.5` and `-0.3` of the ring of `N = 4`, `U`
+/// quenched `0 -> 2` on each orbital) against two single-orbital
+/// lattices: `G` and `Sigma` of HF, 2B and GW of the two-orbital lattice
+/// are block-diagonal with the blocks of the single-orbital runs. The
+/// cell-periodic phases are built by site; with one matrix per basis
+/// position only HF ran, 2B and GW read past it.
+#[test]
+fn r16_two_orbitals_on_one_site_equal_two_single_orbital_sites() {
+    let (nt, ntau, beta, hstep) = (5, 8, 5.0, 0.05);
+    let (u, mu) = (quench_u(), Coupling::constant(0.5));
+    let c = Coupling::constant;
+    let two = Lattice::new(
+        vec![4],
+        vec![vec![1.0]],
+        vec![vec![0.0]],
+        2,
+        vec![c(-0.3), c(0.4)],
+        vec![
+            Term {
+                a: 0,
+                b: 0,
+                r: vec![1],
+                c: c(-0.5),
+            },
+            Term {
+                a: 1,
+                b: 1,
+                r: vec![1],
+                c: c(-0.3),
+            },
+        ],
+        vec![u; 2],
+        vec![],
+        mu,
+    )
+    .unwrap();
+    let single = [(-0.3, -0.5), (0.4, -0.3)].map(|(eps, t)| {
+        Lattice::new(
+            vec![4],
+            vec![vec![1.0]],
+            vec![vec![0.0]],
+            1,
+            vec![c(eps)],
+            vec![Term {
+                a: 0,
+                b: 0,
+                r: vec![1],
+                c: c(t),
+            }],
+            vec![u],
+            vec![],
+            mu,
+        )
+        .unwrap()
+    });
+    let runs = single
+        .each_ref()
+        .map(|l| LatticeRun::with_grid(l, 2, 0.5, nt, ntau, beta, hstep));
+    let run = LatticeRun::with_grid(&two, 2, 0.5, nt, ntau, beta, hstep);
+    let compare = |name: &str,
+                   (gt, st): (&GreenSet, &GreenSet),
+                   (g1, s1): (&GreenSet, &GreenSet),
+                   (g2, s2): (&GreenSet, &GreenSet)| {
+        let (dg, ds) = (
+            two_orbital_difference(gt, &[g1, g2]),
+            two_orbital_difference(st, &[s1, s2]),
+        );
+        eprintln!("R16: {name}: G {dg:.3e}, Sigma {ds:.3e}");
+        assert!(
+            dg <= 1e-12 && ds <= 1e-12,
+            "{name}: G {dg:.3e}, Sigma {ds:.3e}"
+        );
+    };
+    let (gt, st) = run.solve(&mut KPointHartreeFock::new(&two, nt));
+    let (g1, s1) = runs[0].solve(&mut KPointHartreeFock::new(&single[0], nt));
+    let (g2, s2) = runs[1].solve(&mut KPointHartreeFock::new(&single[1], nt));
+    compare("hf", (&gt, &st), (&g1, &s1), (&g2, &s2));
+    let (gt, st) = run.solve(&mut KPointSecondBorn::new(&two, nt, hstep));
+    let (g1, s1) = runs[0].solve(&mut KPointSecondBorn::new(&single[0], nt, hstep));
+    let (g2, s2) = runs[1].solve(&mut KPointSecondBorn::new(&single[1], nt, hstep));
+    compare("2b", (&gt, &st), (&g1, &s1), (&g2, &s2));
+    let (gt, st) = run.solve(&mut KPointGW::new(&two, nt, hstep));
+    let (g1, s1) = runs[0].solve(&mut KPointGW::new(&single[0], nt, hstep));
+    let (g2, s2) = runs[1].solve(&mut KPointGW::new(&single[1], nt, hstep));
+    compare("gw", (&gt, &st), (&g1, &s1), (&g2, &s2));
+}
