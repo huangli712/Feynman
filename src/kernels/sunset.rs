@@ -52,7 +52,11 @@ fn at(blk: &[Complex], d2: usize, x: usize, y: usize) -> Complex {
 /// line `(2, 1)` through the adjoint of the stored components; the
 /// left-mixing row carries the two lines at `(t, tau)` and the third as
 /// the right-mixing line; the Matsubara component the two lines at `tau`
-/// and the third at `beta - tau`.
+/// and the third at `beta - tau`. The values of the two tuples are taken
+/// at the two time arguments of every block, `(tstp, m)` for the retarded
+/// block and `(m, tstp)` for the lesser one, whose first time argument is
+/// the earlier step; the order matters when the two tuples have a
+/// different time dependence.
 pub fn sunset_step(
     tstp: i64,
     c: &mut ContourGreen,
@@ -95,12 +99,17 @@ pub fn sunset_step(
         let c_les = c.less.block_mut(c.less.idx(m, tstp));
         for (k1, t1) in tuples.iter().enumerate() {
             let v1 = values[tstp as usize][k1];
-            if v1 == 0.0 {
+            let v1_les = values[m as usize][k1];
+            if v1 == 0.0 && v1_les == 0.0 {
                 continue;
             }
             for (k2, t2) in tuples.iter().enumerate() {
-                let v = v1 * values[m as usize][k2];
-                if v == 0.0 {
+                // the two tuples at the two time arguments of the blocks:
+                // (tstp, m) for the retarded block, (m, tstp) for the lesser
+                // one, whose first time argument is the earlier step
+                let v_ret = v1 * values[m as usize][k2];
+                let v_les = v1_les * values[tstp as usize][k2];
+                if v_ret == 0.0 && v_les == 0.0 {
                     continue;
                 }
                 // the two lines (1, 2): the lesser at (t_2, t_1) as
@@ -123,10 +132,9 @@ pub fn sunset_step(
                 let xles = les_1 * les_2 * gtr_3;
                 let xles_late = les_1_late * les_2_late * gtr_3_late;
                 let xgtr = gtr_1 * gtr_2 * les_3;
-                let w = weight * Complex::new(v, 0.0);
                 let out = t1.a * d2 + t2.c;
-                c_ret[out] += w * (xgtr - xles_late);
-                c_les[out] += w * xles;
+                c_ret[out] += weight * Complex::new(v_ret, 0.0) * (xgtr - xles_late);
+                c_les[out] += weight * Complex::new(v_les, 0.0) * xles;
             }
         }
     }
@@ -269,7 +277,8 @@ mod tests {
     }
 
     /// The naive loop over the pairs of tuples through the element
-    /// accessors of the library, by the Langreth rules of the kernel.
+    /// accessors of the library, by the Langreth rules of the kernel, the
+    /// values of the tuples at the two time arguments of every block.
     fn reference(
         tstp: i64,
         c: &mut ContourGreen,
@@ -303,8 +312,10 @@ mod tests {
         for m in 0..=tstp {
             for (k1, t1) in tuples.iter().enumerate() {
                 for (k2, t2) in tuples.iter().enumerate() {
-                    let v = values[tstp as usize][k1] * values[m as usize][k2];
-                    let w = weight * Complex::new(v, 0.0);
+                    let w = weight
+                        * Complex::new(values[tstp as usize][k1] * values[m as usize][k2], 0.0);
+                    let w_les = weight
+                        * Complex::new(values[m as usize][k1] * values[tstp as usize][k2], 0.0);
                     let xles = g.get_less(m, tstp, t1.c, t2.a)
                         * g.get_less(m, tstp, t1.d, t2.b)
                         * gtr(tstp, m, t2.d, t1.b);
@@ -317,7 +328,7 @@ mod tests {
                     let old = c.get_ret(tstp, m, t1.a, t2.c);
                     c.set_ret(tstp, m, t1.a, t2.c, old + w * (xgtr - xles_late));
                     let old = c.get_less(m, tstp, t1.a, t2.c);
-                    c.set_less(m, tstp, t1.a, t2.c, old + w * xles);
+                    c.set_less(m, tstp, t1.a, t2.c, old + w_les * xles);
                 }
             }
         }

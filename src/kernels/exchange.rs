@@ -61,6 +61,107 @@ fn at(blk: &[Complex], d2: usize, x: usize, y: usize) -> Complex {
 /// lines at `(t, tau)` and the third as the right-mixing line, the
 /// Matsubara component the two lines at `tau` and the third at
 /// `beta - tau`.
+///
+/// The lines `(p, g)`, `(b, q)` and `(g, b)` are read from `ga`, `gb`
+/// and `gc` (one object in `exchange_step`); the vertex factor of a pair
+/// is `vertex` of the pair and the step records of its block, the first
+/// and the second time argument of a real-time block: the retarded block
+/// `(tstp, m)` and the lesser block `(m, tstp)` take them in the opposite
+/// order, which matters when the two entries of the vertex have a
+/// different time dependence; the step and the
+/// record `initial` of a left-mixing block, the record `initial` twice
+/// in the Matsubara component.
+#[allow(clippy::too_many_arguments)]
+pub fn exchange_with(
+    tstp: i64,
+    c: &mut ContourGreen,
+    ga: &ContourGreen,
+    gb: &ContourGreen,
+    gc: &ContourGreen,
+    pairs: &[Pair],
+    initial: usize,
+    vertex: impl Fn(&Pair, usize, usize) -> Complex,
+    weight: Complex,
+) {
+    let (d2, da, db, dc) = (c.size2, ga.size2, gb.size2, gc.size2);
+    if tstp == MATSUBARA {
+        let ntau = c.ntau as i64;
+        for p in pairs {
+            let v = vertex(p, initial, initial);
+            for m in 0..=ntau {
+                let x = at(ga.mat.block(m as usize), da, p.a1, p.a2)
+                    * at(gb.mat.block(m as usize), db, p.b1, p.b2)
+                    * at(gc.mat.block((ntau - m) as usize), dc, p.a2, p.b1);
+                let blk = c.mat.block_mut(m as usize);
+                blk[p.c1 * d2 + p.c2] += weight * v * x;
+            }
+        }
+        return;
+    }
+    let ntau = c.ntau as i64;
+    for m in 0..=tstp {
+        let les_a = ga.less.block(ga.less.idx(m, tstp));
+        let ret_a = ga.ret.block(ga.ret.idx(tstp, m));
+        let les_b = gb.less.block(gb.less.idx(m, tstp));
+        let ret_b = gb.ret.block(gb.ret.idx(tstp, m));
+        let les_c = gc.less.block(gc.less.idx(m, tstp));
+        let ret_c = gc.ret.block(gc.ret.idx(tstp, m));
+        let c_ret = c.ret.block_mut(c.ret.idx(tstp, m));
+        let c_les = c.less.block_mut(c.less.idx(m, tstp));
+        for p in pairs {
+            // the vertex factor at the two time arguments of the blocks:
+            // (tstp, m) for the retarded block, (m, tstp) for the lesser
+            // one, whose first time argument is the earlier step
+            let v_ret = weight * vertex(p, tstp as usize, m as usize);
+            let v_les = weight * vertex(p, m as usize, tstp as usize);
+            // the two lines (1, 2) as the A line of bubble1: the lesser at
+            // (t_2, t_1) as stored, the lesser at (t_1, t_2) and the greater
+            // at (t_1, t_2) through the adjoint
+            let les_pg = at(les_a, da, p.a1, p.a2);
+            let les_pg_late = -at(les_a, da, p.a2, p.a1).conj();
+            let gtr_pg = at(ret_a, da, p.a1, p.a2) + les_pg_late;
+            let les_bq = at(les_b, db, p.b1, p.b2);
+            let les_bq_late = -at(les_b, db, p.b2, p.b1).conj();
+            let gtr_bq = at(ret_b, db, p.b1, p.b2) + les_bq_late;
+            // the line (2, 1) as the B line of bubble1, read as B[b2, b1]
+            // with (b1, b2) = (b, g): the lesser at (t_2, t_1) as stored,
+            // the greater at (t_1, t_2) as the retarded plus the adjoint lesser
+            let les_gb = at(les_c, dc, p.a2, p.b1);
+            let gtr_gb = at(ret_c, dc, p.a2, p.b1) - at(les_c, dc, p.b1, p.a2).conj();
+            // X^<(t_2, t_1) for the lesser block, X^>(t_1, t_2) - X^<(t_1, t_2)
+            // for the retarded block
+            let xles = les_pg * les_bq * gtr_gb;
+            // X^<(t_1, t_2): the two lines (1, 2) at (t_1, t_2) and the
+            // third as the greater at (t_2, t_1), the adjoint of the stored
+            // lesser of the line (2, 1)
+            let gtr_gb_late = les_gb - at(ret_c, dc, p.b1, p.a2).conj();
+            let xles_late = les_pg_late * les_bq_late * gtr_gb_late;
+            let xgtr = gtr_pg * gtr_bq * les_gb;
+            c_ret[p.c1 * d2 + p.c2] += v_ret * (xgtr - xles_late);
+            c_les[p.c1 * d2 + p.c2] += v_les * xles;
+        }
+    }
+    for m in 0..=ntau {
+        let lmix_a = ga.lmix.block(ga.lmix.idx(tstp, m));
+        let lmix_b = gb.lmix.block(gb.lmix.idx(tstp, m));
+        let rmix_c = gc.lmix.block(gc.lmix.idx(tstp, ntau - m));
+        let c_lmix = c.lmix.block_mut(c.lmix.idx(tstp, m));
+        for p in pairs {
+            let v = vertex(p, tstp as usize, initial);
+            // the right-mixing line G_{g b}(tau, t): the adjoint of the
+            // left-mixing element (b, g) at (t, beta - tau), as bubble1 reads it
+            let x = at(lmix_a, da, p.a1, p.a2)
+                * at(lmix_b, db, p.b1, p.b2)
+                * at(rmix_c, dc, p.b1, p.a2).conj();
+            c_lmix[p.c1 * d2 + p.c2] += weight * v * x;
+        }
+    }
+}
+
+/// The exchange kernel of a per-step vertex record `blocks` (the steps
+/// `0..=nt`, then the initial values), `exchange_with` on one `g` with
+/// the factor `V[p, b]` of the first time argument times `V[q, g]` of
+/// the second.
 pub fn exchange_step(
     tstp: i64,
     c: &mut ContourGreen,
@@ -70,71 +171,19 @@ pub fn exchange_step(
     weight: Complex,
 ) {
     let initial = vertex.len() - 1;
-    let d2 = c.size2;
-    if tstp == MATSUBARA {
-        let ntau = c.ntau as i64;
-        for p in pairs {
-            let v = vertex[initial].get(p.c1, p.b1) * vertex[initial].get(p.c2, p.a2);
-            for m in 0..=ntau {
-                let x = at(g.mat.block(m as usize), d2, p.a1, p.a2)
-                    * at(g.mat.block(m as usize), d2, p.b1, p.b2)
-                    * at(g.mat.block((ntau - m) as usize), d2, p.a2, p.b1);
-                let blk = c.mat.block_mut(m as usize);
-                blk[p.c1 * d2 + p.c2] += weight * v * x;
-            }
-        }
-        return;
-    }
-    let ntau = c.ntau as i64;
-    for m in 0..=tstp {
-        let les = g.less.block(g.less.idx(m, tstp));
-        let ret = g.ret.block(g.ret.idx(tstp, m));
-        let c_ret = c.ret.block_mut(c.ret.idx(tstp, m));
-        let c_les = c.less.block_mut(c.less.idx(m, tstp));
-        for p in pairs {
-            let v = vertex[tstp as usize].get(p.c1, p.b1) * vertex[m as usize].get(p.c2, p.a2);
-            // the two lines (1, 2) as the A line of bubble1: the lesser at
-            // (t_2, t_1) as stored, the lesser at (t_1, t_2) and the greater
-            // at (t_1, t_2) through the adjoint
-            let les_pg = at(les, d2, p.a1, p.a2);
-            let les_pg_late = -at(les, d2, p.a2, p.a1).conj();
-            let gtr_pg = at(ret, d2, p.a1, p.a2) + les_pg_late;
-            let les_bq = at(les, d2, p.b1, p.b2);
-            let les_bq_late = -at(les, d2, p.b2, p.b1).conj();
-            let gtr_bq = at(ret, d2, p.b1, p.b2) + les_bq_late;
-            // the line (2, 1) as the B line of bubble1, read as B[b2, b1]
-            // with (b1, b2) = (b, g): the lesser at (t_2, t_1) as stored,
-            // the greater at (t_1, t_2) as the retarded plus the adjoint lesser
-            let les_gb = at(les, d2, p.a2, p.b1);
-            let gtr_gb = at(ret, d2, p.a2, p.b1) - at(les, d2, p.b1, p.a2).conj();
-            // X^<(t_2, t_1) for the lesser block, X^>(t_1, t_2) - X^<(t_1, t_2)
-            // for the retarded block
-            let xles = les_pg * les_bq * gtr_gb;
-            // X^<(t_1, t_2): the two lines (1, 2) at (t_1, t_2) and the
-            // third as the greater at (t_2, t_1), the adjoint of the stored
-            // lesser of the line (2, 1)
-            let gtr_gb_late = les_gb - at(ret, d2, p.b1, p.a2).conj();
-            let xles_late = les_pg_late * les_bq_late * gtr_gb_late;
-            let xgtr = gtr_pg * gtr_bq * les_gb;
-            let w = weight * v;
-            c_ret[p.c1 * d2 + p.c2] += w * (xgtr - xles_late);
-            c_les[p.c1 * d2 + p.c2] += w * xles;
-        }
-    }
-    for m in 0..=ntau {
-        let lmix = g.lmix.block(g.lmix.idx(tstp, m));
-        let rmix = g.lmix.block(g.lmix.idx(tstp, ntau - m));
-        let c_lmix = c.lmix.block_mut(c.lmix.idx(tstp, m));
-        for p in pairs {
-            let v = vertex[tstp as usize].get(p.c1, p.b1) * vertex[initial].get(p.c2, p.a2);
-            // the right-mixing line G_{g b}(tau, t): the adjoint of the
-            // left-mixing element (b, g) at (t, beta - tau), as bubble1 reads it
-            let x = at(lmix, d2, p.a1, p.a2)
-                * at(lmix, d2, p.b1, p.b2)
-                * at(rmix, d2, p.b1, p.a2).conj();
-            c_lmix[p.c1 * d2 + p.c2] += weight * v * x;
-        }
-    }
+    exchange_with(
+        tstp,
+        c,
+        g,
+        g,
+        g,
+        pairs,
+        initial,
+        |p: &Pair, first: usize, second: usize| {
+            vertex[first].get(p.c1, p.b1) * vertex[second].get(p.c2, p.a2)
+        },
+        weight,
+    );
 }
 
 #[cfg(test)]
@@ -232,7 +281,9 @@ mod tests {
     /// greater there minus the lesser there, whose third line is the
     /// greater at `(t_2, t_1)` (the adjoint of the stored lesser), the
     /// left-mixing row with the third line as the right-mixing `G(tau, t)`,
-    /// and the Matsubara component.
+    /// and the Matsubara component; the vertex factor is taken at the two
+    /// time arguments of every block, `(tstp, m)` for the retarded block
+    /// and `(m, tstp)` for the lesser one.
     fn reference(
         tstp: i64,
         c: &mut ContourGreen,
@@ -264,6 +315,8 @@ mod tests {
         for m in 0..=tstp {
             for p in pairs {
                 let v = vertex[tstp as usize].get(p.c1, p.b1) * vertex[m as usize].get(p.c2, p.a2);
+                let v_les =
+                    vertex[m as usize].get(p.c1, p.b1) * vertex[tstp as usize].get(p.c2, p.a2);
                 let xles = g.get_less(m, tstp, p.a1, p.a2)
                     * g.get_less(m, tstp, p.b1, p.b2)
                     * gtr(tstp, m, p.a2, p.b1);
@@ -279,7 +332,7 @@ mod tests {
                 let old = c.get_ret(tstp, m, p.c1, p.c2);
                 c.set_ret(tstp, m, p.c1, p.c2, old + weight * v * (xgtr - xles_late));
                 let old = c.get_less(m, tstp, p.c1, p.c2);
-                c.set_less(m, tstp, p.c1, p.c2, old + weight * v * xles);
+                c.set_less(m, tstp, p.c1, p.c2, old + weight * v_les * xles);
             }
         }
         for m in 0..=ntau {
@@ -381,6 +434,97 @@ mod tests {
             }
         }
         worst
+    }
+
+    /// Case U5: `exchange_with` reads its three lines from three
+    /// distinct `G` and the vertex factor from the pair and the two step
+    /// records of the block: it equals the naive loop on the free `G` of
+    /// three random hermitian `3 x 3` Hamiltonians, for the Matsubara
+    /// step, the start-up steps and the propagation steps, with a complex
+    /// weight.
+    #[test]
+    fn exchange_with_reads_three_lines() {
+        let (d, nt, ntau) = (3, 4, 4);
+        let mut state = 0x51ed270b2f3c4a69u64;
+        let contour = Contour::new(nt, ntau, d as i64, d as i64, 1.0, 5.0);
+        let free = |state: &mut u64| {
+            let mut h0 = DenseMat::zeros(d);
+            for a in 0..d {
+                for b in a..d {
+                    let z = random(state).scale(0.4);
+                    let z = if a == b { Complex::new(z.re, 0.0) } else { z };
+                    h0.set(a, b, z);
+                    h0.set(b, a, z.conj());
+                }
+            }
+            let mut g = ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO);
+            from_ham(&mut g, 1.0, &h0, 5.0, 1.0 / nt as f64);
+            g
+        };
+        let (ga, gb, gc) = (free(&mut state), free(&mut state), free(&mut state));
+        let pairs = all_pairs(d);
+        let initial = nt as usize + 1;
+        let vertex = |p: &Pair, first: usize, second: usize| {
+            Complex::new(
+                0.2 * (p.c1 + 2 * p.b1) as f64 + 0.1 * first as f64,
+                -0.05 * second as f64,
+            )
+        };
+        let weight = Complex::new(-0.3, 0.2);
+        let gtr = |g: &ContourGreen, x: i64, y: i64, a: usize, b: usize| {
+            g.get_less(x, y, a, b) + g.get_ret(x, y, a, b)
+        };
+        for tstp in [MATSUBARA, 0, 1, 3, nt] {
+            let mut c = ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO);
+            let mut want = ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO);
+            exchange_with(tstp, &mut c, &ga, &gb, &gc, &pairs, initial, vertex, weight);
+            if tstp == MATSUBARA {
+                for p in &pairs {
+                    let v = vertex(p, initial, initial);
+                    for m in 0..=ntau {
+                        let x = ga.get_mat(m, p.a1, p.a2)
+                            * gb.get_mat(m, p.b1, p.b2)
+                            * gc.get_mat(ntau - m, p.a2, p.b1);
+                        let old = want.get_mat(m, p.c1, p.c2);
+                        want.set_mat(m, p.c1, p.c2, old + weight * v * x);
+                    }
+                }
+            } else {
+                for m in 0..=tstp {
+                    for p in &pairs {
+                        let v = vertex(p, tstp as usize, m as usize);
+                        let v_les = vertex(p, m as usize, tstp as usize);
+                        let xles = ga.get_less(m, tstp, p.a1, p.a2)
+                            * gb.get_less(m, tstp, p.b1, p.b2)
+                            * gtr(&gc, tstp, m, p.a2, p.b1);
+                        let xles_late = ga.get_less(tstp, m, p.a1, p.a2)
+                            * gb.get_less(tstp, m, p.b1, p.b2)
+                            * (gc.get_less(m, tstp, p.a2, p.b1)
+                                - gc.get_ret(tstp, m, p.b1, p.a2).conj());
+                        let xgtr = gtr(&ga, tstp, m, p.a1, p.a2)
+                            * gtr(&gb, tstp, m, p.b1, p.b2)
+                            * gc.get_less(m, tstp, p.a2, p.b1);
+                        let old = want.get_ret(tstp, m, p.c1, p.c2);
+                        want.set_ret(tstp, m, p.c1, p.c2, old + weight * v * (xgtr - xles_late));
+                        let old = want.get_less(m, tstp, p.c1, p.c2);
+                        want.set_less(m, tstp, p.c1, p.c2, old + weight * v_les * xles);
+                    }
+                }
+                for m in 0..=ntau {
+                    for p in &pairs {
+                        let v = vertex(p, tstp as usize, initial);
+                        let rmix = gc.get_lmix(tstp, ntau - m, p.b1, p.a2).conj();
+                        let x = ga.get_lmix(tstp, m, p.a1, p.a2)
+                            * gb.get_lmix(tstp, m, p.b1, p.b2)
+                            * rmix;
+                        let old = want.get_lmix(tstp, m, p.c1, p.c2);
+                        want.set_lmix(tstp, m, p.c1, p.c2, old + weight * v * x);
+                    }
+                }
+            }
+            let diff = max_abs_difference(&c, &want, tstp);
+            assert!(diff < 1e-13, "tstp = {tstp}: {diff:.3e}");
+        }
     }
 
     /// The exchange kernel on the two-site dimer of the quick profile is

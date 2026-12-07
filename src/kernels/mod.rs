@@ -26,7 +26,7 @@ pub use bubble::Pair;
 
 pub use bubble::{bubble1_pairs, bubble1_pairs_chunk, bubble1_step};
 pub use bubble::{bubble2_lines_step, bubble2_pairs, bubble2_pairs_chunk, bubble2_step};
-pub use exchange::exchange_step;
+pub use exchange::{exchange_step, exchange_with};
 pub use hadamard::{clear_step, hadamard_step};
 pub use sum::{sum_point_step, sum_step, sum_step_chunk, sum_step_parallel};
 pub use sunset::sunset_step;
