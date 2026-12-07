@@ -26,7 +26,7 @@ use crate::config::value::join_path;
 
 /// The names of the approximations of the `[lattice]` table, the first
 /// being the default.
-pub const LATTICE_APPROXIMATIONS: &[&str] = &["hf", "2b", "gw", "tpp", "tph"];
+pub const LATTICE_APPROXIMATIONS: &[&str] = &["hf", "2b", "gw", "tpp", "tph", "toa", "flex"];
 
 /// One hopping term or one non-local density-density bond of the table.
 #[derive(Clone, Debug, PartialEq)]
@@ -67,8 +67,8 @@ pub struct LatticeSpec {
     /// Points per axis of the k grid.
     pub nk: Vec<usize>,
 
-    /// The approximation: `hf`, `2b`, `gw`, `tpp` or `tph` for the
-    /// `[lattice]` table, `migdal` for `[holstein]` and `2b+migdal` for
+    /// The approximation: `hf`, `2b`, `gw`, `tpp`, `tph`, `toa` or `flex`
+    /// for the `[lattice]` table, `migdal` for `[holstein]` and `2b+migdal` for
     /// `[hubbard-holstein]`; the first name of the table by default.
     pub approximation: String,
 
@@ -434,7 +434,7 @@ fn scalar_or_array(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<V
 }
 
 /// An array of integers; `None` when not an array or an element is invalid.
-fn integer_vector(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Vec<i64>> {
+pub(crate) fn integer_vector(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Vec<i64>> {
     let Value::Array(items) = &entry.value else {
         diags.push(Diag::at(
             path,
@@ -647,7 +647,7 @@ fn float_matrix(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Vec<
 
 /// The `[lattice.field]` table: `e0`, `omega`, `t0` and `width`, every
 /// key required; `None` when not a table or a key is invalid.
-fn pulse_table(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<PulseSpec> {
+pub(crate) fn pulse_table(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<PulseSpec> {
     let Value::Table(table) = &entry.value else {
         diags.push(Diag::at(
             path,

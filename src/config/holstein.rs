@@ -44,8 +44,10 @@ use crate::config::lattice::read_lattice;
 /// The names of the approximations of the `[holstein]` table.
 pub const HOLSTEIN_APPROXIMATIONS: &[&str] = &["migdal"];
 
-/// The names of the approximations of the `[hubbard-holstein]` table.
-pub const HUBBARD_HOLSTEIN_APPROXIMATIONS: &[&str] = &["2b+migdal"];
+/// The names of the approximations of the `[hubbard-holstein]` table:
+/// `2b+migdal` alone, and with the cross diagram of the order `U g^2`
+/// (`src/sigma/cross.rs`).
+pub const HUBBARD_HOLSTEIN_APPROXIMATIONS: &[&str] = &["2b+migdal", "2b+migdal+cross"];
 
 /// The typed `[holstein]` and `[hubbard-holstein]` tables.
 #[derive(Clone, Debug, PartialEq)]

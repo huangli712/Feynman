@@ -16,9 +16,10 @@ use std::thread::available_parallelism;
 
 use kadanoffbaym::io::fmt_g17;
 
-use crate::config::cluster::ClusterSpec;
+use crate::config::cluster::{ClusterSpec, Target};
 use crate::config::holstein::HolsteinSpec;
 use crate::config::lattice::LatticeSpec;
+use crate::config::observables::{ObservableKind, Observables};
 use crate::config::value::{Diag, Entry, Table, Value};
 
 use crate::config::holstein::{HOLSTEIN_APPROXIMATIONS, HUBBARD_HOLSTEIN_APPROXIMATIONS};
@@ -29,6 +30,7 @@ use crate::config::cluster::read_cluster;
 use crate::config::holstein::read_holstein;
 use crate::config::lattice::read_lattice;
 use crate::config::merge::merge;
+use crate::config::observables::read_observables;
 use crate::config::value::join_path;
 
 /// Which preset to apply.
@@ -380,6 +382,9 @@ pub struct Config {
     /// The chemical-potential shift, the phonon keys `g` and `omega`
     /// (`[holstein]` and `[hubbard-holstein]` only).
     pub holstein: Option<HolsteinSpec>,
+
+    /// The typed `[observables]` table; nothing is enabled by default.
+    pub observables: Observables,
 }
 
 impl Config {
@@ -413,7 +418,8 @@ impl Display for Config {
         writeln!(f, "solver.order = {}", s.order)?;
         writeln!(f, "solver.threads = {}", s.threads)?;
         writeln!(f, "solver.mode = {}", s.mode.name())?;
-        writeln!(f, "output.dir = {}", self.output.dir)
+        writeln!(f, "output.dir = {}", self.output.dir)?;
+        self.observables.summary(f)
     }
 }
 
@@ -438,6 +444,8 @@ struct Instance {
     lattice: Option<LatticeSpec>,
 
     holstein: Option<HolsteinSpec>,
+
+    observables: Option<Observables>,
 }
 
 /// Number of threads when neither the file nor the command line says.
@@ -479,9 +487,10 @@ pub fn resolve(
         cluster,
         lattice,
         holstein,
+        observables,
     } = instance;
-    let (Some(mut solver), output, cluster, lattice, holstein) =
-        (solver, output, cluster, lattice, holstein)
+    let (Some(mut solver), output, cluster, lattice, holstein, observables) =
+        (solver, output, cluster, lattice, holstein, observables)
     else {
         return Err(diags);
     };
@@ -505,6 +514,26 @@ pub fn resolve(
         &merged,
         &mut diags,
     );
+    check_approximation(
+        model,
+        cluster.as_ref(),
+        lattice.as_ref(),
+        holstein.as_ref(),
+        &merged,
+        &mut diags,
+    );
+    check_field(cluster.as_ref(), &mut diags);
+    let observables = observables.unwrap_or_default();
+    check_observables(
+        &observables,
+        model,
+        &solver,
+        cluster.as_ref(),
+        lattice.as_ref(),
+        holstein.as_ref(),
+        &merged,
+        &mut diags,
+    );
     if !diags.is_empty() {
         return Err(diags);
     }
@@ -516,6 +545,7 @@ pub fn resolve(
         cluster,
         lattice,
         holstein,
+        observables,
     })
 }
 
@@ -591,6 +621,251 @@ fn check_selection(
                     diags,
                 );
             }
+        }
+    }
+}
+
+/// Checks the enabled observables against the model and the grid of the
+/// merged configuration: the support of the model, the single-orbital
+/// condition, the probe steps (`window <= t <= nt - window`; the probe
+/// steps of the optical response begin at the solver order) and the k
+/// points. The diagnostics point at the lines of the merged values.
+#[allow(clippy::too_many_arguments)]
+fn check_observables(
+    observables: &Observables,
+    model: Model,
+    solver: &Solver,
+    cluster: Option<&ClusterSpec>,
+    lattice: Option<&LatticeSpec>,
+    holstein: Option<&HolsteinSpec>,
+    root: &Table,
+    diags: &mut Vec<Diag>,
+) {
+    let (nk, orbitals) = match lattice.or(holstein.map(|h| &h.lattice)) {
+        Some(spec) => (spec.nk.iter().product(), spec.n_site_orbitals()),
+        None => (1, cluster.map_or(0, |c| 2 * c.n_site_orbitals())),
+    };
+    let table = root.entry("observables").and_then(|e| e.value.as_table());
+    let line_of = |key: &str| table.map_or(0, |t| t.line_of(key));
+    let report = |path: String, line: usize, msg: String, diags: &mut Vec<Diag>| {
+        diags.push(Diag::at(&path, line, msg));
+    };
+    for (n, spec) in observables.list.iter().enumerate() {
+        let name = spec.kind.name();
+        if !spec.kind.supports(model) {
+            report(
+                format!("observables.list.{n}"),
+                line_of("list"),
+                format!("not defined for the {} table", model.name()),
+                diags,
+            );
+            continue;
+        }
+        if spec.kind.needs_single_orbital(model) && orbitals != 1 {
+            report(
+                format!("observables.list.{n}"),
+                line_of("list"),
+                format!("{name} needs a single orbital: the model has {orbitals} site-orbitals"),
+                diags,
+            );
+            continue;
+        }
+        let Some(w) = &spec.wigner else {
+            continue;
+        };
+        let sub_line = |key: &str| {
+            table
+                .and_then(|t| t.entry(name))
+                .and_then(|e| e.value.as_table())
+                .map_or(0, |s| s.line_of(key))
+        };
+        // the segment integral of the optical response starts up on the
+        // solver order: its probe steps begin there
+        let lo = if spec.kind == ObservableKind::OpticalConductivity {
+            w.window.max(solver.order as usize) as i64
+        } else {
+            w.window as i64
+        };
+        let hi = solver.nt - w.window as i64;
+        for (i, &t) in w.t.iter().enumerate() {
+            if !(lo..=hi).contains(&t) {
+                report(
+                    format!("observables.{name}.t.{i}"),
+                    sub_line("t"),
+                    format!("expected an integer in {lo}..={hi}, found {t}"),
+                    diags,
+                );
+            }
+        }
+        for (i, &k) in spec.ks.iter().enumerate() {
+            if k >= nk {
+                report(
+                    format!("observables.{name}.k.{i}"),
+                    sub_line("k"),
+                    format!("k point {k} out of range: the model has {nk} k point(s)"),
+                    diags,
+                );
+            }
+        }
+    }
+}
+
+/// Checks the approximation of the model table against the interaction it
+/// is defined for, on the merged configuration. The approximations that
+/// take the on-site `U` alone (the momentum-space TOA and FLEX; the
+/// cluster FLEX and TOA; the second Born of Hubbard-Holstein) reject a
+/// non-local `V` bond, as their constructors do: the criterion is the one
+/// of `has_v`, the list of bonds after the merge is not empty, a bond of
+/// value zero included. The momentum-space second Born, TPP and TPH take
+/// the bonds (`docs/theory/kpoint_ladder.md`, section 6); TPP and TPH
+/// reject a bond between a site-orbital and itself whose cell vector and
+/// its reverse join the same two cells (`2 r = 0`, the nearest-neighbour
+/// bond of a ring of two sites has no pair basis), on the line of `v`.
+/// Migdal ignores
+/// the on-site `U` and the bonds `V` of `[holstein]`. FLEX and TOA take
+/// single-orbital sites alone, on the cluster and on the lattice (a
+/// basis of several single-orbital sites is taken): reported on the line
+/// of `approximation`. The other diagnostics point at the lines of the
+/// `u` and `v` keys of the merged table.
+#[allow(clippy::too_many_arguments)]
+fn check_approximation(
+    model: Model,
+    cluster: Option<&ClusterSpec>,
+    lattice: Option<&LatticeSpec>,
+    holstein: Option<&HolsteinSpec>,
+    root: &Table,
+    diags: &mut Vec<Diag>,
+) {
+    let table = root.entry(model.name()).and_then(|e| e.value.as_table());
+    let report = |key: &str, msg: String, diags: &mut Vec<Diag>| {
+        let path = join_path(model.name(), key);
+        let line = table.map_or(0, |t| t.line_of(key));
+        if line == 0 {
+            diags.push(Diag::nowhere(&path, msg));
+        } else {
+            diags.push(Diag::at(&path, line, msg));
+        }
+    };
+    // the `V` bonds of a lattice table after the merge
+    let has_v = |spec: &LatticeSpec| {
+        spec.lattice()
+            .map_or(!spec.v.is_empty(), |lattice| lattice.has_v())
+    };
+    if let Some(spec) = lattice
+        && ["toa", "flex"].contains(&spec.approximation.as_str())
+        && has_v(spec)
+    {
+        report(
+            "v",
+            format!(
+                "approximation \"{}\" takes the on-site U alone: the lattice has a non-local V term (hf, gw, 2b, tpp and tph take it)",
+                spec.approximation
+            ),
+            diags,
+        );
+    }
+    // the ladders of a lattice take no bond between a site-orbital and
+    // itself whose cell vector and its reverse join the same two cells (the
+    // nearest-neighbour bond of a ring of two sites): its two oriented
+    // instances are the same pair, which the pair basis would count twice
+    if let Some(spec) = lattice
+        && ["tpp", "tph"].contains(&spec.approximation.as_str())
+        && spec.lattice().is_ok_and(|lattice| {
+            let grid = lattice.grid();
+            lattice.bonds().iter().any(|term| {
+                let back: Vec<i64> = term.r.iter().map(|x| -x).collect();
+                term.a == term.b && grid.multi(grid.index(&term.r)) == grid.multi(grid.index(&back))
+            })
+        })
+    {
+        report(
+            "v",
+            format!(
+                "approximation \"{}\" takes no bond between a site-orbital and itself whose cell vector and its reverse join the same two cells: the ring of two sites has no pair basis (hf, gw and 2b take it)",
+                spec.approximation
+            ),
+            diags,
+        );
+    }
+    if let Some(spec) = cluster
+        && ["flex", "toa"].contains(&spec.approximation.as_str())
+        && !spec.v.is_empty()
+    {
+        report(
+            "v",
+            format!(
+                "approximation \"{}\" takes the on-site U alone: the cluster has a non-local V bond (2b, tpp and tph take it)",
+                spec.approximation
+            ),
+            diags,
+        );
+    }
+    // FLEX and TOA of the cluster table: single-orbital sites alone (the
+    // `[kanamori]` table takes both with several orbitals)
+    if let Some(spec) = cluster
+        && model == Model::Cluster
+        && ["flex", "toa"].contains(&spec.approximation.as_str())
+        && spec.orbitals > 1
+    {
+        report(
+            "approximation",
+            format!(
+                "approximation \"{}\" is defined for single-orbital sites alone: the cluster has {} orbitals per site",
+                spec.approximation, spec.orbitals
+            ),
+            diags,
+        );
+    }
+    if let Some(spec) = lattice
+        && ["toa", "flex"].contains(&spec.approximation.as_str())
+        && spec.orbitals > 1
+    {
+        report(
+            "approximation",
+            format!(
+                "approximation \"{}\" is defined for single-orbital sites alone: the lattice has {} orbitals per site",
+                spec.approximation, spec.orbitals
+            ),
+            diags,
+        );
+    }
+    let Some(spec) = holstein else {
+        return;
+    };
+    // a coupling is non-zero when its base value or the value after its drive is
+    let driven = |base: f64, target: Target| {
+        base != 0.0
+            || spec
+                .lattice
+                .drives
+                .iter()
+                .any(|d| d.target == target && d.v1 != 0.0)
+    };
+    if model == Model::HubbardHolstein && has_v(&spec.lattice) {
+        report(
+            "v",
+            format!(
+                "approximation \"{}\" takes the on-site U alone: the table has a non-local V term",
+                spec.lattice.approximation
+            ),
+            diags,
+        );
+    }
+    if model == Model::Holstein {
+        if (0..spec.lattice.u.len()).any(|i| driven(spec.lattice.u[i], Target::U(i))) {
+            report(
+                "u",
+                "approximation \"migdal\" ignores the on-site U: the key u has no effect (the hubbard-holstein subcommand takes it)".to_string(),
+                diags,
+            );
+        }
+        if (0..spec.lattice.v.len()).any(|k| driven(spec.lattice.v[k].value, Target::V(k))) {
+            report(
+                "v",
+                "approximation \"migdal\" ignores the non-local bonds: the key v has no effect"
+                    .to_string(),
+                diags,
+            );
         }
     }
 }
@@ -695,6 +970,7 @@ fn read_instance(
         cluster: None,
         lattice: None,
         holstein: None,
+        observables: None,
     };
     let mut model_seen = false;
     for entry in &table.entries {
@@ -714,6 +990,9 @@ fn read_instance(
             }
             ("output", Some(output)) => {
                 instance.output = read_output(output, &path, diags);
+            }
+            ("observables", Some(table)) => {
+                instance.observables = read_observables(table, &path, diags);
             }
             (_, Some(table)) if name == model.name() => {
                 match model {
@@ -782,7 +1061,7 @@ fn read_instance(
 }
 
 fn is_schema_table(name: &str, model: Model) -> bool {
-    matches!(name, "solver" | "output") || name == model.name()
+    matches!(name, "solver" | "output" | "observables") || name == model.name()
 }
 
 /// Reads the solver fields; returns them together with the names of the
@@ -1140,6 +1419,21 @@ fn check_grid(solver: &Solver, merged: &Table, diags: &mut Vec<Diag>) {
     }
 }
 
+/// A Peierls pulse of the cluster acts on the hoppings that carry a key
+/// vector `r`: without any, the field would not act and is reported on
+/// the key `cluster.field`.
+fn check_field(cluster: Option<&ClusterSpec>, diags: &mut Vec<Diag>) {
+    if let Some(cluster) = cluster
+        && cluster.field.is_some()
+        && cluster.hopping_r.is_empty()
+    {
+        diags.push(Diag::nowhere(
+            "cluster.field",
+            "a Peierls pulse needs the key vector r of at least one hopping",
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1266,6 +1560,212 @@ mod tests {
                     .any(|d| d.path == format!("{table}.approximation")
                         && d.message.contains("expected one of")),
                 "{table}: {diags:?}"
+            );
+        }
+    }
+
+    /// W6: a Peierls pulse of the cluster without any key vector is
+    /// reported on `cluster.field`; a hopping with `r` takes it.
+    #[test]
+    fn field_without_a_key_vector_is_reported() {
+        let text = "[cluster]\nsites = 2\nhopping = [{ i = 0, j = 1, t = 1.0 }]\n\
+                    [cluster.field]\ne0 = 1.0\nomega = 8.0\nt0 = 1.0\nwidth = 0.5\n";
+        let diags = resolve_as(&format!("{text}{SOLVER_TABLE}"), Model::Cluster).unwrap_err();
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.path == "cluster.field" && d.message.contains("key vector r")),
+            "{diags:?}"
+        );
+        let with_r = text.replace("t = 1.0 }", "t = 1.0, r = [1] }");
+        assert!(resolve_as(&format!("{with_r}{SOLVER_TABLE}"), Model::Cluster).is_ok());
+    }
+
+    /// The approximation of the model table against the interaction it is
+    /// defined for, on the merged configuration: an approximation that
+    /// takes the on-site `U` alone (TOA and FLEX) with a non-local `V`
+    /// bond is reported on the line of `v` (a bond of value zero counts,
+    /// as in the constructors), also when the approximation comes from a
+    /// preset; the approximations that take the bonds (HF, GW, the second
+    /// Born, TPP and TPH) are accepted; TPP and TPH on the nearest-neighbour
+    /// bond of a ring of two sites, which has no pair basis, are reported;
+    /// Migdal with a non-zero `u` or `v` is reported on the line of the
+    /// key; FLEX and TOA with several orbitals per site, and the cross
+    /// diagram of the Hubbard-Holstein table likewise, on the line of
+    /// `approximation`.
+    #[test]
+    fn unsupported_combinations_are_reported() {
+        let bond = "v = [{ oi = 0, oj = 0, r = [1], v = 0.5 }]\n";
+        let lattice_text = |approx: &str, bonds: &str| {
+            format!(
+                "[lattice]\napproximation = \"{approx}\"\nnk = [4]\nu = [1.0]\n{bonds}{SOLVER_TABLE}"
+            )
+        };
+        for approx in ["toa", "flex"] {
+            let diags = resolve_as(&lattice_text(approx, bond), Model::Lattice).unwrap_err();
+            assert!(
+                diags.iter().any(|d| d.path == "lattice.v"
+                    && d.line == Some(5)
+                    && d.message.contains(&format!(
+                        "approximation \"{approx}\" takes the on-site U alone: the lattice has a non-local V term (hf, gw, 2b, tpp and tph take it)"
+                    ))),
+                "{approx}: {diags:?}"
+            );
+        }
+        for approx in ["hf", "gw", "2b", "tpp", "tph"] {
+            let config = resolve_as(&lattice_text(approx, bond), Model::Lattice).unwrap();
+            assert_eq!(config.approximation(), approx);
+        }
+        // the nearest-neighbour bond of a ring of two sites has no pair
+        // basis: TPP and TPH are reported, HF, GW and 2B take it
+        let two_site = |approx: &str| {
+            format!(
+                "[lattice]\napproximation = \"{approx}\"\nnk = [2]\nu = [1.0]\n{bond}{SOLVER_TABLE}"
+            )
+        };
+        for approx in ["tpp", "tph"] {
+            let diags = resolve_as(&two_site(approx), Model::Lattice).unwrap_err();
+            assert!(
+                diags.iter().any(|d| d.path == "lattice.v"
+                    && d.line == Some(5)
+                    && d.message.contains("has no pair basis")),
+                "{approx}: {diags:?}"
+            );
+        }
+        for approx in ["hf", "gw", "2b"] {
+            let config = resolve_as(&two_site(approx), Model::Lattice).unwrap();
+            assert_eq!(config.approximation(), approx);
+        }
+        // a bond of value zero counts, as in the constructors
+        let zero = "v = [{ oi = 0, oj = 0, r = [1], v = 0.0 }]\n";
+        let diags = resolve_as(&lattice_text("toa", zero), Model::Lattice).unwrap_err();
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert_eq!(diags[0].path, "lattice.v");
+        // the approximation of a preset is checked after the merge
+        let text = format!(
+            "{}[profile.quick]\n[profile.quick.lattice]\napproximation = \"flex\"\n",
+            lattice_text("2b", bond)
+        );
+        let diags = resolve_as(&text, Model::Lattice).unwrap_err();
+        assert!(
+            diags.iter().any(|d| d.path == "lattice.v"
+                && d.line == Some(5)
+                && d.message.contains("\"flex\" takes")),
+            "{diags:?}"
+        );
+        let cluster_text = |approx: &str, bonds: &str| {
+            format!(
+                "[cluster]\napproximation = \"{approx}\"\nsites = 2\nu = [1.0, 1.0]\n{bonds}{SOLVER_TABLE}"
+            )
+        };
+        let pair_bond = "v = [{ i = 0, j = 1, v = 0.5 }]\n";
+        for approx in ["flex", "toa"] {
+            let diags = resolve_as(&cluster_text(approx, pair_bond), Model::Cluster).unwrap_err();
+            assert!(
+                diags.iter().any(|d| d.path == "cluster.v"
+                    && d.line == Some(5)
+                    && d.message.contains(&format!(
+                        "approximation \"{approx}\" takes the on-site U alone"
+                    ))),
+                "{approx}: {diags:?}"
+            );
+        }
+        for approx in ["2b", "tpp", "tph"] {
+            let config = resolve_as(&cluster_text(approx, pair_bond), Model::Cluster).unwrap();
+            assert_eq!(config.approximation(), approx);
+        }
+        let text =
+            format!("[hubbard-holstein]\nnk = [2]\nu = [1.0]\n{bond}g = 0.3\n{SOLVER_TABLE}");
+        let diags = resolve_as(&text, Model::HubbardHolstein).unwrap_err();
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert!(
+            diags[0].path == "hubbard-holstein.v"
+                && diags[0].line == Some(4)
+                && diags[0].message.contains("2b+migdal"),
+            "{diags:?}"
+        );
+        let text = format!("[holstein]\nnk = [2]\nu = [1.0]\ng = 0.3\n{SOLVER_TABLE}");
+        let diags = resolve_as(&text, Model::Holstein).unwrap_err();
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert!(
+            diags[0].path == "holstein.u"
+                && diags[0].line == Some(3)
+                && diags[0].message.contains("ignores the on-site U"),
+            "{diags:?}"
+        );
+        let text = format!("[holstein]\nnk = [2]\ng = 0.3\n{bond}{SOLVER_TABLE}");
+        let diags = resolve_as(&text, Model::Holstein).unwrap_err();
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert!(
+            diags[0].path == "holstein.v"
+                && diags[0].line == Some(4)
+                && diags[0].message.contains("ignores the non-local bonds"),
+            "{diags:?}"
+        );
+        // a driven `u` counts; the zero base value without a drive is accepted
+        let text = format!(
+            "[holstein]\nnk = [2]\nu = [0.0]\ng = 0.3\n[[holstein.drive]]\ntarget = \"u.0\"\nv1 = 1.0\nt0 = 0.0\n{SOLVER_TABLE}"
+        );
+        let diags = resolve_as(&text, Model::Holstein).unwrap_err();
+        assert!(diags.iter().any(|d| d.path == "holstein.u"), "{diags:?}");
+        let text = format!("[holstein]\nnk = [2]\nu = [0.0]\ng = 0.3\n{SOLVER_TABLE}");
+        assert_eq!(
+            resolve_as(&text, Model::Holstein).unwrap().approximation(),
+            "migdal"
+        );
+        // FLEX and TOA: single-orbital sites alone
+        let text = format!(
+            "[cluster]\napproximation = \"flex\"\nsites = 2\norbitals = 2\nu = [1.0, 1.0, 1.0, 1.0]\n{SOLVER_TABLE}"
+        );
+        let diags = resolve_as(&text, Model::Cluster).unwrap_err();
+        assert!(
+            diags.iter().any(|d| d.path == "cluster.approximation"
+                && d.line == Some(2)
+                && d.message
+                    .contains("\"flex\" is defined for single-orbital sites alone")),
+            "{diags:?}"
+        );
+        let text = format!(
+            "[lattice]\napproximation = \"toa\"\nnk = [2]\norbitals = 2\nu = [1.0, 1.0]\n{SOLVER_TABLE}"
+        );
+        let diags = resolve_as(&text, Model::Lattice).unwrap_err();
+        assert!(
+            diags.iter().any(|d| d.path == "lattice.approximation"
+                && d.line == Some(2)
+                && d.message
+                    .contains("\"toa\" is defined for single-orbital sites alone")),
+            "{diags:?}"
+        );
+        // a basis of several single-orbital sites is taken by the lattice TOA
+        let text = format!(
+            "[lattice]\napproximation = \"toa\"\nnk = [2]\nbasis = [[0.0], [0.5]]\nu = [1.0, 1.0]\n{SOLVER_TABLE}"
+        );
+        assert_eq!(
+            resolve_as(&text, Model::Lattice).unwrap().approximation(),
+            "toa"
+        );
+        // the Kanamori table takes flex and toa with several orbitals
+        for name in ["flex", "toa"] {
+            let text = format!(
+                "[kanamori]\napproximation = \"{name}\"\nsites = 1\norbitals = 2\nu = [1.0, 1.0]\n{SOLVER_TABLE}"
+            );
+            assert_eq!(
+                resolve_as(&text, Model::Kanamori).unwrap().approximation(),
+                name
+            );
+        }
+        // the cross diagram of the Hubbard-Holstein table takes several
+        // orbitals per site, as `2b+migdal` does (the generalization of
+        // 2026-12-05)
+        for approx in ["2b+migdal", "2b+migdal+cross"] {
+            let text = format!(
+                "[hubbard-holstein]\napproximation = \"{approx}\"\nnk = [2]\norbitals = 2\nu = [1.0, 1.0]\ng = 0.3\n{SOLVER_TABLE}"
+            );
+            assert_eq!(
+                resolve_as(&text, Model::HubbardHolstein)
+                    .unwrap()
+                    .approximation(),
+                approx
             );
         }
     }
@@ -1994,5 +2494,100 @@ mod tests {
         ); // a preset may also repair the grid: order 5 needs ntau >= 6
         let text = "[cluster]\n\n[solver]\nnt = 200\nntau = 201\ntmax = 5.0\nbeta = 10.0\norder = 5\n[profile.quick.solver]\nntau = 6\n";
         assert_eq!(resolve_text(text).unwrap().solver.ntau, 6);
+    }
+
+    /// The `[observables]` table resolves with its parameters and the
+    /// summary lists it; nothing is enabled by default and the empty
+    /// list is allowed.
+    #[test]
+    fn observables_resolve_and_summarize() {
+        let config = ok(MINIMAL);
+        assert!(config.observables.list.is_empty());
+        assert!(!config.to_string().contains("observables"));
+        let text = format!(
+            "{MINIMAL}[observables]\nlist = [\"spin_density\", \"ldos\"]\n\
+             [observables.ldos]\nt = 100\nwindow = 40\nnfft = 512\nomega_max = 8\n"
+        );
+        let config = ok(&text);
+        let names: Vec<&str> = config
+            .observables
+            .list
+            .iter()
+            .map(|spec| spec.kind.name())
+            .collect();
+        assert_eq!(names, ["spin_density", "ldos"]);
+        assert!(config.to_string().ends_with(
+            "output.dir = out\nobservables = spin_density ldos\nobservables.ldos.t = 100\n\
+             observables.ldos.window = 40\nobservables.ldos.nfft = 512\n\
+             observables.ldos.omega_max = 8\n"
+        ));
+        let text = format!("{MINIMAL}[observables]\nlist = []\n");
+        assert!(ok(&text).observables.list.is_empty());
+    }
+
+    /// The checks against the grid and the model: the probe step outside
+    /// the window, an observable of another model, the single-orbital
+    /// condition and a k point out of range, at the lines of the values.
+    #[test]
+    fn observables_range_and_model_errors() {
+        let text = format!(
+            "{MINIMAL}[observables]\nlist = [\"ldos\", \"momentum_density\"]\n\
+             [observables.ldos]\nt = 5\nwindow = 40\nnfft = 128\n"
+        );
+        let texts: Vec<String> = errs(&text).iter().map(|d| d.to_string()).collect();
+        assert_eq!(
+            texts,
+            [
+                "observables.ldos.t.0 (line 12): expected an integer in 40..=160, found 5",
+                "observables.list.1 (line 10): not defined for the cluster table",
+            ]
+        );
+        let two_orbitals = "[lattice]\nnk = [2]\nbasis = [[0.0], [0.5]]\n\
+                           [solver]\nnt = 20\nntau = 8\ntmax = 1.0\nbeta = 5.0\norder = 2\n\
+                           [observables]\nlist = [\"tr_arpes\"]\n[observables.tr_arpes]\n\
+                           t = [10]\nwindow = 4\nnfft = 16\nk = [0, 2]\n";
+        let texts: Vec<String> = resolve_as(two_orbitals, Model::Lattice)
+            .unwrap_err()
+            .iter()
+            .map(|d| d.to_string())
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "observables.list.0 (line 11): tr_arpes needs a single orbital: the model has 2 site-orbitals"
+            ]
+        );
+        let one_orbital = "[lattice]\nnk = [2]\nhopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\n\
+                          [solver]\nnt = 20\nntau = 8\ntmax = 1.0\nbeta = 5.0\norder = 2\n\
+                          [observables]\nlist = [\"tr_arpes\"]\n[observables.tr_arpes]\n\
+                          t = [10]\nwindow = 4\nnfft = 16\nk = [0, 2]\n";
+        let texts: Vec<String> = resolve_as(one_orbital, Model::Lattice)
+            .unwrap_err()
+            .iter()
+            .map(|d| d.to_string())
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "observables.tr_arpes.k.1 (line 16): k point 2 out of range: the model has 2 k point(s)"
+            ]
+        );
+        // the optical response: a probe step that holds the window but
+        // lies below the solver order is rejected
+        let optical = "[lattice]\nnk = [2]\nhopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\n\
+                       [solver]\nnt = 20\nntau = 8\ntmax = 1.0\nbeta = 5.0\norder = 4\n\
+                       [observables]\nlist = [\"optical_conductivity\"]\n\
+                       [observables.optical_conductivity]\nt = [2, 10]\nwindow = 2\nnfft = 16\n";
+        let texts: Vec<String> = resolve_as(optical, Model::Lattice)
+            .unwrap_err()
+            .iter()
+            .map(|d| d.to_string())
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "observables.optical_conductivity.t.0 (line 13): expected an integer in 4..=18, found 2"
+            ]
+        );
     }
 }

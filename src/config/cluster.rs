@@ -20,16 +20,23 @@
 //! orbitals = 1                       # optional, integer >= 1, default 1
 //! onsite = [0.0, 0.0]                # optional, per site-orbital, default 0
 //! hopping = [{ i = 0, j = 1, t = 1.0 }]   # optional, bonds with i < j
+//!                                    #   r = [1]: the key vector of the Peierls phase, optional
 //! u = [2.0, 2.0]                     # optional, per site-orbital, default 0
 //! v = [{ i = 0, j = 1, v = 0.5 }]        # optional, bonds with i < j
 //! mu = 1.0                           # optional, default 0
+//!
+//! [cluster.field]                   # optional: the Peierls pulse, the keys of [lattice.field]
+//! e0 = 1.0                           # required
+//! omega = 8.0                        # required
+//! t0 = 1.0                           # required
+//! width = 0.5                        # required
 //!
 //! [[cluster.drive]]                  # optional, one table per drive
 //! target = "u.0"                     # required: onsite.i | hopping.k | u.i | v.k | mu
 //! v1 = 0.0                           # required, the value after the drive
 //! t0 = 0.0                           # required, the start of the drive
-//! t1 = 0.5                           # required for a ramp, absent for a step
-//! shape = "linear"                   # optional: step (default) | linear | sin2
+//! t1 = 0.5                           # required for a ramp, a pulse or a train, absent for a step
+//! shape = "linear"                   # optional: step (default) | linear | sin2 | pulse | periodic
 //! ```
 //!
 //! Every key is optional, so that the empty table of the P0 minimal input
@@ -39,7 +46,13 @@
 //! full path in the diagnostics; the lengths of `onsite`, `u`, `up` and
 //! `j` and the ranges of the bonds are checked against `sites * orbitals`
 //! of the same table. `[cluster]` does not know `up`, `j` and their two
-//! drive targets: they are reported as unknown keys.
+//! drive targets: they are reported as unknown keys. The shapes `pulse`
+//! (a `sin^2` envelope between `t0` and `t1`, back to the initial value)
+//! and `periodic` (the pulse repeated with the period `t1 - t0`) end at the
+//! initial value. The Peierls pulse `[cluster.field]` acts on the hoppings
+//! that carry a key vector `r` (`Cluster::with_field`,
+//! `docs/theory/lattice.md`, section 2); `[kanamori]` reports `field` as an
+//! unknown key.
 //!
 //! *Remarks* : *Profiles*
 //!
@@ -49,18 +62,20 @@
 //! full after the merge.
 //!
 
+use crate::config::lattice::PulseSpec;
 use crate::config::value::{Diag, Entry, Table, Value};
-use crate::model::{Cluster, ClusterError, Coupling, Drive, DriveShape};
+use crate::model::{Cluster, ClusterError, Coupling, Drive, DriveShape, Pulse};
 
+use crate::config::lattice::{integer_vector, pulse_table};
 use crate::config::value::join_path;
 
 /// The names of the approximations of the `[cluster]` table, the first
 /// being the default.
-pub const CLUSTER_APPROXIMATIONS: &[&str] = &["hf", "2b", "gw", "tpp", "tph"];
+pub const CLUSTER_APPROXIMATIONS: &[&str] = &["hf", "2b", "gw", "tpp", "tph", "flex", "toa"];
 
 /// The names of the approximations of the `[kanamori]` table, the first
 /// being the default.
-pub const KANAMORI_APPROXIMATIONS: &[&str] = &["hf", "2b", "gw", "tpp", "tph"];
+pub const KANAMORI_APPROXIMATIONS: &[&str] = &["hf", "2b", "gw", "tpp", "tph", "flex", "toa"];
 
 /// The coupling a drive acts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,8 +184,8 @@ pub struct ClusterSpec {
     /// Orbitals per site.
     pub orbitals: usize,
 
-    /// The approximation: `hf`, `2b`, `gw`, `tpp` or `tph` (`hf` and `2b`
-    /// for `[kanamori]`); `hf` by default.
+    /// The approximation: `hf`, `2b`, `gw`, `tpp`, `tph`, `flex` or `toa`
+    /// (`hf` to `tph` for `[kanamori]`); `hf` by default.
     pub approximation: String,
 
     /// On-site energies per site-orbital.
@@ -178,6 +193,14 @@ pub struct ClusterSpec {
 
     /// Hoppings `(i, j, t)` with `i < j`, in file order.
     pub hopping: Vec<(usize, usize, f64)>,
+
+    /// The key vectors `r` of the hoppings, in file order; empty without
+    /// any (`[cluster]` and `[kanamori]`).
+    pub hopping_r: Vec<Vec<i64>>,
+
+    /// The Peierls pulse `[cluster.field]`, the keys of `[lattice.field]`
+    /// (`[cluster]` alone).
+    pub field: Option<PulseSpec>,
 
     /// On-site interactions per site-orbital.
     pub u: Vec<f64>,
@@ -232,7 +255,7 @@ impl ClusterSpec {
             .enumerate()
             .map(|(k, (i, j, x))| (*i, *j, driven(*x, Target::V(k))))
             .collect();
-        Cluster::new(
+        let cluster = Cluster::new(
             self.sites,
             self.orbitals,
             onsite,
@@ -241,7 +264,26 @@ impl ClusterSpec {
             v,
             driven(self.mu, Target::Mu),
         )?
-        .with_kanamori(j, up)
+        .with_kanamori(j, up)?;
+        let cluster = if self.hopping_r.is_empty() {
+            cluster
+        } else {
+            cluster.with_bond_vectors(
+                self.hopping_r
+                    .iter()
+                    .map(|r| r.iter().map(|x| *x as f64).collect())
+                    .collect(),
+            )?
+        };
+        Ok(match &self.field {
+            Some(p) => cluster.with_field(Pulse {
+                e0: p.e0,
+                omega: p.omega,
+                t0: p.t0,
+                width: p.width,
+            }),
+            None => cluster,
+        })
     }
 }
 
@@ -251,8 +293,9 @@ impl ClusterSpec {
 /// 1, `onsite`, `u`, `up` and `j` to zeros, `mu` to 0, `approximation` to
 /// `hf`. The Kanamori lists `up` and `j` and their drive targets belong to
 /// the `[kanamori]` table only (`kanamori` set); `[cluster]` reports them as
-/// unknown. The names of the approximation are `hf`, `2b`, `gw`, `tpp` and
-/// `tph`, and `hf` and `2b` for the Kanamori table.
+/// unknown. The names of the approximation are `hf`, `2b`, `gw`, `tpp`,
+/// `tph`, `flex` and `toa` on both tables (`flex` is also an
+/// approximation of the lattice).
 pub fn read_cluster(
     table: &Table,
     path: &str,
@@ -269,6 +312,7 @@ pub fn read_cluster(
     let mut mu = None;
     let mut drives = None;
     let mut approximation = None;
+    let mut field = None;
     // the bonds are read once the sizes are known
     let mut hopping_entry = None;
     let mut v_entry = None;
@@ -297,6 +341,7 @@ pub fn read_cluster(
             "v" => v_entry = Some(entry),
             "mu" => mu = float_value(entry, &key_path, diags),
             "drive" => drives = drive_array(entry, &key_path, kanamori, false, diags),
+            "field" if !kanamori => field = pulse_table(entry, &key_path, diags),
             _ => diags.push(Diag::at(&key_path, entry.line, "unknown key")),
         }
     }
@@ -304,6 +349,7 @@ pub fn read_cluster(
     let n = sites.map(|s| s * orbitals.unwrap_or(1));
     let hopping =
         hopping_entry.and_then(|e| bond_array(e, &join_path(path, "hopping"), "t", n, diags));
+    let hopping_r = hopping_entry.and_then(|e| bond_vectors(e, &join_path(path, "hopping"), diags));
     let v = v_entry.and_then(|e| bond_array(e, &join_path(path, "v"), "v", n, diags));
     for (key, list) in [
         ("onsite", onsite.as_ref()),
@@ -357,6 +403,10 @@ pub fn read_cluster(
         u,
         up,
         j,
+        hopping_r: hopping_r
+            .filter(|r| r.iter().any(|x| !x.is_empty()))
+            .unwrap_or_default(),
+        field,
         v: v.filter(|h| h.iter().all(|(_, j, _)| *j < n))
             .unwrap_or_default(),
         mu: mu.unwrap_or(0.0),
@@ -499,8 +549,9 @@ pub(crate) fn name_value(
 }
 
 /// An array of bonds, each an inline table `{ i, j, x }` with the two
-/// site-orbital indices `i < j` and the value under `value_key`; `None`
-/// when not an array or an element is invalid.
+/// site-orbital indices `i < j` and the value under `value_key`; the
+/// hoppings (`value_key` `t`) may carry the key vector `r` of the Peierls
+/// phase. `None` when not an array or an element is invalid.
 fn bond_array(
     entry: &Entry,
     path: &str,
@@ -532,7 +583,10 @@ fn bond_array(
             continue;
         };
         for sub in &table.entries {
-            let known = sub.key == "i" || sub.key == "j" || sub.key == value_key;
+            let known = sub.key == "i"
+                || sub.key == "j"
+                || sub.key == value_key
+                || (sub.key == "r" && value_key == "t");
             if !known {
                 diags.push(Diag::nowhere(
                     &join_path(&item_path, &sub.key),
@@ -573,6 +627,32 @@ fn bond_array(
         }
     }
     ok.then_some(out)
+}
+
+/// The key vectors `r` of an array of bonds (the `hopping` of the
+/// cluster), one per entry in file order: an integer array, empty for an
+/// entry without `r`; `None` when not an array (reported by `bond_array`).
+fn bond_vectors(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Vec<Vec<i64>>> {
+    let Value::Array(items) = &entry.value else {
+        return None;
+    };
+    Some(
+        items
+            .iter()
+            .enumerate()
+            .map(|(k, item)| {
+                let item_path = join_path(path, &k.to_string());
+                let Value::Table(table) = item else {
+                    return Vec::new();
+                };
+                let r_path = join_path(&item_path, "r");
+                table
+                    .entry("r")
+                    .and_then(|e| integer_vector(e, &r_path, diags))
+                    .unwrap_or_default()
+            })
+            .collect(),
+    )
 }
 
 /// The non-negative integer `key` of an inline table; a missing or
@@ -720,7 +800,7 @@ pub(crate) fn drive_array(
     ok.then_some(out)
 }
 
-/// The value of `shape`: one of the three shape names.
+/// The value of `shape`: one of the five shape names.
 fn shape_value(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<DriveShape> {
     let Value::String(name) = &entry.value else {
         diags.push(Diag::at(
@@ -742,6 +822,9 @@ fn shape_value(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Drive
 
 #[cfg(test)]
 mod tests {
+    use kadanoffbaym::complex::Complex;
+    use kadanoffbaym::types::Contour;
+
     use super::*;
 
     use crate::config::value::Origin;
@@ -829,6 +912,73 @@ mod tests {
         let cluster = spec.cluster().unwrap();
         assert_eq!(cluster.n_spin_orbitals(), 2);
         assert_eq!(cluster.u_initial(0), 1.0);
+    }
+
+    /// W6: the key vectors `r` of the hoppings and the Peierls pulse
+    /// `[cluster.field]`, both on the built cluster; the shapes `pulse`
+    /// and `periodic` are names of drives and a pulse returns to the
+    /// initial value; the Kanamori table reports `field` as unknown, a
+    /// `V` bond rejects `r`, and `r` takes integers.
+    #[test]
+    fn hopping_vectors_and_field() {
+        let text = "[cluster]\nsites = 3\n\
+                    hopping = [{ i = 0, j = 1, t = 1.0, r = [1] }, { i = 1, j = 2, t = 0.5 }]\n\
+                    [cluster.field]\ne0 = 0.5\nomega = 8.0\nt0 = 1.0\nwidth = 0.3\n\
+                    [[cluster.drive]]\ntarget = \"hopping.1\"\nv1 = 0.6\nt0 = 0.2\nt1 = 0.4\nshape = \"periodic\"\n";
+        let (spec, diags) = read_spec(text);
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = spec.unwrap();
+        assert_eq!(spec.hopping_r, vec![vec![1], vec![]]);
+        assert_eq!(
+            spec.field,
+            Some(PulseSpec {
+                e0: 0.5,
+                omega: 8.0,
+                t0: 1.0,
+                width: 0.3
+            })
+        );
+        assert_eq!(spec.drives[0].shape, DriveShape::Periodic);
+        let cluster = spec.cluster().unwrap();
+        assert!(cluster.has_field());
+        assert_eq!(cluster.bond_vector(0), &[1.0]);
+        // a hopping without `r` has the empty vector: no phase
+        assert!(cluster.bond_vector(1).is_empty());
+        // a pulse drive returns to the initial value: 1.0 -> 2.0 -> 1.0
+        // (the step `h = 0.1`, the pulse from `0.2` to `0.4`)
+        let (spec, diags) = read_spec(
+            "[cluster]\nsites = 2\n\
+             hopping = [{ i = 0, j = 1, t = 1.0 }]\n\
+             [[cluster.drive]]\ntarget = \"hopping.0\"\nv1 = 2.0\nt0 = 0.2\nt1 = 0.4\nshape = \"pulse\"\n",
+        );
+        assert!(diags.is_empty(), "{diags:?}");
+        let cluster = spec.unwrap().cluster().unwrap();
+        assert!(!cluster.has_field());
+        let h = cluster.one_particle(&Contour::new(5, 8, 2, 2, 0.5, 5.0));
+        for (tstp, value) in [(1, 1.0), (2, 1.0), (3, 2.0), (4, 1.0), (5, 1.0)] {
+            assert_eq!(h.block(tstp)[2], Complex::new(value, 0.0), "step {tstp}");
+        }
+        let (_, diags) = read_kanamori_spec("[kanamori]\nfield = { e0 = 1.0 }\n");
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.path == "kanamori.field" && d.message == "unknown key"),
+            "{diags:?}"
+        );
+        let (_, diags) =
+            read_spec("[cluster]\nsites = 2\nv = [{ i = 0, j = 1, v = 0.5, r = [1] }]\n");
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.path == "cluster.v.0.r" && d.message == "unknown key"),
+            "{diags:?}"
+        );
+        let (_, diags) =
+            read_spec("[cluster]\nsites = 2\nhopping = [{ i = 0, j = 1, t = 1.0, r = [0.5] }]\n");
+        assert!(
+            diags.iter().any(|d| d.path == "cluster.hopping.0.r.0"),
+            "{diags:?}"
+        );
     }
 
     /// Two orbitals: the site-orbital index is `site * orbitals + orb`.
