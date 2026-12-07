@@ -436,6 +436,11 @@ impl Lattice {
         &self.hopping
     }
 
+    /// The non-local density-density bonds `(a, b, r, v(t))`.
+    pub fn bonds(&self) -> &[Term] {
+        &self.v
+    }
+
     /// The chemical potential `mu(t)`.
     pub fn mu(&self, t: f64) -> f64 {
         self.mu.value(t)
@@ -470,23 +475,30 @@ impl Lattice {
         self.pulse.as_ref()
     }
 
-    /// The field `E(t)` on the KB steps (`nt + 2` entries; zero in the
-    /// Matsubara slot and without a pulse), `t_n = n h`.
-    pub fn electric_field(&self, nt: i64, h: f64) -> Vec<f64> {
-        let mut e = vec![0.0; nt as usize + 2];
-        if let Some(pulse) = &self.pulse {
-            for n in 0..=nt {
-                e[n as usize + 1] = pulse.field(n as f64 * h);
-            }
-        }
-        e
+    /// Whether the lattice is the stationary free reference of the
+    /// optical response (`docs/acceptance/v2-contracts.md`, section 9.4):
+    /// no on-site interaction at any time, no bond, no pulse and no
+    /// drive of a one-particle coupling. The Kubo bubble of such a run
+    /// vanishes and its Drude weight is the diamagnetic term.
+    pub fn is_stationary_free(&self) -> bool {
+        let constant = |c: &Coupling| c.drive.is_none();
+        self.pulse.is_none()
+            && self.v.is_empty()
+            && self.u.iter().all(|c| c.v0 == 0.0 && c.v1 == 0.0)
+            && constant(&self.mu)
+            && self.eps.iter().all(constant)
+            && self.hopping.iter().all(|term| constant(&term.c))
     }
 
-    /// The vector potential `A(t) = -int E dt` on the KB steps by the
-    /// Gregory weights of the solver order (`gregory_integral`).
+    /// The field `E(t)` on the KB steps ([`pulse_field`]).
+    pub fn electric_field(&self, nt: i64, h: f64) -> Vec<f64> {
+        pulse_field(self.pulse.as_ref(), nt, h)
+    }
+
+    /// The vector potential `A(t) = - int E dt` on the KB steps
+    /// ([`pulse_potential`]).
     pub fn vector_potential(&self, order: i64, nt: i64, h: f64) -> Vec<f64> {
-        let a = gregory_integral(&self.electric_field(nt, h), h, nt, order);
-        a.iter().map(|x| -x).collect()
+        pulse_potential(self.pulse.as_ref(), order, nt, h)
     }
 
     /// The Bloch Hamiltonian of the k point at time `t` with the vector
@@ -521,6 +533,24 @@ impl Lattice {
             v.set(term.b, term.a, v.get(term.b, term.a) + x.conj());
         }
         v
+    }
+
+    /// The curvature block `d^2 h_k / d k_1^2` of the k point at time
+    /// `t` with the vector potential `a`: the band curvature at
+    /// `k - a e_1`, the diamagnetic (contact) term of the optical
+    /// response (`docs/acceptance/v2-contracts.md`, section 9.1); the
+    /// second derivative of `t e^{i (k - a e_1) . D}` with respect to
+    /// `k_1` is `- D_1^2` times the phase.
+    pub fn curvature(&self, k: &[f64], a: f64, at: impl Fn(&Coupling) -> f64) -> DenseMat {
+        let s = self.n_site_orbitals();
+        let mut c = DenseMat::zeros(s);
+        for term in &self.hopping {
+            let d = self.displacement(term);
+            let x = (-d[0] * d[0]) * self.phase(k, a, &d).scale(at(&term.c));
+            c.set(term.a, term.b, c.get(term.a, term.b) + x);
+            c.set(term.b, term.a, c.get(term.b, term.a) + x.conj());
+        }
+        c
     }
 
     /// The physical one-particle Hamiltonian `h_k(t)` on the time grid of
@@ -574,13 +604,18 @@ impl Lattice {
         h
     }
 
-    /// The non-local vertex `V(q, t)` of the bonds (the on-site `U` is
-    /// not included), a real symmetric block.
+    /// The vertex `V(q, t)` of the bonds in the cell-periodic gauge
+    /// (`docs/theory/lattice.md`, section 3; the on-site `U` is not
+    /// included): every bond adds `v(t) (e^{i q . R} + e^{-i q . R})` with
+    /// its lattice vector `R` at `(a, b)` and `(b, a)`, a real symmetric
+    /// block. The positions of the basis enter the cell-periodic phases of
+    /// the Green's functions, not the vertex; `R` is the displacement `D`
+    /// for one site-orbital per cell or coincident positions of the basis.
     pub fn v_q(&self, q: &[f64], at: impl Fn(&Coupling) -> f64) -> DenseMat {
         let s = self.n_site_orbitals();
         let mut v = DenseMat::zeros(s);
         for term in &self.v {
-            let d = self.displacement(term);
+            let d = self.cartesian(&term.r);
             let theta: f64 = q.iter().zip(&d).map(|(qi, di)| qi * di).sum();
             let x = Complex::new(2.0 * at(&term.c) * theta.cos(), 0.0);
             // the bond and its reverse are both in `x`: a bond between a
@@ -598,6 +633,27 @@ impl Lattice {
         let theta = k.iter().zip(d).map(|(ki, di)| ki * di).sum::<f64>() - a * d[0];
         Complex::new(theta.cos(), theta.sin())
     }
+}
+
+/// The field `E(t)` of a pulse on the KB steps (`nt + 2` entries; zero
+/// in the Matsubara slot and without a pulse), `t_n = n h`; shared by the
+/// lattice and the cluster.
+pub fn pulse_field(pulse: Option<&Pulse>, nt: i64, h: f64) -> Vec<f64> {
+    let mut e = vec![0.0; nt as usize + 2];
+    if let Some(pulse) = pulse {
+        for n in 0..=nt {
+            e[n as usize + 1] = pulse.field(n as f64 * h);
+        }
+    }
+    e
+}
+
+/// The vector potential `A(t) = - int E dt` of a pulse on the KB steps
+/// by the Gregory weights of the solver order (`gregory_integral`);
+/// shared by the lattice and the cluster.
+pub fn pulse_potential(pulse: Option<&Pulse>, order: i64, nt: i64, h: f64) -> Vec<f64> {
+    let a = gregory_integral(&pulse_field(pulse, nt, h), h, nt, order);
+    a.iter().map(|x| -x).collect()
 }
 
 /// `F(t_n) = int_0^{t_n} e(t) dt` by the Gregory weights of the order
@@ -663,6 +719,8 @@ fn inverse(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
 mod tests {
     use super::*;
 
+    use crate::model::Drive;
+
     /// The ring of `n` sites: the term `R = a` with the hopping `t`.
     fn ring(n: usize, t: f64, u: f64, mu: f64) -> Lattice {
         Lattice::new(
@@ -682,6 +740,189 @@ mod tests {
             Coupling::constant(mu),
         )
         .unwrap()
+    }
+
+    /// Case L1: the curvature block is the second derivative of the
+    /// dispersion, the Peierls phase included; it matches the central
+    /// difference of the velocity block and the closed form of a chain
+    /// with two hopping ranges, and the square lattice couples to the
+    /// first axis only.
+    #[test]
+    fn curvature_is_the_second_derivative() {
+        let chain = Lattice::new(
+            vec![6],
+            vec![vec![1.0]],
+            vec![vec![0.0]],
+            1,
+            vec![Coupling::constant(0.0)],
+            vec![
+                Term {
+                    a: 0,
+                    b: 0,
+                    r: vec![1],
+                    c: Coupling::constant(-1.0),
+                },
+                Term {
+                    a: 0,
+                    b: 0,
+                    r: vec![2],
+                    c: Coupling::constant(-0.3),
+                },
+            ],
+            vec![Coupling::constant(0.0)],
+            vec![],
+            Coupling::constant(0.5),
+        )
+        .unwrap();
+        for k in [0.3, 1.1, 2.4] {
+            for a in [0.0, 0.4] {
+                let c = chain.curvature(&[k], a, Coupling::initial).get(0, 0).re;
+                // d^2 (2 t_1 cos(k - a) + 2 t_2 cos(2 (k - a))) / dk^2
+                let want = 2.0 * (k - a).cos() + 2.4 * (2.0 * (k - a)).cos();
+                assert!((c - want).abs() < 1e-14, "{c}");
+                let dk = 1e-4;
+                let v = |x: f64| chain.velocity(&[x], a, Coupling::initial).get(0, 0).re;
+                assert!(
+                    (c - (v(k + dk) - v(k - dk)) / (2.0 * dk)).abs() < 1e-7,
+                    "{c}"
+                );
+            }
+        }
+        let square = Lattice::new(
+            vec![4, 4],
+            vec![vec![1.0, 0.0], vec![0.0, 1.0]],
+            vec![vec![0.0, 0.0]],
+            1,
+            vec![Coupling::constant(0.0)],
+            vec![
+                Term {
+                    a: 0,
+                    b: 0,
+                    r: vec![1, 0],
+                    c: Coupling::constant(-1.0),
+                },
+                Term {
+                    a: 0,
+                    b: 0,
+                    r: vec![0, 1],
+                    c: Coupling::constant(-1.0),
+                },
+            ],
+            vec![Coupling::constant(0.0)],
+            vec![],
+            Coupling::constant(0.0),
+        )
+        .unwrap();
+        let c = square
+            .curvature(&[0.7, 1.3], 0.2, Coupling::initial)
+            .get(0, 0)
+            .re;
+        assert!((c - 2.0 * 0.5_f64.cos()).abs() < 1e-14, "{c}");
+    }
+
+    /// Case L1: the stationary free reference of the optical response
+    /// has no interaction at any time, no bond, no pulse and no drive.
+    #[test]
+    fn stationary_free_lattice() {
+        let build = |u: Coupling, hop: Coupling, mu: Coupling, bond: bool| {
+            let v = if bond {
+                vec![Term {
+                    a: 0,
+                    b: 0,
+                    r: vec![1],
+                    c: Coupling::constant(0.5),
+                }]
+            } else {
+                vec![]
+            };
+            Lattice::new(
+                vec![4],
+                vec![vec![1.0]],
+                vec![vec![0.0]],
+                1,
+                vec![Coupling::constant(0.0)],
+                vec![Term {
+                    a: 0,
+                    b: 0,
+                    r: vec![1],
+                    c: hop,
+                }],
+                vec![u],
+                v,
+                mu,
+            )
+            .unwrap()
+        };
+        let step = Drive::step(0.0);
+        assert!(
+            build(
+                Coupling::constant(0.0),
+                Coupling::constant(-1.0),
+                Coupling::constant(0.5),
+                false
+            )
+            .is_stationary_free()
+        );
+        assert!(
+            build(
+                Coupling::driven(0.0, 0.0, step),
+                Coupling::constant(-1.0),
+                Coupling::constant(0.5),
+                false
+            )
+            .is_stationary_free()
+        );
+        for (u, hop, mu, bond) in [
+            (
+                Coupling::constant(1.0),
+                Coupling::constant(-1.0),
+                Coupling::constant(0.5),
+                false,
+            ),
+            (
+                Coupling::driven(0.0, 1.0, step),
+                Coupling::constant(-1.0),
+                Coupling::constant(0.5),
+                false,
+            ),
+            (
+                Coupling::constant(0.0),
+                Coupling::driven(-1.0, -0.5, step),
+                Coupling::constant(0.5),
+                false,
+            ),
+            (
+                Coupling::constant(0.0),
+                Coupling::constant(-1.0),
+                Coupling::driven(0.5, 0.6, step),
+                false,
+            ),
+            (
+                Coupling::constant(0.0),
+                Coupling::constant(-1.0),
+                Coupling::constant(0.5),
+                true,
+            ),
+        ] {
+            assert!(
+                !build(u, hop, mu, bond).is_stationary_free(),
+                "{u:?} {hop:?} {mu:?} {bond}"
+            );
+        }
+        let free = build(
+            Coupling::constant(0.0),
+            Coupling::constant(-1.0),
+            Coupling::constant(0.5),
+            false,
+        );
+        let pulse = Pulse {
+            e0: 1.0,
+            omega: 1.0,
+            t0: 1.0,
+            width: 0.5,
+        };
+        assert!(!free.clone().with_pulse(pulse).is_stationary_free());
+        assert!(free.is_stationary_free());
     }
 
     /// Case L1: `h_k` of the ring and the Peierls phase.

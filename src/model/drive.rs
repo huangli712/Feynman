@@ -5,10 +5,12 @@
 // Purpose : the shapes of the time-dependent drives
 //
 
-//! The shapes of the time-dependent drives: a step, a linear ramp and a
-//! smooth `sin^2` ramp. A drive is the envelope `s(t)` of one coupling,
-//! `v(t) = v0 + (v1 - v0) s(t)`, with `s = 0` before the drive and `s = 1`
-//! after it.
+//! The shapes of the time-dependent drives: a step, a linear ramp, a
+//! smooth `sin^2` ramp, a `sin^2` pulse and a periodic train of `sin^2`
+//! pulses. A drive is the envelope `s(t)` of one coupling,
+//! `v(t) = v0 + (v1 - v0) s(t)`, with `s = 0` before the drive; the step
+//! and the ramps end at `s = 1`, the pulse and the periodic train return
+//! to `s = 0` (`v0`).
 
 use std::f64::consts::PI;
 
@@ -24,6 +26,14 @@ pub enum DriveShape {
     /// A smooth ramp: `s = sin^2( pi (t - t0) / (2 (t1 - t0)) )` on
     /// `[t0, t1]`, with zero slope at both ends.
     Sin2,
+
+    /// A pulse: `s = sin^2( pi (t - t0) / (t1 - t0) )` on `[t0, t1]`,
+    /// zero slope at both ends, and `s = 0` after `t1` again.
+    Pulse,
+
+    /// A periodic train: the pulse of the period `T = t1 - t0`, repeated
+    /// from `t0` until the end of the run.
+    Periodic,
 }
 
 impl DriveShape {
@@ -33,6 +43,8 @@ impl DriveShape {
             "step" => Some(DriveShape::Step),
             "linear" => Some(DriveShape::Linear),
             "sin2" => Some(DriveShape::Sin2),
+            "pulse" => Some(DriveShape::Pulse),
+            "periodic" => Some(DriveShape::Periodic),
             _ => None,
         }
     }
@@ -43,6 +55,8 @@ impl DriveShape {
             DriveShape::Step => "step",
             DriveShape::Linear => "linear",
             DriveShape::Sin2 => "sin2",
+            DriveShape::Pulse => "pulse",
+            DriveShape::Periodic => "periodic",
         }
     }
 }
@@ -76,8 +90,20 @@ impl Drive {
         Drive { shape, t0, t1 }
     }
 
-    /// The envelope `s(t)`: `0` for `t <= t0`, `1` for `t >= t1`, and the
-    /// shape in between.
+    /// A `sin^2` pulse from `t0` to `t1`, with `t0 < t1`.
+    pub fn pulse(t0: f64, t1: f64) -> Drive {
+        Drive::ramp(DriveShape::Pulse, t0, t1)
+    }
+
+    /// A periodic train of `sin^2` pulses of the period `t1 - t0`,
+    /// starting at `t0`, with `t0 < t1`.
+    pub fn periodic(t0: f64, t1: f64) -> Drive {
+        Drive::ramp(DriveShape::Periodic, t0, t1)
+    }
+
+    /// The envelope `s(t)`: `0` for `t <= t0`; `1` for `t >= t1` for the
+    /// step and the ramps, the shape in between; the pulse returns to `0`
+    /// for `t >= t1` and the periodic train repeats the pulse.
     pub fn envelope(&self, t: f64) -> f64 {
         match self.shape {
             DriveShape::Step => {
@@ -97,8 +123,18 @@ impl Drive {
                     match self.shape {
                         DriveShape::Linear => x,
                         DriveShape::Sin2 => (0.5 * PI * x).sin().powi(2),
-                        DriveShape::Step => 1.0,
+                        _ => 1.0,
                     }
+                }
+            }
+            DriveShape::Pulse | DriveShape::Periodic => {
+                let period = self.t1 - self.t0;
+                let over = self.shape == DriveShape::Pulse && t >= self.t1;
+                if t <= self.t0 || over {
+                    0.0
+                } else {
+                    let x = ((t - self.t0) % period) / period;
+                    (PI * x).sin().powi(2)
                 }
             }
         }
@@ -216,5 +252,46 @@ mod tests {
     #[should_panic(expected = "Drive::ramp: t0 < t1 required")]
     fn ramp_requires_increasing_times() {
         Drive::ramp(DriveShape::Linear, 1.0, 1.0);
+    }
+
+    /// The pulse rises to one half at the middle, to one at no point
+    /// beyond, returns to zero at `t1` and stays there; the periodic train
+    /// repeats it with the period `t1 - t0` from `t0` on; the shapes are
+    /// named in both directions.
+    #[test]
+    fn pulse_and_periodic_envelopes() {
+        let (t0, t1) = (0.2, 1.0);
+        let pulse = Drive::pulse(t0, t1);
+        assert_eq!(pulse.envelope(0.0), 0.0);
+        assert_eq!(pulse.envelope(t0), 0.0);
+        assert!((pulse.envelope(0.5 * (t0 + t1)) - 1.0).abs() < 1e-15);
+        assert!((pulse.envelope(t0 + 0.25 * (t1 - t0)) - 0.5).abs() < 1e-15);
+        assert_eq!(pulse.envelope(t1), 0.0);
+        assert_eq!(pulse.envelope(1.7), 0.0);
+        let train = Drive::periodic(t0, t1);
+        let period = t1 - t0;
+        assert_eq!(train.envelope(t0 - 1e-9), 0.0);
+        for n in 0..4 {
+            let start = t0 + n as f64 * period;
+            assert!(
+                (train.envelope(start + 0.5 * period) - 1.0).abs() < 1e-14,
+                "{n}"
+            );
+            assert!(
+                (train.envelope(start + 0.25 * period) - 0.5).abs() < 1e-14,
+                "{n}"
+            );
+            assert!(train.envelope(start) < 1e-28, "{}", train.envelope(start));
+            assert!(train.envelope(start + period) < 1e-28);
+        }
+        assert_eq!(pulse.envelope(0.6), train.envelope(0.6));
+        for shape in [DriveShape::Pulse, DriveShape::Periodic] {
+            assert_eq!(DriveShape::from_name(shape.name()), Some(shape));
+        }
+        assert_eq!(DriveShape::Pulse.name(), "pulse");
+        assert_eq!(DriveShape::Periodic.name(), "periodic");
+        let c = Coupling::driven(1.0, 3.0, pulse);
+        assert_eq!(c.value(0.6), 3.0);
+        assert_eq!(c.value(1.5), 1.0);
     }
 }

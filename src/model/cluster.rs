@@ -30,6 +30,21 @@
 //! shift, so `mu(t)` must equal `mu0` for `t <= 0`, which every drive
 //! shape guarantees when it starts at `t >= 0` and the coupling has
 //! `v0 = mu0`.
+//!
+//! *Remarks* : *Peierls phase*
+//!
+//! A cluster may carry the Peierls pulse of the lattice (`with_field`,
+//! `docs/theory/lattice.md`, section 2) on the hoppings that have a key
+//! vector (`with_bond_vectors`): the field acts along the first Cartesian
+//! axis; the element `h_ij = <i| H |j>` of the hopping `(i, j)` whose key
+//! vector `D_ij` points from the site `i` to the site `j` carries
+//! `t_ij (t) exp(-i A (t) . D_ij)` with `A = - int E dt`, and `h_ji` the
+//! conjugate, the real-space image of the lattice phase
+//! `t exp(i (k - A) . D)` under the Fourier correspondence of section 8
+//! of `docs/theory/lattice.md`. The solvers and the energy take the
+//! Hamiltonian in the field (`hamiltonian_in_field`,
+//! `one_particle_in_field`); without a phase the blocks are those of the
+//! field-free cluster, bit for bit.
 
 use std::error::Error;
 use std::fmt::{Display, Formatter, Result as FmtResult};
@@ -40,7 +55,10 @@ use kadanoffbaym::types::{Contour, TimeFunction};
 
 use kadanoffbaym::types::MATSUBARA;
 
+use crate::model::lattice::Pulse;
+
 use crate::model::Coupling;
+use crate::model::lattice::{pulse_field, pulse_potential};
 
 use crate::greens::{SPIN, cluster_index};
 
@@ -131,6 +149,13 @@ pub struct Cluster {
     /// pair listed once; the matrix is symmetric (`t_ji = t_ij`) and real.
     hopping: Vec<(usize, usize, Coupling)>,
 
+    /// The key vectors `D_ij` of the hoppings, in file order; zero unless
+    /// `with_bond_vectors` sets them (the Peierls phase).
+    bond_vectors: Vec<Vec<f64>>,
+
+    /// The Peierls pulse of the cluster, if any (`with_field`).
+    pulse: Option<Pulse>,
+
     /// On-site interactions `U_i(t)`, per site-orbital.
     u: Vec<Coupling>,
 
@@ -180,11 +205,14 @@ impl Cluster {
                 return Err(ClusterError::DegenerateBond { i: *i });
             }
         }
+        let bonds = hopping.len();
         Ok(Cluster {
             n_sites,
             n_orb,
             eps,
             hopping,
+            bond_vectors: vec![vec![0.0]; bonds],
+            pulse: None,
             u,
             v,
             j: vec![Coupling::constant(0.0); n],
@@ -283,6 +311,55 @@ impl Cluster {
         Ok(self)
     }
 
+    /// The cluster with the key vectors `D_ij` of the hoppings, one per
+    /// hopping in file order: the vector from the site `i` to the site `j`
+    /// of the entry `(i, j)` (the `r` of a hopping of the lattice); the
+    /// Peierls phase uses the first Cartesian component alone.
+    pub fn with_bond_vectors(mut self, vectors: Vec<Vec<f64>>) -> Result<Cluster, ClusterError> {
+        let n = self.hopping.len();
+        if vectors.len() != n {
+            return Err(ClusterError::LengthMismatch {
+                name: "bond vectors",
+                len: vectors.len(),
+                n,
+            });
+        }
+        self.bond_vectors = vectors;
+        Ok(self)
+    }
+
+    /// The cluster with the Peierls pulse `pulse` (`docs/theory/lattice.md`,
+    /// section 2, the pulse of the lattice along the first Cartesian
+    /// axis): under the vector potential `A(t) = - int E dt` the element
+    /// `<i| H |j>` of a hopping whose key vector `D_ij` (`with_bond_vectors`)
+    /// points from `i` to `j` carries the phase `exp(-i A (t) . D_ij)`, and
+    /// `<j| H |i>` the conjugate.
+    pub fn with_field(mut self, pulse: Pulse) -> Cluster {
+        self.pulse = Some(pulse);
+        self
+    }
+
+    /// Whether the cluster carries a Peierls pulse.
+    pub fn has_field(&self) -> bool {
+        self.pulse.is_some()
+    }
+
+    /// The key vector `D_ij` of the `k`-th hopping.
+    pub fn bond_vector(&self, k: usize) -> &[f64] {
+        &self.bond_vectors[k]
+    }
+
+    /// The field `E(t)` on the KB steps ([`pulse_field`]).
+    pub fn electric_field(&self, nt: i64, h: f64) -> Vec<f64> {
+        pulse_field(self.pulse.as_ref(), nt, h)
+    }
+
+    /// The vector potential `A(t) = - int E dt` on the KB steps
+    /// ([`pulse_potential`]).
+    pub fn vector_potential(&self, order: i64, nt: i64, h: f64) -> Vec<f64> {
+        pulse_potential(self.pulse.as_ref(), order, nt, h)
+    }
+
     /// Whether the cluster carries a Kanamori coupling: at least two
     /// orbitals per site and a non-zero `U'_i` or `J_i` at some time. The
     /// approximations defined for a density-density vertex reject such a
@@ -341,18 +418,30 @@ impl Cluster {
     }
 
     /// The physical one-particle Hamiltonian `h(t)` on the time grid of
-    /// `contour`: the spin-independent `eps_i(t)` and `t_ij(t)` on each
-    /// spin channel, without any chemical-potential shift. The Matsubara
-    /// slot is the initial Hamiltonian, every coupling at its initial value
-    /// (`t <= 0`); the real-time step `0` is `t = 0`, where a step drive at
-    /// `0` has already acted. This is the Hamiltonian of the kinetic-energy
-    /// observable.
+    /// `contour` without any field: the spin-independent `eps_i(t)` and
+    /// `t_ij(t)` on each spin channel. The Matsubara slot is the initial
+    /// Hamiltonian, every coupling at its initial value (`t <= 0`); the
+    /// real-time step `0` is `t = 0`, where a step drive at `0` has
+    /// already acted. A cluster with a Peierls pulse is refused: take
+    /// `one_particle_in_field`.
     pub fn one_particle(&self, contour: &Contour) -> TimeFunction {
+        self.require_no_field("one_particle");
+        self.one_particle_in_field(contour, &[])
+    }
+
+    /// The physical one-particle Hamiltonian `h(t)` of `one_particle` with
+    /// the Peierls phase of the vector potential `a_field` on the KB steps
+    /// (`vector_potential`; empty for none); the Matsubara slot carries no
+    /// phase. This is the Hamiltonian of the kinetic-energy observable
+    /// and of the bond currents.
+    pub fn one_particle_in_field(&self, contour: &Contour, a_field: &[f64]) -> TimeFunction {
+        self.require_field_steps(contour, a_field);
         let d = self.n_spin_orbitals();
         let mut h = TimeFunction::zeros(contour.nt as usize, d, d);
         let dt = contour.tmax() / contour.nt as f64;
         for tstp in 0..=contour.nt {
-            self.fill_block(h.block_mut(tstp), tstp as f64 * dt, 0.0);
+            let a = a_field.first().map_or(0.0, |_| a_field[tstp as usize + 1]);
+            self.fill_block(h.block_mut(tstp), tstp as f64 * dt, 0.0, a);
         }
         self.fill_block_initial(h.block_mut(MATSUBARA));
         h
@@ -361,13 +450,27 @@ impl Cluster {
     /// The one-particle Hamiltonian as the solvers receive it:
     /// `one_particle` shifted by `-(mu(t) - mu0)` on the diagonal. The
     /// Matsubara slot carries no shift; `mu0` must be the initial value of
-    /// `mu(t)`.
+    /// `mu(t)`. A cluster with a Peierls pulse is refused: take
+    /// `hamiltonian_in_field`.
     pub fn hamiltonian(&self, contour: &Contour, mu0: f64) -> TimeFunction {
+        self.require_no_field("hamiltonian");
+        self.hamiltonian_in_field(contour, mu0, &[])
+    }
+
+    /// The one-particle Hamiltonian as the solvers receive it:
+    /// `one_particle_in_field` shifted by `-(mu(t) - mu0)` on the
+    /// diagonal.
+    pub fn hamiltonian_in_field(
+        &self,
+        contour: &Contour,
+        mu0: f64,
+        a_field: &[f64],
+    ) -> TimeFunction {
         assert_eq!(
             self.mu.v0, mu0,
-            "Cluster::hamiltonian: mu(t) must start at the solver mu {mu0}"
+            "Cluster::hamiltonian_in_field: mu(t) must start at the solver mu {mu0}"
         );
-        let mut h = self.one_particle(contour);
+        let mut h = self.one_particle_in_field(contour, a_field);
         let d = self.n_spin_orbitals();
         let dt = contour.tmax() / contour.nt as f64;
         for tstp in 0..=contour.nt {
@@ -379,21 +482,46 @@ impl Cluster {
         h
     }
 
-    /// One block of `hamiltonian` at time `t` with the diagonal shift
-    /// `-shift`.
-    fn fill_block(&self, blk: &mut [Complex], t: f64, shift: f64) {
-        self.fill_block_with(blk, shift, |c| c.value(t))
+    /// Refuses a cluster with a Peierls pulse for the builder `name`.
+    fn require_no_field(&self, name: &str) {
+        assert!(
+            self.pulse.is_none(),
+            "Cluster::{name}: the cluster carries a Peierls pulse; take {name}_in_field with its vector potential"
+        );
+    }
+
+    /// The vector potential needs the KB steps `0..=nt + 1`, or nothing.
+    fn require_field_steps(&self, contour: &Contour, a_field: &[f64]) {
+        assert!(
+            a_field.is_empty() || a_field.len() as i64 >= contour.nt + 2,
+            "Cluster::one_particle_in_field: a_field needs the KB steps 0..=nt + 1"
+        );
+    }
+
+    /// One block of `hamiltonian_in_field` at time `t` with the diagonal
+    /// shift `-shift` and the vector potential `a`.
+    fn fill_block(&self, blk: &mut [Complex], t: f64, shift: f64, a: f64) {
+        self.fill_block_with(blk, shift, a, |c| c.value(t))
     }
 
     /// One block of the initial Hamiltonian, every coupling at its initial
-    /// value and no shift.
+    /// value, no shift and no phase.
     fn fill_block_initial(&self, blk: &mut [Complex]) {
-        self.fill_block_with(blk, 0.0, Coupling::initial)
+        self.fill_block_with(blk, 0.0, 0.0, Coupling::initial)
     }
 
     /// One block from the values `at` takes of the couplings, with the
-    /// diagonal shift `-shift`.
-    fn fill_block_with(&self, blk: &mut [Complex], shift: f64, at: impl Fn(&Coupling) -> f64) {
+    /// diagonal shift `-shift` and the Peierls phase of the vector
+    /// potential `a`: the element `h_ij` of the hopping whose key vector
+    /// `D_ij` points from `i` to `j` carries `exp(-i A . D_ij)`, `h_ji` the
+    /// conjugate.
+    fn fill_block_with(
+        &self,
+        blk: &mut [Complex],
+        shift: f64,
+        a: f64,
+        at: impl Fn(&Coupling) -> f64,
+    ) {
         let n = self.n_site_orbitals();
         let d = SPIN * n;
         let pos = |i: usize, j: usize, s: usize| (i * SPIN + s) * d + j * SPIN + s;
@@ -404,11 +532,20 @@ impl Cluster {
                 blk[pos(i, i, s)] = e;
             }
         }
-        for (i, j, c) in &self.hopping {
+        for ((i, j, c), key) in self.hopping.iter().zip(&self.bond_vectors) {
             let x = Complex::new(at(c), 0.0);
+            let theta = -a * key.first().copied().unwrap_or(0.0);
+            // the phase exp(-i A . D_ij) of h_ij, its conjugate on h_ji;
+            // without a phase the block is the field-free one, bit for bit
+            let (ij, ji) = if theta == 0.0 {
+                (x, x)
+            } else {
+                let phase = Complex::new(theta.cos(), theta.sin());
+                (x * phase, x * phase.conj())
+            };
             for s in 0..SPIN {
-                blk[pos(*i, *j, s)] = x;
-                blk[pos(*j, *i, s)] = x;
+                blk[pos(*i, *j, s)] = ij;
+                blk[pos(*j, *i, s)] = ji;
             }
         }
     }
@@ -815,5 +952,116 @@ mod tests {
             )
             .unwrap();
         assert!(!inert.has_kanamori());
+    }
+
+    /// A dimer with one hopping of the key vector `1`.
+    fn dimer_with_key() -> Cluster {
+        Cluster::new(
+            2,
+            1,
+            vec![Coupling::constant(0.0); 2],
+            vec![(0, 1, Coupling::constant(1.0))],
+            vec![Coupling::constant(0.0); 2],
+            vec![],
+            Coupling::constant(0.0),
+        )
+        .unwrap()
+        .with_bond_vectors(vec![vec![1.0]])
+        .unwrap()
+    }
+
+    /// The Peierls phase of the cluster: the element `h_ij` of the hopping
+    /// of the key vector `D = 1` carries `t e^{ - i A D }`, `h_ji` the
+    /// conjugate, on both spins; the Matsubara slot and a field-free block
+    /// carry no phase, bit for bit.
+    #[test]
+    fn peierls_phase_of_a_hopping() {
+        let dimer = dimer_with_key();
+        assert_eq!(dimer.bond_vector(0), &[1.0]);
+        let contour = Contour::new(2, 8, 2, 2, 0.2, 5.0);
+        let at = |blk: &[Complex], i: usize, j: usize| blk[i * 4 + j];
+        let a: Vec<f64> = (0..6).map(|n| 0.1 * n as f64).collect();
+        let h = dimer.hamiltonian_in_field(&contour, 0.0, &a);
+        for tstp in 0..=2 {
+            let theta = -a[tstp as usize + 1];
+            let phase = Complex::new(theta.cos(), theta.sin());
+            for s in 0..2 {
+                assert_eq!(at(h.block(tstp), s, 2 + s), phase);
+                assert_eq!(at(h.block(tstp), 2 + s, s), phase.conj());
+            }
+        }
+        for s in 0..2 {
+            assert_eq!(at(h.block(MATSUBARA), 2 + s, s), Complex::new(1.0, 0.0));
+        }
+        let free = dimer.hamiltonian_in_field(&contour, 0.0, &[]);
+        assert_eq!(at(free.block(1), 2, 0), Complex::new(1.0, 0.0));
+        assert_eq!(at(free.block(1), 0, 2).im.to_bits(), 0);
+    }
+
+    /// The field and the vector potential: zero without a pulse, `E (t)`
+    /// of the pulse on the real-time steps, `A = - int E dt` from zero and
+    /// of the opposite sign to the field; one key vector per hopping is
+    /// required.
+    #[test]
+    fn field_and_vector_potential() {
+        let dimer = dimer_with_key();
+        assert!(!dimer.has_field());
+        assert_eq!(dimer.vector_potential(4, 4, 0.1), vec![0.0; 6]);
+        assert_eq!(
+            dimer.clone().with_bond_vectors(vec![]),
+            Err(ClusterError::LengthMismatch {
+                name: "bond vectors",
+                len: 0,
+                n: 1
+            })
+        );
+        let pulse = Pulse {
+            e0: 0.8,
+            omega: 2.0,
+            t0: 0.5,
+            width: 0.3,
+        };
+        let driven = dimer.with_field(pulse.clone());
+        assert!(driven.has_field());
+        let e = driven.electric_field(4, 0.1);
+        assert_eq!(e[0], 0.0);
+        assert_eq!(e[1], pulse.field(0.0));
+        assert_eq!(e[3], pulse.field(0.2));
+        assert_eq!(e[5], pulse.field(0.4));
+        // the field is negative on the steps before the center: A = - int E
+        // grows from zero
+        assert!(pulse.field(0.2) < 0.0 && pulse.field(0.4) < 0.0);
+        let a = driven.vector_potential(4, 4, 0.1);
+        assert_eq!(a[0], 0.0);
+        assert!(a[2..].iter().all(|x| *x > 0.0), "{a:?}");
+        assert!(a.windows(2).all(|w| w[1] >= w[0]));
+    }
+
+    /// The field-free builders refuse a cluster with a Peierls pulse.
+    #[test]
+    #[should_panic(expected = "Cluster::hamiltonian: the cluster carries a Peierls pulse")]
+    fn hamiltonian_refuses_a_pulse() {
+        let contour = Contour::new(2, 8, 2, 2, 0.2, 5.0);
+        let driven = dimer_with_key().with_field(Pulse {
+            e0: 0.8,
+            omega: 0.0,
+            t0: 0.5,
+            width: 0.3,
+        });
+        let _ = driven.hamiltonian(&contour, 0.0);
+    }
+
+    /// The field-free builders refuse a cluster with a Peierls pulse.
+    #[test]
+    #[should_panic(expected = "Cluster::one_particle: the cluster carries a Peierls pulse")]
+    fn one_particle_refuses_a_pulse() {
+        let contour = Contour::new(2, 8, 2, 2, 0.2, 5.0);
+        let driven = dimer_with_key().with_field(Pulse {
+            e0: 0.8,
+            omega: 0.0,
+            t0: 0.5,
+            width: 0.3,
+        });
+        let _ = driven.one_particle(&contour);
     }
 }
