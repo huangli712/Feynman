@@ -63,6 +63,36 @@ pub fn cell_particle_number(tstp: i64, lattice: &Lattice, g: &GreenSet) -> f64 {
         * lattice.weight()
 }
 
+/// The real-space density matrix of the spin `spin` of a cell,
+/// `rho^loc_sigma = sum_k w_k rho_{k sigma}`, an `n_so x n_so` block.
+pub fn local_density_matrix(tstp: i64, lattice: &Lattice, g: &GreenSet, spin: usize) -> DenseMat {
+    let first = density_matrix(g.get(KPointIdx(0), spin), tstp);
+    let n = first.nrows();
+    let mut out = DenseMat::zeros(n);
+    for k in 0..lattice.nk() {
+        let rho = density_matrix(g.get(KPointIdx(k), spin), tstp);
+        for a in 0..n {
+            for b in 0..n {
+                let v = out.get(a, b) + rho.get(a, b).scale(lattice.weight());
+                out.set(a, b, v);
+            }
+        }
+    }
+    out
+}
+
+/// The double occupancy of a cell in the local Wick approximation,
+/// `d = sum_a (rho^loc_up)_aa (rho^loc_down)_aa` with the real-space
+/// density matrices of [`local_density_matrix`]: exact for a free
+/// trajectory, the Hartree-Fock value of a correlated one.
+pub fn cell_double_occupancy(tstp: i64, lattice: &Lattice, g: &GreenSet) -> f64 {
+    let up = local_density_matrix(tstp, lattice, g, 0);
+    let down = local_density_matrix(tstp, lattice, g, 1);
+    (0..up.nrows())
+        .map(|a| (up.get(a, a) * down.get(a, a)).re)
+        .sum()
+}
+
 /// The one-particle Hamiltonian `h_k(t)` of the k point at the step with
 /// the vector potential `a` (the Peierls phase `k - a`; no
 /// chemical-potential shift; the initial values, `a = 0`, in the
@@ -100,6 +130,57 @@ pub fn total_kinetic_energy(
             let hb = one_particle_block(lattice, k, tstp, h, a);
             let rho = density_matrix(g.get(KPointIdx(k), spin), tstp);
             kinetic_energy(hb.raw(), &rho)
+        })
+        .sum::<f64>()
+        * lattice.weight()
+}
+
+/// The kinetic energy per k point of the step, `e_kin (k) = w_k sum_sigma
+/// Re Tr[h_k(t) rho_{k sigma}(t)]` with the one-particle Hamiltonian of
+/// [`total_kinetic_energy`]; the grid weight `w_k` is carried, so the sum
+/// over the k points is the kinetic energy of the cell (`kinetic_k.txt`).
+pub fn kinetic_energy_k(
+    tstp: i64,
+    lattice: &Lattice,
+    g: &GreenSet,
+    a_field: &[f64],
+    h: f64,
+) -> Vec<f64> {
+    let a = if tstp == MATSUBARA {
+        0.0
+    } else {
+        a_field[tstp as usize + 1]
+    };
+    (0..lattice.nk())
+        .map(|k| {
+            let hb = one_particle_block(lattice, k, tstp, h, a);
+            (0..SPIN)
+                .map(|spin| {
+                    let rho = density_matrix(g.get(KPointIdx(k), spin), tstp);
+                    kinetic_energy(hb.raw(), &rho)
+                })
+                .sum::<f64>()
+                * lattice.weight()
+        })
+        .collect()
+}
+
+/// The Hartree-Fock part of the potential energy of the step,
+/// `e_h = sum_{k sigma} w_k 1/2 Re Tr[Sigma^HF_{k sigma} rho_{k sigma}]`
+/// from the recorded instantaneous self-energy blocks `sigma_h` per
+/// `(k, spin)`; the correlation energy is the remainder of
+/// [`potential_energy`] (`energy_split.txt`).
+pub fn hf_potential_energy_k(
+    tstp: i64,
+    lattice: &Lattice,
+    g: &GreenSet,
+    sigma_h: &[DenseMat],
+) -> f64 {
+    (0..lattice.nk())
+        .flat_map(|k| (0..SPIN).map(move |spin| (k, spin)))
+        .map(|(k, spin)| {
+            let rho = density_matrix(g.get(KPointIdx(k), spin), tstp);
+            hf_potential_energy(&sigma_h[k * SPIN + spin], &rho)
         })
         .sum::<f64>()
         * lattice.weight()
@@ -178,6 +259,7 @@ pub fn current_peierls(tstp: i64, lattice: &Lattice, g: &GreenSet, a_field: &[f6
 mod tests {
     use super::*;
 
+    use kadanoffbaym::complex::Complex;
     use kadanoffbaym::types::Contour;
 
     use crate::greens::SpinLayout;
@@ -315,5 +397,118 @@ mod tests {
         assert_eq!(blocks.len(), 2 * SPIN);
         assert_eq!(blocks[0].get(0, 0), blocks[1].get(0, 0));
         assert_ne!(blocks[0].get(0, 0), blocks[2].get(0, 0));
+    }
+
+    /// The local density matrix of the free ring is the k average of the
+    /// occupations, and the cell double occupancy is the Wick product of
+    /// the cell densities, not the average of the k-wise products.
+    #[test]
+    fn local_density_and_wick_double_occupancy() {
+        let (n, t, mu, beta) = (4, -1.0, 0.5, 5.0);
+        let lattice = L::new(
+            vec![n],
+            vec![vec![1.0]],
+            vec![vec![0.0]],
+            1,
+            vec![Coupling::constant(0.0)],
+            vec![Term {
+                a: 0,
+                b: 0,
+                r: vec![1],
+                c: Coupling::constant(t),
+            }],
+            vec![Coupling::constant(0.0)],
+            vec![],
+            Coupling::constant(mu),
+        )
+        .unwrap();
+        let contour = Contour::new(2, 64, 4, 4, 0.1, beta);
+        let layout = SpinLayout::Diagonal { n_orb: 1 };
+        let mut g = GreenSet::zeros(&contour, layout, lattice.nk());
+        for k in 0..lattice.nk() {
+            let hb = one_particle_block(&lattice, k, MATSUBARA, 0.05, 0.0);
+            for spin in 0..SPIN {
+                from_ham(g.get_mut(KPointIdx(k), spin), mu, &hb, beta, 0.05);
+            }
+        }
+        let f = |eps: f64| 1.0 / (1.0 + (beta * eps).exp());
+        let occupation_of = |k: usize| {
+            let eps = 2.0 * t * lattice.k_point(KPointIdx(k))[0].cos() - mu;
+            f(eps)
+        };
+        let n_cell: f64 = (0..lattice.nk()).map(occupation_of).sum::<f64>() / n as f64;
+        let naive: f64 = (0..lattice.nk())
+            .map(|k| occupation_of(k).powi(2))
+            .sum::<f64>()
+            / n as f64;
+        for spin in 0..SPIN {
+            let local = local_density_matrix(MATSUBARA, &lattice, &g, spin);
+            assert!((local.get(0, 0).re - n_cell).abs() < 1e-12);
+        }
+        let d = cell_double_occupancy(MATSUBARA, &lattice, &g);
+        assert!((d - n_cell * n_cell).abs() < 1e-12);
+        assert!((d - naive).abs() > 1e-4, "{d} vs {naive}");
+    }
+
+    /// The kinetic energy per k point of the free ring carries the grid
+    /// weight: `e_kin (k) = 2 f (eps_k) eps_k / N`, their sum is
+    /// [`total_kinetic_energy`]; the Hartree-Fock part of the potential
+    /// energy vanishes for a zero self-energy and is `c N / 2` for the
+    /// blocks `c I` (`1/2 Tr[c rho]` summed over the k points and spins).
+    #[test]
+    fn kinetic_energy_per_k_and_the_hartree_part() {
+        let (n, t, mu, beta) = (4, -1.0, 0.5, 5.0);
+        let lattice = L::new(
+            vec![n],
+            vec![vec![1.0]],
+            vec![vec![0.0]],
+            1,
+            vec![Coupling::constant(0.0)],
+            vec![Term {
+                a: 0,
+                b: 0,
+                r: vec![1],
+                c: Coupling::constant(t),
+            }],
+            vec![Coupling::constant(0.0)],
+            vec![],
+            Coupling::constant(mu),
+        )
+        .unwrap();
+        let contour = Contour::new(2, 64, 4, 4, 0.1, beta);
+        let layout = SpinLayout::Diagonal { n_orb: 1 };
+        let mut g = GreenSet::zeros(&contour, layout, lattice.nk());
+        for k in 0..lattice.nk() {
+            let hb = one_particle_block(&lattice, k, MATSUBARA, 0.05, 0.0);
+            for spin in 0..SPIN {
+                from_ham(g.get_mut(KPointIdx(k), spin), mu, &hb, beta, 0.05);
+            }
+        }
+        let f = |eps: f64| 1.0 / (1.0 + (beta * eps).exp());
+        let per_k = kinetic_energy_k(MATSUBARA, &lattice, &g, &[0.0; 4], 0.05);
+        assert_eq!(per_k.len(), n);
+        let mut worst = 0.0f64;
+        for (k, &e) in per_k.iter().enumerate() {
+            let eps = 2.0 * t * lattice.k_point(KPointIdx(k))[0].cos();
+            worst = worst.max((e - 2.0 * f(eps - mu) * eps / n as f64).abs());
+        }
+        assert!(worst < 1e-12, "{worst:.3e}");
+        let total: f64 = per_k.iter().sum();
+        let reference = total_kinetic_energy(MATSUBARA, &lattice, &g, &[0.0; 4], 0.05);
+        assert!((total - reference).abs() < 1e-12);
+        let zero = vec![DenseMat::zeros(1); 2 * n];
+        assert_eq!(hf_potential_energy_k(MATSUBARA, &lattice, &g, &zero), 0.0);
+        let c = 1.7;
+        let blocks = vec![
+            {
+                let mut m = DenseMat::zeros(1);
+                m.set(0, 0, Complex::new(c, 0.0));
+                m
+            };
+            2 * n
+        ];
+        let e_h = hf_potential_energy_k(MATSUBARA, &lattice, &g, &blocks);
+        let number = cell_particle_number(MATSUBARA, &lattice, &g);
+        assert!((e_h - 0.5 * c * number).abs() < 1e-12);
     }
 }

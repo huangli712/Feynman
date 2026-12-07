@@ -55,6 +55,33 @@ pub fn hf_potential_energy(sigma: &DenseMat, rho: &DenseMat) -> f64 {
     0.5 * e
 }
 
+/// The kinetic energy per site of a cluster, `e_kin (i)` of
+/// `kinetic_site.txt`: the terms `h_ab rho_ba` whose first index `a`
+/// lies on the site `i` (`per` spin-orbitals per site, in the order
+/// `a = i per + o spin + sigma`); the two directions of a bond belong to
+/// its two ends, one each, so a bond is split between them and the sum
+/// over the sites is [`kinetic_energy`].
+pub fn kinetic_energy_site(h: &[Complex], rho: &DenseMat, sites: usize, per: usize) -> Vec<f64> {
+    let d = rho.nrows();
+    assert_eq!(
+        d,
+        sites * per,
+        "kinetic_energy_site: the block must hold {sites} sites of {per} spin-orbitals"
+    );
+    assert_eq!(
+        h.len(),
+        d * d,
+        "kinetic_energy_site: h must be a d x d block"
+    );
+    let mut out = vec![0.0; sites];
+    for a in 0..d {
+        for b in 0..d {
+            out[a / per] += (h[a * d + b] * rho.get(b, a)).re;
+        }
+    }
+    out
+}
+
 /// The correlation energy `1/2 Re Tr[(Sigma * G)^<](t, t)` of the
 /// two-time self-energy `sigma`: the library's `correlation_energy`,
 /// re-exported by the module root.
@@ -189,5 +216,36 @@ mod tests {
         assert!((drift(&v, 1, 2.0) - 1e-3).abs() < 1e-15);
         assert!((drift(&v, 3, 1.0) - 2e-3).abs() < 1e-15);
         assert_eq!(drift(&v, 4, 1.0), 0.0);
+    }
+
+    /// The kinetic energy per site: the on-site terms of the site and
+    /// the direction of its bonds that starts on it; the sum over the
+    /// sites is the kinetic energy.
+    #[test]
+    fn kinetic_energy_per_site_splits_the_bonds() {
+        // two sites, one orbital, two spins: d = 4, spin-orbital a = 2 i + sigma
+        let (d, per) = (4, 2);
+        let (e0, e1, t) = (1.0, 2.0, 0.5);
+        let mut h = DenseMat::zeros(d);
+        for a in [0, 1] {
+            h.set(a, a, Complex::new(e0, 0.0));
+            h.set(2 + a, 2 + a, Complex::new(e1, 0.0));
+            h.set(a, 2 + a, Complex::new(t, 0.0));
+            h.set(2 + a, a, Complex::new(t, 0.0));
+        }
+        let mut rho = DenseMat::zeros(d);
+        for (a, n) in [0.3, 0.4, 0.6, 0.5].iter().enumerate() {
+            rho.set(a, a, Complex::new(*n, 0.0));
+        }
+        rho.set(2, 0, Complex::new(0.1, 0.0));
+        rho.set(0, 2, Complex::new(0.1, 0.0));
+        rho.set(3, 1, Complex::new(0.2, 0.0));
+        rho.set(1, 3, Complex::new(0.2, 0.0));
+        let sites = kinetic_energy_site(h.raw(), &rho, 2, per);
+        assert_eq!(sites.len(), 2);
+        assert!((sites[0] - (e0 * 0.7 + t * (0.1 + 0.2))).abs() < 1e-15);
+        assert!((sites[1] - (e1 * 1.1 + t * (0.1 + 0.2))).abs() < 1e-15);
+        let total: f64 = sites.iter().sum();
+        assert!((total - kinetic_energy(h.raw(), &rho)).abs() < 1e-14);
     }
 }

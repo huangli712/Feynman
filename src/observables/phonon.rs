@@ -11,7 +11,8 @@
 //! phonon mode from the mixed derivative of the lesser component of its
 //! propagator on the diagonal, the phonon number per cell from the second
 //! moments of `X` and `P`, the phonon energy per cell and the
-//! electron-phonon interaction energy per cell.
+//! electron-phonon interaction energy per cell; the number of a single
+//! mode and the decomposition of the number of the cell.
 //!
 //! *Remarks* : *Mixed Derivative*
 //!
@@ -88,6 +89,41 @@ pub fn momentum_fluctuation_matsubara(
 /// `< P_R^2 >`: `(< X_R^2 > + < P_R^2 > - 2) / 4`, `n_B` for a free mode.
 pub fn phonon_number(x2: f64, p2: f64) -> f64 {
     (x2 + p2 - 2.0) / 4.0
+}
+
+/// The phonon number of the mode of the frequency `omega` at the
+/// real-time step `tstp`: `phonon_number` of the fluctuation
+/// `x2 = i D^< (t, t)` and of the momentum fluctuation
+/// `p2 = < P P > / Omega^2`, the contributions of the mode to `< X_R^2 >`
+/// and `< P_R^2 >`; the weight `w_q` of the mode is not applied.
+pub fn mode_occupation(tstp: i64, d: &ContourGreen, omega: f64, h: f64) -> f64 {
+    let x2 = -d.get_less(tstp, tstp, 0, 0).im;
+    phonon_number(x2, momentum_fluctuation(tstp, d, h) / (omega * omega))
+}
+
+/// The phonon number of the mode of the frequency `omega` in the
+/// Matsubara slot: the fluctuation `- D^M (0)` and
+/// `momentum_fluctuation_matsubara`, already divided by `Omega^2`.
+pub fn mode_occupation_matsubara(
+    d: &ContourGreen,
+    omega: f64,
+    integ: &Integrator,
+    beta: f64,
+    scratch: &mut Scratch,
+) -> f64 {
+    let x2 = -d.get_mat(0, 0, 0).re;
+    phonon_number(
+        x2,
+        momentum_fluctuation_matsubara(d, omega, integ, beta, scratch),
+    )
+}
+
+/// The phonon number per cell from the coherent part `( x^2 + p^2 ) / 4`
+/// and the modes `sum_q w_q n_ph (q)`: the decomposition of the number of
+/// the cell into the coherent amplitude and the fluctuating modes (the
+/// weights of the modes sum to one).
+pub fn cell_occupation(x: f64, p: f64, weight: f64, modes: &[f64]) -> f64 {
+    (x * x + p * p) / 4.0 + weight * modes.iter().sum::<f64>()
 }
 
 /// The phonon energy per cell: the coherent part `Omega_0 (x^2 + p^2) / 4`
@@ -214,5 +250,45 @@ mod tests {
         }
         eprintln!("non-stationary: {worst:.3e}");
         assert!(worst < 1e-3, "{worst}");
+    }
+
+    /// Case U11 (S11): the free phonon: the number of the mode is `n_B`
+    /// on every step and in the Matsubara slot.
+    #[test]
+    fn free_mode_has_the_bose_occupation() {
+        let (w, beta, h) = (1.3f64, 5.0, 0.05);
+        let nb = 1.0 / ((beta * w).exp() - 1.0);
+        let (nt, ntau) = (12i64, 32i64);
+        let d0 = free_phonon(w, beta, h, nt, ntau);
+        let steps = (0..=nt)
+            .map(|tstp| (mode_occupation(tstp, &d0, w, h) - nb).abs())
+            .fold(0.0, f64::max);
+        let integ = Integrator::new(4);
+        let mut scratch = [d0.clone(), d0.clone()];
+        let matsubara = (mode_occupation_matsubara(&d0, w, &integ, beta, &mut scratch) - nb).abs();
+        eprintln!("free mode: steps {steps:.3e}, Matsubara {matsubara:.3e}");
+        assert!(steps < 1e-3, "steps: {steps:.3e}");
+        assert!(matsubara < 1e-3, "Matsubara: {matsubara:.3e}");
+    }
+
+    /// Case U12 (S11): the number of the cell is the coherent part plus
+    /// the weight times the numbers of the modes.
+    #[test]
+    fn cell_number_is_the_coherent_part_plus_the_modes() {
+        let (x, p, weight) = (0.3, -0.2, 0.25);
+        let x2 = [0.8, 1.1, 1.3, 0.9];
+        let p2 = [1.2, 0.7, 1.0, 1.4];
+        let modes: Vec<f64> = x2
+            .iter()
+            .zip(&p2)
+            .map(|(a, b)| phonon_number(*a, *b))
+            .collect();
+        let cell = phonon_number(
+            x * x + weight * x2.iter().sum::<f64>(),
+            p * p + weight * p2.iter().sum::<f64>(),
+        );
+        let found = cell_occupation(x, p, weight, &modes);
+        eprintln!("cell number: {cell:.15} against {found:.15}");
+        assert!((found - cell).abs() < 1e-15, "{} {cell}", found);
     }
 }

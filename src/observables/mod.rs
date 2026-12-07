@@ -10,27 +10,48 @@
 //! (`density`), the kinetic, potential and total energies with the
 //! conservation diagnostics (`energy`), the observables of the
 //! momentum-space run (`lattice`), the phonon observables of the
-//! Holstein model (`phonon`), the time-resolved spectral function
+//! Holstein model (`phonon`) and the phonon spectral function of the modes
+//! (`phonon_spectrum`), the RPA optical response of a lattice
+//! (`optical`), the time-resolved spectral function
 //! (`spectrum`) and the bond current of a cluster (`bond`). The
 //! correlation energy is the library's routine.
 //!
 
 mod bond;
 mod density;
+mod diagnostics;
 mod energy;
 mod lattice;
+mod ldos;
+mod optical;
 mod phonon;
+mod phonon_spectrum;
+mod quasiparticle;
 mod spectrum;
+mod tr_arpes;
 
 pub use phonon::Scratch;
 pub use spectrum::Spectrum;
 
 pub use bond::{bond_current, bond_current_site, bond_currents};
-pub use density::{double_occupancy, double_occupancy_total, particle_number, spin_density};
-pub use energy::{drift, energy, hf_potential_energy, kinetic_energy};
-pub use lattice::{cell_particle_number, momentum_density_matrices};
+pub use density::{
+    double_occupancy, double_occupancy_total, orbital_density, particle_number, spin_density,
+};
+pub use diagnostics::{FdtError, Peak};
+pub use diagnostics::{continuity_residual, continuity_series, effective_temperature, fdt_peaks};
+pub use energy::{drift, energy, hf_potential_energy, kinetic_energy, kinetic_energy_site};
+pub use lattice::{cell_double_occupancy, cell_particle_number, local_density_matrix};
 pub use lattice::{current, current_peierls, current_plain};
-pub use lattice::{occupation, one_particle_block, potential_energy, total_kinetic_energy};
+pub use lattice::{hf_potential_energy_k, kinetic_energy_k};
+pub use lattice::{momentum_density_matrices, occupation, one_particle_block};
+pub use lattice::{potential_energy, total_kinetic_energy};
+pub use ldos::{dos_rows, ldos_rows_cluster, ldos_rows_lattice, within};
+pub use optical::Conductivity;
+pub use optical::{bubble, conductivity, diamagnetic, response};
+pub use phonon::{cell_occupation, mode_occupation, mode_occupation_matsubara};
 pub use phonon::{interaction_energy, momentum_fluctuation, momentum_fluctuation_matsubara};
 pub use phonon::{phonon_energy, phonon_number};
-pub use spectrum::{frequencies, spectral_function};
+pub use phonon_spectrum::{phonon_spectrum_rows, spectrum_occupation};
+pub use quasiparticle::{quasiparticle, quasiparticle_cluster};
+pub use spectrum::{frequencies, pes_spectrum, spectral_function, wigner, wigner_two_sided};
+pub use tr_arpes::{dos_t_rows, tr_arpes_rows};

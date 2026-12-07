@@ -22,6 +22,12 @@ pub fn spin_density(rho: &DenseMat, a: usize) -> f64 {
     rho.get(a, a).re
 }
 
+/// The density of the site-orbital `i`: the sum of its spin-resolved
+/// densities.
+pub fn orbital_density(rho: &DenseMat, i: usize) -> f64 {
+    (0..SPIN).map(|s| spin_density(rho, SPIN * i + s)).sum()
+}
+
 /// The particle number `Tr rho`.
 pub fn particle_number(rho: &DenseMat) -> f64 {
     rho.trace().re
@@ -79,6 +85,17 @@ mod tests {
         assert_eq!(spin_density(&rho, 0), 0.3);
         assert_eq!(spin_density(&rho, 3), 0.2);
         assert!((particle_number(&rho) - 1.1).abs() < 1e-15);
+    }
+
+    /// The density of a site-orbital is the sum of its two spins.
+    #[test]
+    fn orbital_density_sums_the_spins() {
+        let mut rho = DenseMat::zeros(4);
+        for (a, v) in [0.3, 0.1, 0.5, 0.2].iter().enumerate() {
+            rho.set(a, a, Complex::new(*v, 0.0));
+        }
+        assert!((orbital_density(&rho, 0) - 0.4).abs() < 1e-15);
+        assert!((orbital_density(&rho, 1) - 0.7).abs() < 1e-15);
     }
 
     /// Case J: the double occupancy is the determinant of the spin block;
