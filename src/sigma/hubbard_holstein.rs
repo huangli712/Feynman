@@ -293,7 +293,12 @@ mod tests {
             Coupling::constant(1.0),
         )
         .unwrap();
-        Holstein::new(lattice, vec![Coupling::constant(g); 4], vec![w; 4]).unwrap()
+        Holstein::new(
+            lattice,
+            vec![Coupling::constant(g); 4],
+            vec![Coupling::constant(w); 4],
+        )
+        .unwrap()
     }
 
     /// The free Green's functions of the ring at `mu = 1`: the solution of
@@ -302,9 +307,12 @@ mod tests {
         let mut g = GreenSet::zeros(contour, SpinLayout::Diagonal { n_orb: 1 }, lattice.nk());
         let h = contour.tmax() / contour.nt as f64;
         for k in 0..lattice.nk() {
-            let hk =
-                DenseMat::from_slice(1, 1, lattice.one_particle(KPointIdx(k), contour).block(0));
             for spin in 0..SPIN {
+                let hk = DenseMat::from_slice(
+                    1,
+                    1,
+                    lattice.one_particle(KPointIdx(k), spin, contour).block(0),
+                );
                 let mut gb = ContourGreen::new(contour, Sign::Fermi, Complex::ZERO);
                 from_ham(&mut gb, 1.0, &hk, 5.0, h);
                 g.get_mut(KPointIdx(k), spin).memcpy_from(&gb);
@@ -389,6 +397,7 @@ mod tests {
             mix: 1.0,
             anderson: 5,
             mode: Solver::DEFAULT_MODE,
+            base: Solver::DEFAULT_BASE.to_string(),
             start_tol: 1e-13,
             start_max_iter: 200,
             step_tol: 1e-13,

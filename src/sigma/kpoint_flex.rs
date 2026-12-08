@@ -26,9 +26,10 @@
 //! *Scope*
 //!
 //! The on-site `U` of a lattice without a non-local `V` term: the
-//! constructor rejects a `V` term by a panic, as the components do, and
-//! a lattice with several orbitals per site (a basis of several
-//! single-orbital sites is taken).
+//! constructor rejects a `V` term by a panic, as the components do. A
+//! basis of several single-orbital sites is taken, and since V10b
+//! (2026-12-08) several orbitals per site with the intra-orbital `U`
+//! alone (`docs/theory/flex.md`, section 12).
 
 use std::ops::RangeInclusive;
 
@@ -71,16 +72,11 @@ pub struct KPointFlex {
 impl KPointFlex {
     /// The approximation for `lattice` on a grid with `nt` real-time
     /// steps of `hstep`; panics when the lattice has a non-local `V`
-    /// term, whose ladder channels are not delivered, or several orbitals
-    /// per site.
+    /// term, whose ladder channels are not delivered.
     pub fn new(lattice: &Lattice, nt: i64, hstep: f64) -> KPointFlex {
         assert!(
             !lattice.has_v(),
             "KPointFlex: the lattice has a non-local V term, whose ladder channels are not delivered (docs/theory/flex.md)"
-        );
-        assert!(
-            lattice.n_orb() == 1,
-            "KPointFlex: the lattice of single-orbital sites alone (docs/theory/flex.md)"
         );
         KPointFlex {
             born: KPointSecondBorn::new(lattice, nt, hstep),
@@ -265,8 +261,8 @@ mod tests {
             n_orb: lattice.n_site_orbitals(),
         };
         let mu = lattice.mu(-1.0);
-        let h = HamiltonianSet::from_fn(&contour, layout, lattice.nk(), |c, k, _| {
-            lattice.hamiltonian(k, c, mu, &a_field)
+        let h = HamiltonianSet::from_fn(&contour, layout, lattice.nk(), |c, k, spin| {
+            lattice.hamiltonian(k, spin, c, mu, &a_field)
         });
         let solver = Solver {
             nt,
@@ -281,6 +277,7 @@ mod tests {
             mix: 1.0,
             anderson: 5,
             mode: Solver::DEFAULT_MODE,
+            base: Solver::DEFAULT_BASE.to_string(),
             start_tol: 1e-13,
             start_max_iter: 200,
             step_tol: 1e-13,
@@ -412,10 +409,11 @@ mod tests {
         let _ = KPointFlex::new(&lattice, 1, 0.05);
     }
 
-    /// Case K1 (N5): a lattice with two orbitals per site is rejected.
+    /// Case K1 (V10b): a lattice with two orbitals per site and the
+    /// intra-orbital `U` alone is taken (it was rejected until V10b),
+    /// under the name of the momentum-space FLEX.
     #[test]
-    #[should_panic(expected = "KPointFlex: the lattice of single-orbital sites alone")]
-    fn rejects_a_lattice_with_several_orbitals_per_site() {
+    fn takes_a_lattice_with_several_orbitals_per_site() {
         let lattice = Lattice::new(
             vec![2],
             vec![vec![1.0]],
@@ -428,7 +426,7 @@ mod tests {
             Coupling::constant(0.5),
         )
         .unwrap();
-        let _ = KPointFlex::new(&lattice, 1, 0.05);
+        assert_eq!(KPointFlex::new(&lattice, 1, 0.05).name(), "flex (k)");
     }
 
     /// Case K2: at zero coupling the self-energy vanishes on every stored

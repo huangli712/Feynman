@@ -12,15 +12,15 @@
 //! non-local `V` in the momentum-space TOA and FLEX; a bond between a
 //! site-orbital and itself over `2 r = 0` in the momentum-space TPP and
 //! TPH; a `V_ij` bond or a Kanamori vertex in the cluster `flex` and
-//! `toa`; several orbitals per site in FLEX and TOA on either side)
-//! panic in their constructor, as in the library API; a
+//! `toa`) panic in their constructor, as in the library API; a
 //! configuration file does not reach them: the configuration layer
 //! reports these combinations first (`config::typed`), with a non-zero
 //! `u` or `v` of `[holstein]` that Migdal would ignore; the channels
 //! `gw`, `tpp` and
 //! `tph` of the `[kanamori]` table are the approximations of
-//! `docs/theory/kanamori.md`, section 6; `toa` and `flex` of that table
-//! are the approximations of `docs/theory/kanamori-third-order.md`.
+//! `docs/theory/kanamori.md`, section 6; `tph-full`, `toa` and `flex` of
+//! that table are the approximations of
+//! `docs/theory/kanamori-third-order.md`.
 
 use kadanoffbaym::linalg::DenseMat;
 
@@ -29,7 +29,8 @@ use crate::run::RunError;
 use crate::sigma::{
     Flex, GW, HartreeFock, KPointFlex, KPointGW, KPointHartreeFock, KPointSecondBorn, KPointTPH,
     KPointTPP, KPointToa, KanamoriFlex, KanamoriGW, KanamoriHartreeFock, KanamoriSecondBorn,
-    KanamoriTPH, KanamoriTPP, KanamoriToa, SecondBorn, SelfEnergy, TMatrixPH, TMatrixPP, Toa,
+    KanamoriTPH, KanamoriTPHFull, KanamoriTPP, KanamoriToa, SecondBorn, SelfEnergy, TMatrixPH,
+    TMatrixPP, Toa,
 };
 
 /// The approximation of a cluster or of a Kanamori cluster.
@@ -71,6 +72,11 @@ pub(super) enum ClusterApproximation {
     /// The T-matrix approximation of the Kanamori vertex in the
     /// particle-hole channel (`tph`).
     KanamoriTPH(Box<KanamoriTPH>),
+
+    /// The particle-hole ladder of the Kanamori vertex with the full
+    /// antisymmetrized kernel (`tph-full`),
+    /// `docs/theory/kanamori-third-order.md`.
+    KanamoriTPHFull(Box<KanamoriTPHFull>),
 
     /// The third-order approximation of the Kanamori vertex (`toa`).
     KanamoriToa(Box<KanamoriToa>),
@@ -122,6 +128,9 @@ impl ClusterApproximation {
             (true, "tph") => {
                 ClusterApproximation::KanamoriTPH(Box::new(KanamoriTPH::new(cluster, nt, hstep)))
             }
+            (true, "tph-full") => ClusterApproximation::KanamoriTPHFull(Box::new(
+                KanamoriTPHFull::new(cluster, nt, hstep),
+            )),
             (true, "toa") => {
                 ClusterApproximation::KanamoriToa(Box::new(KanamoriToa::new(cluster, nt, hstep)))
             }
@@ -157,6 +166,7 @@ impl ClusterApproximation {
             ClusterApproximation::KanamoriGW(a) => a.as_mut(),
             ClusterApproximation::KanamoriTPP(a) => a.as_mut(),
             ClusterApproximation::KanamoriTPH(a) => a.as_mut(),
+            ClusterApproximation::KanamoriTPHFull(a) => a.as_mut(),
             ClusterApproximation::KanamoriToa(a) => a.as_mut(),
             ClusterApproximation::KanamoriFlex(a) => a.as_mut(),
         }
@@ -178,6 +188,7 @@ impl ClusterApproximation {
             ClusterApproximation::KanamoriGW(a) => a.as_ref(),
             ClusterApproximation::KanamoriTPP(a) => a.as_ref(),
             ClusterApproximation::KanamoriTPH(a) => a.as_ref(),
+            ClusterApproximation::KanamoriTPHFull(a) => a.as_ref(),
             ClusterApproximation::KanamoriToa(a) => a.as_ref(),
             ClusterApproximation::KanamoriFlex(a) => a.as_ref(),
         }
@@ -199,6 +210,7 @@ impl ClusterApproximation {
             ClusterApproximation::KanamoriGW(a) => a.sigma_hartree_at(tstp),
             ClusterApproximation::KanamoriTPP(a) => a.sigma_hartree_at(tstp),
             ClusterApproximation::KanamoriTPH(a) => a.sigma_hartree_at(tstp),
+            ClusterApproximation::KanamoriTPHFull(a) => a.sigma_hartree_at(tstp),
             ClusterApproximation::KanamoriToa(a) => a.sigma_hartree_at(tstp),
             ClusterApproximation::KanamoriFlex(a) => a.sigma_hartree_at(tstp),
         }

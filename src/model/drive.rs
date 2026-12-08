@@ -6,16 +6,17 @@
 //
 
 //! The shapes of the time-dependent drives: a step, a linear ramp, a
-//! smooth `sin^2` ramp, a `sin^2` pulse and a periodic train of `sin^2`
-//! pulses. A drive is the envelope `s(t)` of one coupling,
-//! `v(t) = v0 + (v1 - v0) s(t)`, with `s = 0` before the drive; the step
-//! and the ramps end at `s = 1`, the pulse and the periodic train return
-//! to `s = 0` (`v0`).
+//! smooth `sin^2` ramp, a `sin^2` pulse, a periodic train of `sin^2`
+//! pulses and a table of samples. A drive is the envelope `s(t)` of one
+//! coupling, `v(t) = v0 + (v1 - v0) s(t)`, with `s = 0` before the drive;
+//! the step and the ramps end at `s = 1`, the pulse and the periodic train
+//! return to `s = 0` (`v0`), the table holds its last sample.
 
 use std::f64::consts::PI;
+use std::sync::Arc;
 
 /// Shape of the envelope between `t0` and `t1`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum DriveShape {
     /// A step at `t0`: `s = 0` for `t < t0` and `s = 1` for `t >= t0`.
     Step,
@@ -34,10 +35,19 @@ pub enum DriveShape {
     /// A periodic train: the pulse of the period `T = t1 - t0`, repeated
     /// from `t0` until the end of the run.
     Periodic,
+
+    /// A table of `N >= 2` samples of the envelope at the equidistant
+    /// times of `[t0, t1]`, linearly interpolated in between; `s = 0`
+    /// before `t0`, the last sample after `t1`. The samples are shared
+    /// (`Arc`): a coupling travels into the parallel loops of the
+    /// approximations.
+    Table(Arc<[f64]>),
 }
 
 impl DriveShape {
-    /// The shape named `name` in a configuration file.
+    /// The shape named `name` in a configuration file; the name `"table"`
+    /// alone does not define a shape ([`DriveShape::table`] takes its
+    /// samples).
     pub fn from_name(name: &str) -> Option<DriveShape> {
         match name {
             "step" => Some(DriveShape::Step),
@@ -49,20 +59,38 @@ impl DriveShape {
         }
     }
 
+    /// The names of the shapes of a configuration file.
+    pub const NAMES: &'static str = "step, linear, sin2, pulse, periodic, table";
+
+    /// The table shape of `samples`, at least two finite numbers.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `samples` has fewer than two entries or one that is
+    /// not finite.
+    pub fn table(samples: Vec<f64>) -> DriveShape {
+        assert!(
+            samples.len() >= 2 && samples.iter().all(|s| s.is_finite()),
+            "DriveShape::table: at least two finite samples required, found {samples:?}"
+        );
+        DriveShape::Table(samples.into())
+    }
+
     /// The name of the shape in a configuration file.
-    pub fn name(self) -> &'static str {
+    pub fn name(&self) -> &'static str {
         match self {
             DriveShape::Step => "step",
             DriveShape::Linear => "linear",
             DriveShape::Sin2 => "sin2",
             DriveShape::Pulse => "pulse",
             DriveShape::Periodic => "periodic",
+            DriveShape::Table(_) => "table",
         }
     }
 }
 
 /// A drive of one coupling between the times `t0` and `t1`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Drive {
     /// The shape.
     pub shape: DriveShape,
@@ -101,11 +129,18 @@ impl Drive {
         Drive::ramp(DriveShape::Periodic, t0, t1)
     }
 
+    /// A table of `samples` of the envelope from `t0` to `t1`, with
+    /// `t0 < t1` ([`DriveShape::table`]).
+    pub fn table(samples: Vec<f64>, t0: f64, t1: f64) -> Drive {
+        Drive::ramp(DriveShape::table(samples), t0, t1)
+    }
+
     /// The envelope `s(t)`: `0` for `t <= t0`; `1` for `t >= t1` for the
     /// step and the ramps, the shape in between; the pulse returns to `0`
-    /// for `t >= t1` and the periodic train repeats the pulse.
+    /// for `t >= t1`, the periodic train repeats the pulse and the table
+    /// holds its last sample.
     pub fn envelope(&self, t: f64) -> f64 {
-        match self.shape {
+        match &self.shape {
             DriveShape::Step => {
                 if t < self.t0 {
                     0.0
@@ -120,7 +155,7 @@ impl Drive {
                     1.0
                 } else {
                     let x = (t - self.t0) / (self.t1 - self.t0);
-                    match self.shape {
+                    match &self.shape {
                         DriveShape::Linear => x,
                         DriveShape::Sin2 => (0.5 * PI * x).sin().powi(2),
                         _ => 1.0,
@@ -137,13 +172,26 @@ impl Drive {
                     (PI * x).sin().powi(2)
                 }
             }
+            DriveShape::Table(samples) => {
+                let last = samples.len() - 1;
+                if t <= self.t0 {
+                    0.0
+                } else if t >= self.t1 {
+                    samples[last]
+                } else {
+                    let x = (t - self.t0) / (self.t1 - self.t0) * last as f64;
+                    let i = x.floor() as usize;
+                    let (a, b) = (samples[i], samples[i + 1]);
+                    a + (b - a) * (x - i as f64)
+                }
+            }
         }
     }
 }
 
 /// A time-dependent coupling `v(t) = v0 + (v1 - v0) s(t)`: the initial
 /// value `v0`, the final value `v1` and the drive in between.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Coupling {
     /// The value before the drive (the initial state).
     pub v0: f64,
@@ -182,7 +230,7 @@ impl Coupling {
 
     /// The value at time `t`.
     pub fn value(&self, t: f64) -> f64 {
-        match self.drive {
+        match &self.drive {
             None => self.v0,
             Some(d) => self.v0 + (self.v1 - self.v0) * d.envelope(t),
         }
@@ -199,7 +247,7 @@ mod tests {
     fn envelope_endpoints_and_midpoint() {
         let (t0, t1) = (0.2, 0.7);
         for shape in [DriveShape::Linear, DriveShape::Sin2] {
-            let d = Drive::ramp(shape, t0, t1);
+            let d = Drive::ramp(shape.clone(), t0, t1);
             assert_eq!(d.envelope(0.0), 0.0);
             assert_eq!(d.envelope(t0), 0.0);
             assert_eq!(d.envelope(t1), 1.0);
@@ -293,5 +341,51 @@ mod tests {
         let c = Coupling::driven(1.0, 3.0, pulse);
         assert_eq!(c.value(0.6), 3.0);
         assert_eq!(c.value(1.5), 1.0);
+    }
+
+    /// A table sampled from the `sin^2` ramp equals it at the samples;
+    /// the chords lie above the curve on its convex first half and below
+    /// it on its concave second half. A table is zero before `t0`, holds
+    /// its last sample after `t1` and interpolates linearly.
+    #[test]
+    fn table_envelope() {
+        let (t0, t1) = (0.2, 0.7);
+        let sin2 = Drive::ramp(DriveShape::Sin2, t0, t1);
+        let n = 9;
+        let samples: Vec<f64> = (0..n)
+            .map(|k| sin2.envelope(t0 + (t1 - t0) * k as f64 / (n - 1) as f64))
+            .collect();
+        let table = Drive::table(samples, t0, t1);
+        for k in 0..n {
+            let t = t0 + (t1 - t0) * k as f64 / (n - 1) as f64;
+            assert!((table.envelope(t) - sin2.envelope(t)).abs() < 1e-15, "{k}");
+        }
+        for k in 0..n - 1 {
+            let t = t0 + (t1 - t0) * (k as f64 + 0.5) / (n - 1) as f64;
+            let (chord, curve) = (table.envelope(t), sin2.envelope(t));
+            if k < (n - 1) / 2 {
+                assert!(chord > curve, "{k}: {chord} against {curve}");
+            } else {
+                assert!(chord < curve, "{k}: {chord} against {curve}");
+            }
+        }
+        assert_eq!(table.envelope(t0), 0.0);
+        assert_eq!(table.envelope(0.1), 0.0);
+        assert_eq!(table.envelope(1.0), 1.0);
+        let linear = Drive::table(vec![0.0, 0.5, 0.25, 1.0], 0.0, 1.0);
+        assert_eq!(linear.envelope(0.25), 0.375);
+        assert_eq!(linear.envelope(0.75), 0.4375);
+        assert_eq!(linear.envelope(2.0), 1.0);
+        assert_eq!(linear.envelope(-1.0), 0.0);
+        assert_eq!(DriveShape::Table(vec![0.0, 1.0].into()).name(), "table");
+        let c = Coupling::driven(1.0, 3.0, linear);
+        assert_eq!(c.value(0.25), 1.75);
+    }
+
+    /// A table needs at least two finite samples.
+    #[test]
+    #[should_panic(expected = "DriveShape::table: at least two finite samples required")]
+    fn table_needs_two_finite_samples() {
+        DriveShape::table(vec![0.0, f64::NAN]);
     }
 }

@@ -38,9 +38,11 @@
 //!
 //! *Scope*
 //!
-//! The on-site `U` of a Hubbard cluster of single-orbital sites: the
-//! constructor rejects a `V_ij` bond and a Kanamori vertex by a panic, as
-//! the constructors of the components do, and several orbitals per site.
+//! The on-site `U` alone of a Hubbard cluster: the constructor rejects
+//! a `V_ij` bond and a Kanamori vertex by a panic, as the constructors
+//! of the components do. Since V10b (2026-12-08) the sites may carry
+//! several orbitals with the intra-orbital `U` alone (`docs/theory/toa.md`,
+//! section 12).
 //!
 
 use std::ops::RangeInclusive;
@@ -363,8 +365,8 @@ impl Toa {
     /// The approximation for `cluster` on a grid of `nt` steps of `hstep`.
     pub fn new(cluster: &Cluster, nt: i64, hstep: f64) -> Toa {
         assert!(
-            !cluster.has_v() && !cluster.has_kanamori() && cluster.n_orb() == 1,
-            "TOA: the on-site Hubbard cluster of single-orbital sites alone (docs/theory/toa.md)"
+            !cluster.has_v() && !cluster.has_kanamori(),
+            "TOA: the on-site Hubbard cluster alone (docs/theory/toa.md)"
         );
         Toa {
             born: SecondBorn::new(cluster, nt, hstep),
@@ -551,6 +553,7 @@ mod tests {
             mix: 1.0,
             anderson: 5,
             mode: Solver::DEFAULT_MODE,
+            base: Solver::DEFAULT_BASE.to_string(),
             start_tol: 1e-13,
             start_max_iter: 200,
             step_tol: 1e-13,
@@ -691,10 +694,11 @@ mod tests {
         [a, b, c, d, e]
     }
 
-    /// Case T0 (N5): a cluster with two orbitals per site is rejected.
+    /// Case T0 (V10b): a cluster with two orbitals per site and the
+    /// intra-orbital `U` alone is taken (it was rejected until V10b),
+    /// under the name of the TOA.
     #[test]
-    #[should_panic(expected = "TOA: the on-site Hubbard cluster of single-orbital sites alone")]
-    fn rejects_a_cluster_with_several_orbitals_per_site() {
+    fn takes_a_cluster_with_several_orbitals_per_site() {
         let cluster = Cluster::new(
             1,
             2,
@@ -705,7 +709,7 @@ mod tests {
             Coupling::constant(0.5),
         )
         .unwrap();
-        let _ = Toa::new(&cluster, 1, 0.05);
+        assert_eq!(Toa::new(&cluster, 1, 0.05).name(), "TOA");
     }
 
     /// Case T1: `U -> 0` gives no self-energy, no Hartree block and the

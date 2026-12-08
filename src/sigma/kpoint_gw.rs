@@ -7,41 +7,60 @@
 
 //!
 //! The GW approximation of the lattice in momentum space
-//! (`docs/theory/lattice.md`, section 6), the explicit-spin density
-//! channel in its spin-symmetric form. With `P_q = -i sum_k w_k G_{k - q} G_k`
-//! (the same polarization as the second Born, the mean over the two spin
-//! channels) the susceptibility `chi = P + P V chi` of the `2 x 2` spin
-//! structure decouples into the spin-summed and the spin-difference
-//! channels,
+//! (`docs/theory/lattice.md`, section 6) in its explicit-spin form. With
+//! the polarization of every spin channel,
+//! `P_{q sigma} = -i sum_k w_k G_{k - q, sigma} G_{k sigma}`, on the
+//! diagonal of the spin structure (`P^{sigma sigma'} = delta_{sigma sigma'} P_{q sigma}`),
+//! and the vertex `cal{V}_q` of the spin structure (`V_q(t)` between
+//! every two spins, the on-site `U(t)` between opposite spins alone),
 //!
 //! ```math
-//! S_q = P_q + P_q tilde{V}_q * S_q,  D_q = P_q - P_q U * D_q,  tilde{V}_q(t) = U(t) + 2 V(q, t),
+//! cal{P}_q = [[P_{q up}, 0], [0, P_{q down}]],  cal{V}_q = [[V_q, V_q + U], [V_q + U, V_q]],  chi_q = cal{P}_q + cal{P}_q * cal{V}_q * chi_q,
 //! ```
 //!
-//! two VIE2 of the library; with `x = (S + D) / 2` and `y = (S - D) / 2`
-//! the screened interaction of a spin channel is
+//! the susceptibility `chi` is one VIE2 of the library on the
+//! `2 n x 2 n` blocks (the spin, then the site-orbital); the screened
+//! interaction and the self-energy are
 //!
 //! ```math
-//! W_q = V x V + V y (V + U) + (V + U) y V + (V + U) x (V + U),
-//! Sigma^{a b}_{k sigma}(1, 2) = i sum_q w_q G^{a b}_{k - q, sigma}(1, 2) W^{a b}_{q}(1, 2),
+//! W_q = cal{V}_q * chi_q * cal{V}_q,  Sigma^{a b}_{k sigma}(1, 2) = i sum_q w_q G^{a b}_{k - q, sigma}(1, 2) W^{sigma sigma, a b}_{q}(1, 2),
 //! ```
 //!
-//! elementwise in the site-orbitals, as the cluster GW (`gw.rs`). For the
-//! on-site `U` alone `x = P / (1 - U^2 P * P)`: the second Born plus its
-//! `U^4` correction, no `U^3` term. The spin-summed channel `S` is the
-//! susceptibility of the `gw` example of KadanoffBaym, whose screened
-//! interaction `tilde{V} S tilde{V}` differs from `W` at the order `U^3`
-//! for the on-site interaction (`docs/theory/lattice.md`, section 6).
+//! elementwise in the site-orbitals as the cluster GW (`gw.rs`): a spin
+//! scatters through the diagonal spin block of its channel. For a
+//! spin-independent Green's function the spin blocks of `chi` are `x`
+//! (equal spins) and `y` (opposite spins); their sum and their difference
+//! are the spin-summed and the spin-difference susceptibilities of the
+//! spin-symmetric form,
+//!
+//! ```math
+//! S_q = P_q + P_q tilde{V}_q * S_q,  D_q = P_q - P_q U * D_q,  x = (S + D) / 2,  y = (S - D) / 2,
+//! ```
+//!
+//! with `P_q = P_{q up} = P_{q down}` and
+//! `tilde{V}_q(t) = U(t) + 2 V(q, t)`, and `W^{sigma sigma}` is their
+//! screened interaction `V x V + V y (V + U) + (V + U) y V + (V + U) x (V + U)`.
+//! For the on-site `U` alone `x = P + (P U) * (P U) * x` with
+//! `(P U)(t, t') = P(t, t') U(t')` (`P / (1 - U^2 P * P)` for a constant
+//! `U`): the second Born plus its `U^4` correction, no `U^3` term. The
+//! spin-summed channel `S` is the susceptibility of the `gw` example of
+//! KadanoffBaym up to the momentum convention of its polarization (the
+//! line `k - q` first, `P_{-q}` here); its screened interaction
+//! `tilde{V} S tilde{V}` differs from `W^{sigma sigma}` at the order `U^3`
+//! for the on-site interaction and at the second order with bonds
+//! (`docs/theory/lattice.md`, section 6).
 //!
 //! *Remarks* : *Workspace*
 //!
-//! Eight bosonic sets, one block per k point: the polarization, the
-//! kernels and the solutions of the two channels and the screened
-//! interaction. The time stepping of a k point needs the whole history of
-//! its own kernel and solution, so nothing is shared between the k
-//! points: the k points run in parallel, one chunk per thread with its
-//! own VIE2 workspace of the library (`threading.rs`), reset before every
-//! propagation solve.
+//! Four bosonic sets on the `2 n x 2 n` blocks, one per k point: the
+//! polarization, the kernel and its partner and the solution; three on
+//! the `n x n` spin blocks, per k point and spin: the two susceptibilities
+//! `chi^{sigma sigma}` and `chi^{sigma -sigma}` and the screened
+//! interaction `W^{sigma sigma}` of the channel. The time stepping of a k
+//! point needs the whole history of its own kernel and solution, so
+//! nothing is shared between the k points: the k points run in parallel,
+//! one chunk per thread with its own VIE2 workspace of the library
+//! (`threading.rs`), reset before every propagation solve.
 //!
 
 use std::ops::RangeInclusive;
@@ -73,7 +92,7 @@ use crate::model::index;
 use crate::sigma::kpoint_hf::{check_layout, instantaneous};
 use crate::sigma::ladder::{block, block_mut, kernels, step_blocks};
 
-/// The stage of the two VIE2 solves.
+/// The stage of the VIE2 solve.
 #[derive(Clone, Copy)]
 enum Solve {
     /// The Matsubara component.
@@ -86,31 +105,31 @@ enum Solve {
     Step,
 }
 
-/// The bosonic sets of every k point: the polarization, the kernels and
-/// the solutions of the two channels and the screened interaction.
+/// The bosonic sets of every k point: the polarization, the kernel and
+/// its partner and the solution on the `2 n x 2 n` blocks of the spin
+/// structure, and the susceptibilities and the screened interaction on
+/// the `n x n` spin blocks.
 struct Workspace {
-    /// The polarization `P`, one block per k point.
+    /// The polarization `P`, one block per k point: the spin channels
+    /// on the diagonal.
     p: GreenSet,
 
-    /// The kernel `F = -P tilde{V}` of the spin-summed channel.
-    fs: GreenSet,
+    /// The kernel `F = -P cal{V}`.
+    f: GreenSet,
 
-    /// The partner `F^cc = -tilde{V} P` of the kernel of the spin-summed channel.
-    fccs: GreenSet,
+    /// The partner `F^cc = -cal{V} P` of the kernel.
+    fcc: GreenSet,
 
-    /// The solution `S` of the spin-summed channel.
-    s: GreenSet,
+    /// The solution `chi`, the four spin blocks.
+    chi: GreenSet,
 
-    /// The kernel `F = P U` of the spin-difference channel.
-    fd: GreenSet,
+    /// `chi^{sigma sigma}` per `(q, spin)`.
+    chi_same: GreenSet,
 
-    /// The partner `F^cc = U P` of the kernel of the spin-difference channel.
-    fccd: GreenSet,
+    /// `chi^{sigma -sigma}` per `(q, spin)`.
+    chi_opp: GreenSet,
 
-    /// The solution `D` of the spin-difference channel.
-    d: GreenSet,
-
-    /// The screened interaction `W_q`.
+    /// The screened interaction `W^{sigma sigma}` per `(q, spin)`.
     w: GreenSet,
 
     /// The VIE2 workspaces of the library, one per chunk of k points.
@@ -121,34 +140,34 @@ struct Workspace {
 }
 
 impl Workspace {
-    /// The sets on a block contour of the site-orbitals of the lattice.
+    /// The sets on a block contour of the lattice.
     fn new(ctx: &SolverContext, core: &Core) -> Workspace {
-        let build = || {
+        let n = core.lattice().n_site_orbitals();
+        let stacked = || {
             GreenSet::from_fn(
                 ctx.contour,
-                SpinLayout::Bosonic {
-                    n_orb: core.lattice().n_site_orbitals(),
-                },
+                SpinLayout::Bosonic { n_orb: SPIN * n },
                 core.nk(),
                 |c, _, _| ContourGreen::new(c, Sign::Bose, Complex::ZERO),
             )
         };
-        let vie2 = || {
-            Vie2Workspace::new(
-                ctx.order(),
-                core.lattice().n_site_orbitals(),
-                ctx.contour.ntau as usize,
+        let spin = || {
+            GreenSet::from_fn(
+                ctx.contour,
+                SpinLayout::Diagonal { n_orb: n },
+                core.nk(),
+                |c, _, _| ContourGreen::new(c, Sign::Bose, Complex::ZERO),
             )
         };
+        let vie2 = || Vie2Workspace::new(ctx.order(), SPIN * n, ctx.contour.ntau as usize);
         Workspace {
-            p: build(),
-            fs: build(),
-            fccs: build(),
-            s: build(),
-            fd: build(),
-            fccd: build(),
-            d: build(),
-            w: build(),
+            p: stacked(),
+            f: stacked(),
+            fcc: stacked(),
+            chi: stacked(),
+            chi_same: spin(),
+            chi_opp: spin(),
+            w: spin(),
             vie2: (0..n_chunks(ctx.solver.threads, core.nk()))
                 .map(|_| vie2())
                 .collect(),
@@ -156,70 +175,79 @@ impl Workspace {
         }
     }
 
-    /// The polarization and the two kernels of the step `tstp` and the
-    /// solve of the stage, for every k point in parallel; `tstps` are the
-    /// steps whose polarization and kernels are built before the solve,
-    /// and `screen` lists the steps whose screened interaction is
-    /// written after it (the start-up block builds `0..=k` and screens
-    /// all of them; a propagation step does both for its step alone). On
-    /// the Matsubara stage every solve is repeated until its residual meets
-    /// `residual_tol` (`solve_vie2_mat`).
-    #[allow(clippy::too_many_arguments)]
+    /// The polarization and the kernel of the steps `tstps`, the solve
+    /// of the stage and the spin blocks of the solution of those steps,
+    /// for every k point in parallel (the start-up block solves
+    /// `0..=k` after building all of its steps; a propagation step does
+    /// both for its step alone). On the Matsubara stage every solve is
+    /// repeated until its residual meets `residual_tol`
+    /// (`solve_vie2_mat`).
     fn channels(
         &mut self,
         tstps: RangeInclusive<i64>,
         stage: Solve,
         ctx: &SolverContext,
         core: &Core,
-        pairs: &[Pair],
+        pairs: &[Vec<Pair>],
         vertex: &[Vec<DenseMat>],
-        vertex_u: &[DenseMat],
-        v: &[Vec<DenseMat>],
-        u: &[Vec<f64>],
     ) -> Result<(), SolveError> {
         let Workspace {
             p,
-            fs,
-            fccs,
-            s,
-            fd,
-            fccd,
-            d,
+            f,
+            fcc,
+            chi,
+            chi_same,
+            chi_opp,
             w,
             vie2,
             cell,
         } = self;
         let (cell, threads) = (&*cell, ctx.solver.threads);
-        // the eight bosonic blocks of every k point, k point by k point
-        let mut blocks: Vec<_> = p
+        // the blocks of every k point, k point by k point
+        let (same, _) = chi_same.as_mut_slice().as_chunks_mut::<SPIN>();
+        let (opp, _) = chi_opp.as_mut_slice().as_chunks_mut::<SPIN>();
+        let (w, _) = w.as_mut_slice().as_chunks_mut::<SPIN>();
+        let mut blocks: Vec<Blocks> = p
             .as_mut_slice()
             .iter_mut()
-            .zip(fs.as_mut_slice())
-            .zip(fccs.as_mut_slice())
-            .zip(s.as_mut_slice())
-            .zip(fd.as_mut_slice())
-            .zip(fccd.as_mut_slice())
-            .zip(d.as_mut_slice())
-            .zip(w.as_mut_slice())
+            .zip(f.as_mut_slice())
+            .zip(fcc.as_mut_slice())
+            .zip(chi.as_mut_slice())
+            .zip(same.iter_mut())
+            .zip(opp.iter_mut())
+            .zip(w.iter_mut())
+            .map(|((((((p, f), fcc), chi), same), opp), w)| Blocks {
+                p,
+                f,
+                fcc,
+                chi,
+                same: same.as_mut_slice(),
+                opp: opp.as_mut_slice(),
+                w: w.as_mut_slice(),
+            })
             .collect();
         let tol = ctx.solver.residual_tol;
         try_for_chunks_with(threads, &mut blocks, vie2, |q0, chunk, vie2| {
-            for (offset, (((((((p, fs), fccs), s), fd), fccd), d), w)) in
-                chunk.iter_mut().enumerate()
-            {
+            for (offset, b) in chunk.iter_mut().enumerate() {
                 let q = q0 + offset;
+                let Blocks {
+                    p,
+                    f,
+                    fcc,
+                    chi,
+                    same,
+                    opp,
+                    w,
+                } = &mut *b;
                 for tstp in tstps.clone() {
                     self_polarize(tstp, core, pairs, cell, p, q);
-                    kernels(tstp, p, &vertex[q], -1.0, fs, fccs);
-                    kernels(tstp, p, vertex_u, 1.0, fd, fccd);
+                    kernels(tstp, p, &vertex[q], -1.0, f, fcc);
                 }
-                solve_both(*tstps.end(), ctx, stage, s, d, fs, fccs, fd, fccd, p, vie2).map_err(
-                    |(failure, channel)| {
-                        SolveError::residual(format!("chi (q = {q}, {channel})"), failure, tol)
-                    },
-                )?;
+                solve(*tstps.end(), ctx, stage, chi, f, fcc, p, vie2).map_err(|failure| {
+                    SolveError::residual(format!("chi (q = {q})"), failure, tol)
+                })?;
                 for tstp in tstps.clone() {
-                    screen(tstp, s, d, &v[q], u, w);
+                    split_and_screen(tstp, chi, &vertex[q], same, opp, w);
                 }
             }
             Ok(())
@@ -228,31 +256,46 @@ impl Workspace {
     }
 }
 
+/// The blocks of one k point, the pieces of the parallel loop.
+struct Blocks<'a> {
+    /// The polarization.
+    p: &'a mut ContourGreen,
+
+    /// The kernel.
+    f: &'a mut ContourGreen,
+
+    /// The partner of the kernel.
+    fcc: &'a mut ContourGreen,
+
+    /// The solution.
+    chi: &'a mut ContourGreen,
+
+    /// `chi^{sigma sigma}`, per spin.
+    same: &'a mut [ContourGreen],
+
+    /// `chi^{sigma -sigma}`, per spin.
+    opp: &'a mut [ContourGreen],
+
+    /// `W^{sigma sigma}`, per spin.
+    w: &'a mut [ContourGreen],
+}
+
 /// The GW approximation of the lattice in momentum space.
 pub struct KPointGW {
     /// The shared core.
     core: Core,
 
-    /// The channel vertex `tilde{V}_q(t) = U(t) + 2 V(q, t)` per k point
-    /// and step record (the library steps `0..=nt`, then the initial
-    /// values).
+    /// The vertex `cal{V}_q(t)` of the spin structure per k point and
+    /// step record (the library steps `0..=nt`, then the initial
+    /// values), a `2 n x 2 n` block on the spin, then the site-orbital.
     vertex: Vec<Vec<DenseMat>>,
-
-    /// The on-site vertex `U(t)` of the spin-difference channel per step
-    /// record, a diagonal block.
-    vertex_u: Vec<DenseMat>,
-
-    /// The non-local vertex `V(q, t)` per k point and step record.
-    v: Vec<Vec<DenseMat>>,
-
-    /// The on-site `U(t)` per step record, per site-orbital.
-    u: Vec<Vec<f64>>,
 
     /// The shared blocks; allocated at the first entry.
     workspace: Option<Workspace>,
 
-    /// The orbital pairs of the polarization.
-    polarization: Vec<Pair>,
+    /// The orbital pairs of the polarization per spin: the element
+    /// `(a, b)` of the spin channel on the stacked index.
+    polarization: Vec<Vec<Pair>>,
 
     /// The orbital pairs of the self-energy contraction.
     contraction: Vec<Pair>,
@@ -270,27 +313,11 @@ impl KPointGW {
         let core = Core::new(lattice);
         let s = lattice.n_site_orbitals();
         let steps = (0..=nt).chain([MATSUBARA]);
-        let u: Vec<Vec<f64>> = steps
-            .clone()
-            .map(|tstp| {
-                (0..s)
-                    .map(|a| {
-                        if tstp == MATSUBARA {
-                            lattice.u_initial(a)
-                        } else {
-                            lattice.u_at(a, tstp as f64 * hstep)
-                        }
-                    })
-                    .collect()
-            })
-            .collect();
-        let mut v = Vec::with_capacity(lattice.nk());
         let mut vertex = Vec::with_capacity(lattice.nk());
         for q in 0..lattice.nk() {
             let kvec = core.kvec(q).to_vec();
             let mut vq = Vec::with_capacity(nt as usize + 2);
-            let mut vtilde = Vec::with_capacity(nt as usize + 2);
-            for (i, tstp) in steps.clone().enumerate() {
+            for tstp in steps.clone() {
                 let at = |c: &Coupling| {
                     if tstp == MATSUBARA {
                         c.initial()
@@ -298,38 +325,35 @@ impl KPointGW {
                         c.value(tstp as f64 * hstep)
                     }
                 };
-                let v_t = lattice.v_q(&kvec, at);
-                vq.push(v_t.clone());
-                vtilde.push(channel_vertex(&v_t, &u[i], s));
+                let u_at = |a: usize| {
+                    if tstp == MATSUBARA {
+                        lattice.u_initial(a)
+                    } else {
+                        lattice.u_at(a, tstp as f64 * hstep)
+                    }
+                };
+                vq.push(stacked_vertex(&lattice.v_q(&kvec, at), u_at, s));
             }
-            v.push(vq);
-            vertex.push(vtilde);
+            vertex.push(vq);
         }
-        let vertex_u: Vec<DenseMat> = u
-            .iter()
-            .map(|ut| {
-                let mut d = DenseMat::zeros(s);
-                for (a, ua) in ut.iter().enumerate() {
-                    d.set(a, a, Complex::new(*ua, 0.0));
-                }
-                d
-            })
-            .collect();
         // elementwise in the orbital indices: `Sigma = i G W` of the
         // cluster GW is elementwise in the sites
-        let mut polarization = Vec::with_capacity(s * s);
-        for a in 0..s {
-            for b in 0..s {
-                polarization.push(Pair {
-                    c1: a,
-                    c2: b,
-                    a1: a,
-                    a2: b,
-                    b1: a,
-                    b2: b,
-                });
-            }
-        }
+        let polarization = (0..SPIN)
+            .map(|spin| {
+                (0..s)
+                    .flat_map(|a| {
+                        (0..s).map(move |b| Pair {
+                            c1: spin * s + a,
+                            c2: spin * s + b,
+                            a1: a,
+                            a2: b,
+                            b1: a,
+                            b2: b,
+                        })
+                    })
+                    .collect()
+            })
+            .collect();
         let mut contraction = Vec::with_capacity(s * s);
         for a in 0..s {
             for b in 0..s {
@@ -346,9 +370,6 @@ impl KPointGW {
         KPointGW {
             core,
             vertex,
-            vertex_u,
-            v,
-            u,
             workspace: None,
             polarization,
             contraction,
@@ -356,8 +377,8 @@ impl KPointGW {
         }
     }
 
-    /// The channel vertex `tilde{V}_q(t)` of the k point `q` at the
-    /// library step `tstp` (`MATSUBARA` for the initial values).
+    /// The vertex `cal{V}_q` of the spin structure of the k point `q`
+    /// at the library step `tstp` (`MATSUBARA` for the initial values).
     pub fn vertex_at(&self, tstp: i64, q: usize) -> &DenseMat {
         &self.vertex[q][index(tstp, self.vertex[q].len())]
     }
@@ -389,9 +410,6 @@ impl KPointGW {
         let KPointGW {
             core,
             vertex,
-            vertex_u,
-            v,
-            u,
             workspace,
             polarization,
             contraction,
@@ -407,9 +425,6 @@ impl KPointGW {
             core,
             polarization,
             vertex.as_slice(),
-            vertex_u,
-            v.as_slice(),
-            u,
         )?;
         contract(
             MATSUBARA,
@@ -438,9 +453,6 @@ impl KPointGW {
         let KPointGW {
             core,
             vertex,
-            vertex_u,
-            v,
-            u,
             workspace,
             polarization,
             contraction,
@@ -458,9 +470,6 @@ impl KPointGW {
             core,
             polarization,
             vertex.as_slice(),
-            vertex_u,
-            v.as_slice(),
-            u,
         )?;
         for tstp in 0..=k {
             contract(tstp, core, threads, contraction, &ws.cell, sigma, &ws.w);
@@ -483,9 +492,6 @@ impl KPointGW {
         let KPointGW {
             core,
             vertex,
-            vertex_u,
-            v,
-            u,
             workspace,
             polarization,
             contraction,
@@ -501,9 +507,6 @@ impl KPointGW {
             core,
             polarization,
             vertex.as_slice(),
-            vertex_u,
-            v.as_slice(),
-            u,
         )?;
         contract(tstp, core, threads, contraction, &ws.cell, sigma, &ws.w);
         core.restore_step(tstp, threads, sigma);
@@ -517,39 +520,37 @@ impl SelfEnergy for KPointGW {
         let Some(ws) = self.workspace.as_ref() else {
             return Vec::new();
         };
-        // one block per q point, independent of the spin: the spin-summed
-        // and the spin-difference susceptibility, and the screened `W`
+        // per q point and spin: `chi^{sigma sigma}` as `charge` and
+        // `chi^{sigma -sigma}` as `spin`, and the screened `W^{sigma sigma}`
         let mut out = Vec::new();
-        let blocks =
-            ws.s.as_slice()
-                .iter()
-                .zip(ws.d.as_slice())
-                .zip(ws.w.as_slice());
-        for (q, ((s, d), w)) in blocks.enumerate() {
-            out.push(Auxiliary::new(
-                AuxQuantity::Chi,
-                Some(AuxChannel::Charge),
-                Some(q),
-                None,
-                AuxBasis::SiteOrbital,
-                s,
-            ));
-            out.push(Auxiliary::new(
-                AuxQuantity::Chi,
-                Some(AuxChannel::Spin),
-                Some(q),
-                None,
-                AuxBasis::SiteOrbital,
-                d,
-            ));
-            out.push(Auxiliary::new(
-                AuxQuantity::Screened,
-                Some(AuxChannel::Gw),
-                Some(q),
-                None,
-                AuxBasis::SiteOrbital,
-                w,
-            ));
+        for q in 0..self.core.nk() {
+            for spin in 0..SPIN {
+                let k = KPointIdx(q);
+                out.push(Auxiliary::new(
+                    AuxQuantity::Chi,
+                    Some(AuxChannel::Charge),
+                    Some(q),
+                    Some(spin),
+                    AuxBasis::SiteOrbital,
+                    ws.chi_same.get(k, spin),
+                ));
+                out.push(Auxiliary::new(
+                    AuxQuantity::Chi,
+                    Some(AuxChannel::Spin),
+                    Some(q),
+                    Some(spin),
+                    AuxBasis::SiteOrbital,
+                    ws.chi_opp.get(k, spin),
+                ));
+                out.push(Auxiliary::new(
+                    AuxQuantity::Screened,
+                    Some(AuxChannel::Gw),
+                    Some(q),
+                    Some(spin),
+                    AuxBasis::SiteOrbital,
+                    ws.w.get(k, spin),
+                ));
+            }
         }
         out
     }
@@ -591,142 +592,125 @@ impl SelfEnergy for KPointGW {
     fn reset(&mut self) {}
 }
 
-/// The polarization `-i sum_k w_k G_k(1, 2) G_{k - q}(2, 1)` of the k
-/// point `q` on the step `tstp`, the mean over the two spins, into `p`.
+/// The polarization `-i sum_k w_k G_k(1, 2) G_{k - q}(2, 1)` of every
+/// spin channel of the k point `q` on the step `tstp`: the spin channel
+/// `sigma` into the diagonal spin block `sigma` of `p`, elementwise in
+/// the orbitals through the pairs of the spin.
 fn self_polarize(
     tstp: i64,
     core: &Core,
-    pairs: &[Pair],
+    pairs: &[Vec<Pair>],
     g: &GreenSet,
     p: &mut ContourGreen,
     q: usize,
 ) {
-    let w = -0.5 * core.weight();
+    let w = -core.weight();
     clear_step(tstp, p);
     for k in 0..core.nk() {
         let kq = core.difference(k, q);
-        for spin in 0..SPIN {
+        for (spin, pairs_spin) in pairs.iter().enumerate() {
             // `G_k(1, 2) G_{k - q}(2, 1)`: the first line at `k`
             let a = g.get(KPointIdx(k), spin);
             let b = g.get(KPointIdx(kq), spin);
-            bubble1_step(tstp, p, a, a, b, b, pairs, Complex::new(w, 0.0));
+            bubble1_step(tstp, p, a, a, b, b, pairs_spin, Complex::new(w, 0.0));
         }
     }
 }
 
-/// Solves the two channels of the step: `S` from `(F_s, F_s^cc)` and `D`
-/// from `(F_d, F_d^cc)`, both with the source `p`; on the Matsubara stage
-/// they are the fixed-point solves of `solve_vie2_mat`, whose failure is
-/// returned with the name of the channel.
+/// Solves the susceptibility of the step: `chi` from `(F, F^cc)` with
+/// the source `p`; on the Matsubara stage it is the fixed-point solve of
+/// `solve_vie2_mat`, whose failure is returned.
 #[allow(clippy::too_many_arguments)]
-fn solve_both(
+fn solve(
     tstp: i64,
     ctx: &SolverContext,
     stage: Solve,
-    s: &mut ContourGreen,
-    d: &mut ContourGreen,
-    fs: &ContourGreen,
-    fccs: &ContourGreen,
-    fd: &ContourGreen,
-    fccd: &ContourGreen,
+    chi: &mut ContourGreen,
+    f: &ContourGreen,
+    fcc: &ContourGreen,
     p: &ContourGreen,
     vie2: &mut Vie2Workspace,
-) -> Result<(), (Vie2Failure, &'static str)> {
+) -> Result<(), Vie2Failure> {
     let (beta, h) = (ctx.solver.beta, ctx.hstep());
     match stage {
         Solve::Matsubara => {
-            let (integ, tol) = (ctx.integ, ctx.solver.residual_tol);
-            solve_vie2_mat(s, fs, fccs, p, integ, beta, tol).map_err(|f| (f, "charge"))?;
-            solve_vie2_mat(d, fd, fccd, p, integ, beta, tol).map_err(|f| (f, "spin"))
+            solve_vie2_mat(chi, f, fcc, p, ctx.integ, beta, ctx.solver.residual_tol)
         }
         Solve::Start => {
-            vie2_start(s, fs, fccs, p, tstp, beta, h);
-            vie2_start(d, fd, fccd, p, tstp, beta, h);
+            vie2_start(chi, f, fcc, p, tstp, beta, h);
             Ok(())
         }
         Solve::Step => {
             vie2.reset();
-            vie2_timestep_ws(tstp, s, fs, fccs, p, ctx.integ, beta, h, vie2);
-            vie2.reset();
-            vie2_timestep_ws(tstp, d, fd, fccd, p, ctx.integ, beta, h, vie2);
+            vie2_timestep_ws(tstp, chi, f, fcc, p, ctx.integ, beta, h, vie2);
             Ok(())
         }
     }
 }
 
-/// `W = V x V + V y (V + U) + (V + U) y V + (V + U) x (V + U)` of the
-/// step from `S` and `D` (`x = (S + D) / 2`, `y = (S - D) / 2`), the
-/// vertices at the two time arguments of every block; `v` and `u` are
-/// the vertex records of the k point and the on-site `U`.
-fn screen(
+/// Splits the solution of the step into its spin blocks, per spin
+/// `chi^{sigma sigma}` into `same[sigma]` and `chi^{sigma -sigma}` into
+/// `opp[sigma]`, and screens, `W = cal{V} chi cal{V}` of the step into
+/// the diagonal spin block `w[sigma]`; the vertices at the two time
+/// arguments of every block.
+fn split_and_screen(
     tstp: i64,
-    s: &ContourGreen,
-    d: &ContourGreen,
-    v: &[DenseMat],
-    u: &[Vec<f64>],
-    w: &mut ContourGreen,
+    chi: &ContourGreen,
+    vertex: &[DenseMat],
+    same: &mut [ContourGreen],
+    opp: &mut [ContourGreen],
+    w: &mut [ContourGreen],
 ) {
-    let (n, n2) = (s.size1, s.size2);
-    for (c, k, first, second) in step_blocks(tstp, s, v.len() - 1) {
-        let (sf, ss) = (&v[first], &v[second]);
-        let (uf, us) = (&u[first], &u[second]);
-        let xb = {
-            let a = DenseMat::from_slice(n, n2, block(s, c, k));
-            let b = DenseMat::from_slice(n, n2, block(d, c, k));
-            let mut x = DenseMat::zeros(n);
-            let mut y = DenseMat::zeros(n);
-            for i in 0..n {
-                for j in 0..n2 {
-                    x.set(i, j, (a.get(i, j) + b.get(i, j)) * Complex::new(0.5, 0.0));
-                    y.set(i, j, (a.get(i, j) - b.get(i, j)) * Complex::new(0.5, 0.0));
-                }
-            }
-            (x, y)
-        };
-        let (x, y) = xb;
-        let vuf = add_diagonal(sf, uf, n);
-        let vus = add_diagonal(ss, us, n);
-        let terms = [
-            sf.mat_mul(&x).mat_mul(ss),
-            sf.mat_mul(&y).mat_mul(&vus),
-            vuf.mat_mul(&y).mat_mul(ss),
-            vuf.mat_mul(&x).mat_mul(&vus),
-        ];
-        let mut wb = DenseMat::zeros(n);
-        for t in &terms {
-            for i in 0..n {
-                for j in 0..n2 {
-                    wb.set(i, j, wb.get(i, j) + t.get(i, j));
-                }
-            }
+    let (d, d2) = (chi.size1, chi.size2);
+    let n = d / SPIN;
+    let initial = vertex.len() - 1;
+    for (c, k, first, second) in step_blocks(tstp, chi, initial) {
+        let xb = DenseMat::from_slice(d, d2, block(chi, c, k));
+        let wb = vertex[first].mat_mul(&xb).mat_mul(&vertex[second]);
+        for s in 0..SPIN {
+            let o = SPIN - 1 - s;
+            block_mut(&mut same[s], c, k).copy_from_slice(part(&xb, n, s, s).raw());
+            block_mut(&mut opp[s], c, k).copy_from_slice(part(&xb, n, s, o).raw());
+            block_mut(&mut w[s], c, k).copy_from_slice(part(&wb, n, s, s).raw());
         }
-        block_mut(w, c, k).copy_from_slice(wb.raw());
     }
 }
 
-/// `v + diag(u)` of `n` rows.
-fn add_diagonal(v: &DenseMat, u: &[f64], n: usize) -> DenseMat {
-    let mut out = v.clone();
-    for (a, ua) in u.iter().enumerate().take(n) {
-        out.set(a, a, out.get(a, a) + Complex::new(*ua, 0.0));
+/// The spin block `(s0, s1)`, `n x n`, of a `2 n x 2 n` block on the
+/// spin, then the site-orbital.
+fn part(m: &DenseMat, n: usize, s0: usize, s1: usize) -> DenseMat {
+    let mut out = DenseMat::zeros(n);
+    for a in 0..n {
+        for b in 0..n {
+            out.set(a, b, m.get(s0 * n + a, s1 * n + b));
+        }
     }
     out
 }
 
-/// The channel vertex `tilde{V} = 2 V + diag(u)` of `n` rows.
-fn channel_vertex(v: &DenseMat, u: &[f64], n: usize) -> DenseMat {
-    let mut out = v.clone();
-    for (a, ua) in u.iter().enumerate().take(n) {
-        for b in 0..n {
-            out.set(a, b, out.get(a, b) * Complex::new(2.0, 0.0));
+/// The vertex `cal{V}` of the spin structure, a `2 n x 2 n` block on the
+/// spin, then the site-orbital: `v` between every two spins and the
+/// on-site `u` of a site-orbital between opposite spins alone.
+fn stacked_vertex(v: &DenseMat, u: impl Fn(usize) -> f64, n: usize) -> DenseMat {
+    let mut out = DenseMat::zeros(SPIN * n);
+    for s in 0..SPIN {
+        for t in 0..SPIN {
+            for a in 0..n {
+                for b in 0..n {
+                    let mut x = v.get(a, b);
+                    if s != t && a == b {
+                        x += Complex::new(u(a), 0.0);
+                    }
+                    out.set(s * n + a, t * n + b, x);
+                }
+            }
         }
-        out.set(a, a, out.get(a, a) + Complex::new(*ua, 0.0));
     }
     out
 }
 
 /// The two-time self-energy of every `(k, spin)` on the step `tstp`:
-/// `Sigma^{a b}_{k sigma} = i sum_q w_q G^{a b}_{k - q, sigma} W^{a b}_q`,
+/// `Sigma^{a b}_{k sigma} = i sum_q w_q G^{a b}_{k - q, sigma} W^{sigma sigma, a b}_q`,
 /// elementwise in the orbital indices as the cluster GW; the `(k, spin)`
 /// in parallel.
 fn contract(
@@ -747,9 +731,68 @@ fn contract(
             for q in 0..nk {
                 let kq = core.difference(k, q);
                 let gb = &gs[kq * SPIN + spin];
-                let wq = w.get(KPointIdx(q), 0);
+                let wq = w.get(KPointIdx(q), spin);
                 bubble2_lines_step(tstp, sb, gb, gb, wq, wq, pairs, Complex::new(weight, 0.0));
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Term;
+
+    /// The vertex `cal{V}` of the spin structure: `V(q)` between every
+    /// two spins, the on-site `U` of a site-orbital between opposite
+    /// spins alone, on the stacked index `spin * n + a`; and the spin
+    /// block of a `2 n x 2 n` block.
+    #[test]
+    fn vertex_in_the_spin_structure() {
+        let c = Coupling::constant;
+        let lattice = Lattice::new(
+            vec![2],
+            vec![vec![1.0]],
+            vec![vec![0.0]],
+            1,
+            vec![c(0.0)],
+            vec![Term {
+                a: 0,
+                b: 0,
+                r: vec![1],
+                c: c(-1.0),
+            }],
+            vec![c(2.0)],
+            vec![Term {
+                a: 0,
+                b: 0,
+                r: vec![1],
+                c: c(0.5),
+            }],
+            c(0.0),
+        )
+        .unwrap();
+        let gw = KPointGW::new(&lattice, 4, 0.1);
+        for q in 0..2 {
+            let v = lattice.v_q(gw.core.kvec(q), Coupling::initial).get(0, 0).re;
+            let m = gw.vertex_at(0, q);
+            assert_eq!(
+                (
+                    m.get(0, 0).re,
+                    m.get(1, 1).re,
+                    m.get(0, 1).re,
+                    m.get(1, 0).re
+                ),
+                (v, v, v + 2.0, v + 2.0)
+            );
+        }
+        let mut m = DenseMat::zeros(4);
+        for i in 0..4 {
+            for j in 0..4 {
+                m.set(i, j, Complex::new((i * 4 + j) as f64, 0.0));
+            }
+        }
+        assert_eq!(part(&m, 2, 1, 0).get(0, 1).re, 9.0);
+        assert_eq!(part(&m, 2, 0, 1).get(1, 1).re, 7.0);
+    }
 }

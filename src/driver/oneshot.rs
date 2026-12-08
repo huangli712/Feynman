@@ -5,18 +5,23 @@
 // Purpose : the one-shot evaluation of any SelfEnergy
 //
 
-//! The one-shot driver (`docs/theory/oneshot.md`): the free propagator
-//! `G0` of `h (t)` is solved first, then the self-energy is evaluated
-//! once on `G0` and the Dyson equation is solved once for every
-//! component of the output `G`, without the feedback of the loops of
-//! `solve.rs`. The approximation reads `G0` only: the input `G0`, the
-//! output `G` and the two-time self-energy `Sigma` are separate sets.
+//! The one-shot driver (`docs/theory/oneshot.md`): the self-energy is
+//! evaluated once on a base point and the Dyson equation is solved once
+//! for every component of the output `G`, without the feedback of the
+//! loops of `solve.rs`. The base point, denoted `G0` below, is the free
+//! propagator of `h (t)` (`solve_one_shot`) or a solution handed to
+//! [`evaluate_one_shot`] (`solver.base`); the approximation reads `G0`
+//! only: the base point, the output `G` and the two-time self-energy
+//! `Sigma` are separate sets.
 //!
 //! *Remarks* : *Stages*
 //!
-//! 1. The base point `G0`: the three stages of the driver with a zero
-//!    self-energy, one call of the library solver per component
-//!    (`solve_free`).
+//! 1. The base point `G0`: the free propagator is the three stages of the
+//!    driver with a zero self-energy, one call of the library solver per
+//!    component (`solve_free`); a named base point is the self-consistent
+//!    solution of another approximation, solved by the run layer with the
+//!    loops of `solve.rs` and given to `evaluate_one_shot` complete on the
+//!    grid.
 //! 2. The Matsubara component: `Sigma^M [G0^M]` and one `dyson_mat`.
 //! 3. The start-up block `0..=k`: `Sigma [G0]` on the block and one
 //!    `dyson_start`.
@@ -29,7 +34,7 @@
 //! residual is checked (the equation of the output is linear in `G` once
 //! `Sigma [G0]` is fixed). The log reports the solves of the output,
 //! one `Iteration` event per component and the `Predictor` events, all
-//! without an error; the solves of `G0` are not reported.
+//! without an error; the solves of the free propagator are not reported.
 
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::dyson::DysonWorkspace;
@@ -148,7 +153,8 @@ pub fn solve_one_shot(
 /// Runs the one-shot mode for `approx` on the grid of `ctx`, as
 /// `solve_one_shot`; under the diagnostics `diagnostics` the equation
 /// residual of every tenth propagation step and of the last one is
-/// reported through `log` as well.
+/// reported through `log` as well. The base point is the free propagator,
+/// solved into `g0` by [`solve_free`] first.
 pub fn solve_one_shot_diagnostics(
     approx: &mut dyn SelfEnergy,
     ctx: &SolverContext,
@@ -159,6 +165,41 @@ pub fn solve_one_shot_diagnostics(
     log: &mut impl FnMut(&LogEvent),
 ) -> Result<(), DriverError> {
     solve_free(ctx, g0);
+    evaluate_one_shot_diagnostics(approx, ctx, g0, g, sigma, diagnostics, log)
+}
+
+/// Evaluates `approx` once on the base point `base` and solves the output
+/// `G` in `g`, as `solve_one_shot` does on the free propagator
+/// (`docs/theory/oneshot.md`, section 1): the base point is given, the
+/// free propagator or the solution of another approximation, complete on
+/// the grid of `ctx`. The approximation reads `base` only; `base`, `g`
+/// and `sigma` are three separate sets; every solve of the output is
+/// reported through `log`.
+pub fn evaluate_one_shot(
+    approx: &mut dyn SelfEnergy,
+    ctx: &SolverContext,
+    base: &GreenSet,
+    g: &mut GreenSet,
+    sigma: &mut GreenSet,
+    log: &mut impl FnMut(&LogEvent),
+) -> Result<(), DriverError> {
+    evaluate_one_shot_diagnostics(approx, ctx, base, g, sigma, Diagnostics::default(), log)
+}
+
+/// Evaluates `approx` once on the base point `base`, as
+/// `evaluate_one_shot`; under the diagnostics `diagnostics` the equation
+/// residual of every tenth propagation step and of the last one is
+/// reported through `log` as well.
+pub fn evaluate_one_shot_diagnostics(
+    approx: &mut dyn SelfEnergy,
+    ctx: &SolverContext,
+    base: &GreenSet,
+    g: &mut GreenSet,
+    sigma: &mut GreenSet,
+    diagnostics: Diagnostics,
+    log: &mut impl FnMut(&LogEvent),
+) -> Result<(), DriverError> {
+    let g0 = base;
     let s = ctx.solver;
     let k = s.order;
     let (nt, beta, mu, hstep) = (ctx.contour.nt, ctx.contour.beta, ctx.mu, ctx.hstep());
@@ -302,6 +343,8 @@ mod tests {
 
     use crate::driver::solve_with_sigma;
 
+    use crate::driver::{evaluate_one_shot, solve_free};
+
     /// The Hubbard atom (`h = 0`, `mu = 0`, one orbital) on a grid of
     /// `nt` steps of `0.2`, the solver order 2, `ntau = 8`: the context
     /// and the sets of the one-shot driver.
@@ -333,6 +376,7 @@ mod tests {
                 mix: 1.0,
                 anderson: 5,
                 mode: Solver::DEFAULT_MODE,
+                base: Solver::DEFAULT_BASE.to_string(),
                 start_tol: 1e-13,
                 start_max_iter: 200,
                 step_tol: 1e-13,
@@ -496,5 +540,60 @@ mod tests {
         let d = max_distance(&g, &g0);
         eprintln!("O3: |G - G0| {d:.3e}");
         assert!(d <= 1e-14, "{d:.3e}");
+    }
+
+    /// Case O4 (V7 of the v4 plan): the evaluation on the free propagator
+    /// handed to `evaluate_one_shot` is the one-shot solve of
+    /// `solve_one_shot`, bit for bit, with the same log.
+    #[test]
+    fn o4_given_free_base_is_the_one_shot_solve() {
+        let atom = Atom::new(6);
+        let (mut g0, mut g, mut sigma) = atom.sets();
+        let mut born = atom.born(1.0);
+        let mut events = Vec::new();
+        solve_one_shot(
+            &mut born,
+            &atom.ctx(),
+            &mut g0,
+            &mut g,
+            &mut sigma,
+            &mut |e: &LogEvent| events.push(*e),
+        )
+        .unwrap();
+        let (mut g0b, mut gb, mut sigma_b) = atom.sets();
+        let mut born = atom.born(1.0);
+        solve_free(&atom.ctx(), &mut g0b);
+        let mut given = Vec::new();
+        evaluate_one_shot(
+            &mut born,
+            &atom.ctx(),
+            &g0b,
+            &mut gb,
+            &mut sigma_b,
+            &mut |e: &LogEvent| given.push(*e),
+        )
+        .unwrap();
+        let (d0, dg, ds) = (
+            max_distance(&g0b, &g0),
+            max_distance(&gb, &g),
+            max_distance(&sigma_b, &sigma),
+        );
+        eprintln!("O4: |G0' - G0| {d0:.3e}, |G' - G| {dg:.3e}, |Sigma' - Sigma| {ds:.3e}");
+        assert_eq!((d0, dg, ds), (0.0, 0.0, 0.0));
+        // the logs agree in order, NaN (no error) being the same in both
+        let key = |e: &LogEvent| {
+            (
+                e.stage,
+                e.phase,
+                e.kb_step,
+                e.step,
+                e.t,
+                e.iter,
+                if e.err.is_nan() { 0.0 } else { e.err },
+            )
+        };
+        let expected: Vec<_> = events.iter().map(key).collect();
+        let found: Vec<_> = given.iter().map(key).collect();
+        assert_eq!(found, expected);
     }
 }

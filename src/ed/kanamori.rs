@@ -19,9 +19,10 @@
 //!
 //! The spin-orbital `(m, sigma)` sits at `2 m + sigma`, `m` the
 //! site-orbital, as in the dense block of a cluster; a pair of orbitals of
-//! a site takes the averages of the `U'` and `J` of the two orbitals. The
-//! thermal state and the real-time evolution are those of `hubbard`
-//! through the `SectorModel` trait.
+//! a site takes the averages of the `U'` and `J` of the two orbitals, or
+//! the values of a listed pair (`with_pairs`). The thermal state and the
+//! real-time evolution are those of `hubbard` through the `SectorModel`
+//! trait.
 
 use crate::ed::basis::Sector;
 use crate::ed::model::SectorModel;
@@ -54,6 +55,17 @@ pub struct KanamoriModel {
 
     /// The Kanamori `J_m`, per site-orbital.
     j: Vec<f64>,
+
+    /// The listed `U'` of pairs of orbitals of a site, `(a, b, U')` with
+    /// `a < b` (`with_pairs`); the pair takes it instead of the average.
+    up_pairs: Vec<(usize, usize, f64)>,
+
+    /// The listed `J` of pairs of orbitals of a site.
+    j_pairs: Vec<(usize, usize, f64)>,
+
+    /// The Zeeman fields `h_m`, per site-orbital: spin up takes `- h_m`,
+    /// spin down `+ h_m`; zero unless `with_zeeman` sets them.
+    zeeman: Vec<f64>,
 
     /// The chemical potential `mu`.
     mu: f64,
@@ -102,8 +114,56 @@ impl KanamoriModel {
             u,
             up,
             j,
+            up_pairs: Vec::new(),
+            j_pairs: Vec::new(),
+            zeeman: vec![0.0; n],
             mu,
         }
+    }
+
+    /// The model with the Kanamori couplings of listed pairs of orbitals
+    /// of a site: `up` and `j` hold `(a, b, U')` and `(a, b, J)` with
+    /// `a < b` two site-orbitals of one site; a listed pair takes its
+    /// values instead of the averages of the two orbitals.
+    ///
+    /// # Panics
+    ///
+    /// Panics on a pair that is not two site-orbitals `a < b` of one site.
+    #[must_use]
+    pub fn with_pairs(
+        mut self,
+        up: Vec<(usize, usize, f64)>,
+        j: Vec<(usize, usize, f64)>,
+    ) -> KanamoriModel {
+        let n = self.n_site_orbitals();
+        for &(a, b, _) in up.iter().chain(&j) {
+            assert!(
+                a < b && b < n && a / self.n_orb == b / self.n_orb,
+                "KanamoriModel::with_pairs: two site-orbitals a < b of one site required, found {a}, {b}"
+            );
+        }
+        self.up_pairs = up;
+        self.j_pairs = j;
+        self
+    }
+
+    /// The model with the Zeeman field `sum_m h_m (n_{m down} - n_{m up})`:
+    /// spin up takes `- h_m` and spin down `+ h_m` (the `zeeman` field of
+    /// `model::Cluster`, `docs/theory/hf.md`, section 1).
+    ///
+    /// # Panics
+    ///
+    /// Panics unless the list has one entry per site-orbital.
+    #[must_use]
+    pub fn with_zeeman(mut self, zeeman: Vec<f64>) -> KanamoriModel {
+        let n = self.n_site_orbitals();
+        assert_eq!(
+            zeeman.len(),
+            n,
+            "KanamoriModel::with_zeeman: one h_m per site-orbital"
+        );
+        self.zeeman = zeeman;
+        self
     }
 
     /// Number of site-orbitals.
@@ -112,11 +172,18 @@ impl KanamoriModel {
     }
 
     /// The couplings `(U', J)` of the pair of orbitals `m < m'` of a
-    /// site: the averages of the two orbitals.
+    /// site: the values of a listed pair, otherwise the averages of the
+    /// two orbitals.
     fn pair(&self, m: usize, m2: usize) -> (f64, f64) {
+        let listed = |pairs: &[(usize, usize, f64)]| {
+            pairs
+                .iter()
+                .find(|(a, b, _)| (*a, *b) == (m, m2))
+                .map(|(_, _, value)| *value)
+        };
         (
-            0.5 * (self.up[m] + self.up[m2]),
-            0.5 * (self.j[m] + self.j[m2]),
+            listed(&self.up_pairs).unwrap_or(0.5 * (self.up[m] + self.up[m2])),
+            listed(&self.j_pairs).unwrap_or(0.5 * (self.j[m] + self.j[m2])),
         )
     }
 
@@ -140,7 +207,8 @@ impl KanamoriModel {
             let s = sector.states[p];
             let mut e = -self.mu * s.count_ones() as f64;
             for (m, &eps) in self.eps.iter().enumerate() {
-                e += eps * (((s >> (2 * m)) & 1) + ((s >> (2 * m + 1)) & 1)) as f64;
+                let (n_up, n_dn) = ((s >> (2 * m)) & 1, (s >> (2 * m + 1)) & 1);
+                e += eps * (n_up + n_dn) as f64 + self.zeeman[m] * ((n_dn as f64) - (n_up as f64));
             }
             k[p * dim + p] = e;
             for &(i, j, t) in &self.hopping {
@@ -296,6 +364,16 @@ mod tests {
         )
     }
 
+    /// The Zeeman field of the atom moves the one-particle levels of every
+    /// orbital to `eps - h_m` (spin up) and `eps + h_m` (spin down).
+    #[test]
+    fn zeeman_field_splits_the_atom_levels() {
+        let sector = Sector::new(4, 1);
+        let model = atom(1.0, 0.5, 0.2).with_zeeman(vec![0.3, -0.1]);
+        let k = model.sector_matrix(&sector);
+        assert_eq!((k[0], k[5], k[10], k[15]), (-0.3, 0.3, 0.1, -0.1));
+    }
+
     /// `H_int` in the sector from the tuples of a bare vertex, every
     /// tuple applied as `c^dag_a c^dag_b c_d c_c` with its value and the
     /// factor `1 / 4` of `H_int = 1 / 4 sum v c^dag c^dag c c`.
@@ -380,6 +458,63 @@ mod tests {
             }
         }
         eprintln!("U7: Kanamori at U' = J = 0 against HubbardModel: {worst:.3e}");
+        assert!(worst < 1e-13, "{worst:.3e}");
+    }
+
+    /// Case U7 (V8 of the v4 plan): a listed pair of orbitals takes its
+    /// couplings: the model of a site with three orbitals and every pair
+    /// listed at `(U', J)`, the per-orbital lists at zero, reproduces,
+    /// sector by sector and in the thermal state, the model whose
+    /// per-orbital lists average to the same couplings of the pairs.
+    #[test]
+    fn listed_pairs_reproduce_the_averaged_model() {
+        let (eps, u) = ([0.2, -0.1, 0.3], [2.0, 1.8, 2.2]);
+        let hopping = vec![(0, 1, 0.7), (0, 2, 0.4)];
+        let listed = KanamoriModel::new(
+            1,
+            3,
+            eps.to_vec(),
+            hopping.clone(),
+            u.to_vec(),
+            vec![0.0; 3],
+            vec![0.0; 3],
+            0.4,
+        )
+        .with_pairs(
+            vec![(0, 1, 0.7), (0, 2, 0.9), (1, 2, 1.1)],
+            vec![(0, 1, 0.25), (0, 2, 0.25), (1, 2, 0.35)],
+        );
+        // the per-orbital lists whose averages give the listed couplings
+        let averaged = KanamoriModel::new(
+            1,
+            3,
+            eps.to_vec(),
+            hopping,
+            u.to_vec(),
+            vec![0.5, 0.9, 1.3],
+            vec![0.15, 0.35, 0.35],
+            0.4,
+        );
+        let mut worst = 0.0f64;
+        for sector in &listed.sectors() {
+            worst = worst.max(difference(
+                &listed.sector_matrix(sector),
+                &averaged.sector_matrix(sector),
+            ));
+        }
+        let (state, reference) = (
+            ThermalState::new(&listed, 5.0),
+            ThermalState::new(&averaged, 5.0),
+        );
+        let n = listed.n_spin_orbitals();
+        let rho = state.density_matrix(&listed);
+        let other = reference.density_matrix(&averaged);
+        for a in 0..n {
+            for b in 0..n {
+                worst = worst.max((rho[a * n + b] - other[a * n + b]).abs());
+            }
+        }
+        eprintln!("U7: a listed pair against the averaged model: {worst:.3e}");
         assert!(worst < 1e-13, "{worst:.3e}");
     }
 

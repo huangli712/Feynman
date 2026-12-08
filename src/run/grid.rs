@@ -140,8 +140,8 @@ impl LatticeGrid {
             n_orb: lattice.n_site_orbitals(),
         };
         let mu = lattice.mu(-1.0);
-        let h = HamiltonianSet::from_fn(&grid.contour, layout, lattice.nk(), |c, k, _| {
-            lattice.hamiltonian(k, c, mu, &a_field)
+        let h = HamiltonianSet::from_fn(&grid.contour, layout, lattice.nk(), |c, k, spin| {
+            lattice.hamiltonian(k, spin, c, mu, &a_field)
         });
         LatticeGrid {
             grid,

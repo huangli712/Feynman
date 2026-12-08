@@ -33,6 +33,16 @@
 //! combination, `hubbard_holstein.rs`, `Sigma` carries the second Born
 //! part in the gauge of the solver already).
 //!
+//! *Remarks* : *Driven frequency*
+//!
+//! With a driven frequency (`Holstein::omega_driven`) the free
+//! propagator is the phase-space propagation of the thermal state of the
+//! initial frequency by the classical propagator of the mode
+//! (`free_driven`), and the displacement follows the full source
+//! (`Holstein::displacement_driven`); the Matsubara component stays the
+//! equilibrium of the initial state (`docs/theory/migdal.md`, section
+//! 3).
+//!
 //! *Remarks* : *Workspace*
 //!
 //! Eight bosonic sets with a `1 x 1` block per q point: the free
@@ -60,13 +70,14 @@ use kadanoffbaym::types::MATSUBARA;
 
 use kadanoffbaym::convolution::{conv_mat, convolution_timestep};
 use kadanoffbaym::equilibrium::green_single_pole;
+use kadanoffbaym::math::bose;
 use kadanoffbaym::vie2::{vie2_start, vie2_timestep_ws};
 
 use crate::driver::SolverContext;
 use crate::driver::Vie2Failure;
 use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
 use crate::kernels::Pair;
-use crate::model::Holstein;
+use crate::model::{Holstein, Propagator};
 use crate::sigma::kpoint_hf::{Core, check_layout};
 use crate::sigma::{AuxBasis, AuxQuantity, Auxiliary, SelfEnergy, SolveError};
 
@@ -141,11 +152,18 @@ struct Workspace {
 
     /// The step blocks of `g` in the cell-periodic gauge.
     cell: GreenSet,
+
+    /// The classical propagators of the modes, one per q point, when the
+    /// frequency is driven; empty otherwise.
+    propagators: Vec<Propagator>,
 }
 
 impl Workspace {
     /// The sets on the contour of the solver: the free propagators from
-    /// `green_single_pole`, scaled by two for `X = b + b^dag`.
+    /// `green_single_pole`, scaled by two for `X = b + b^dag`; with a
+    /// driven frequency their real-time components are the phase-space
+    /// propagation by the classical propagators of the modes
+    /// (`free_driven`).
     fn new(ctx: &SolverContext, core: &Core, model: &Holstein) -> Workspace {
         let build = || {
             GreenSet::from_fn(
@@ -157,11 +175,30 @@ impl Workspace {
         };
         let mut free = build();
         let two = Complex::new(2.0, 0.0);
+        let driven = model.omega_driven();
+        let propagators = if driven {
+            (0..core.nk())
+                .map(|q| model.propagator(q, ctx.contour.nt, ctx.hstep()))
+                .collect()
+        } else {
+            Vec::new()
+        };
         for q in 0..core.nk() {
             let d0 = free.get_mut(KPointIdx(q), 0);
-            green_single_pole(d0, model.omega(q), ctx.solver.beta, ctx.hstep());
+            green_single_pole(d0, model.omega_initial(q), ctx.solver.beta, ctx.hstep());
             for tstp in MATSUBARA..=ctx.contour.nt {
                 d0.smul_at(tstp, two);
+            }
+        }
+        // the real-time components of a driven frequency
+        if driven {
+            for (q, prop) in propagators.iter().enumerate() {
+                free_driven(
+                    free.get_mut(KPointIdx(q), 0),
+                    prop,
+                    model.omega_initial(q),
+                    ctx.solver.beta,
+                );
             }
         }
         let tools = (0..n_chunks(ctx.solver.threads, core.nk()))
@@ -183,6 +220,7 @@ impl Workspace {
             extra_correlation: build(),
             tools,
             cell: core.cell_set(ctx.contour),
+            propagators,
         }
     }
 
@@ -218,6 +256,7 @@ impl Workspace {
             extra_correlation,
             tools,
             cell,
+            propagators: _,
         } = self;
         let (free, cell) = (free.as_slice(), cell.as_slice());
         let mut blocks: Vec<_> = polarization
@@ -523,19 +562,29 @@ impl KPointMigdal {
         let scratch = scratch.as_mut().expect("the scratch is allocated");
         let (threads, h) = (ctx.solver.threads, ctx.hstep());
         let g0 = model.g_initial(0);
+        // the sources of the steps of the entry first: the start-up rows of
+        // the displacement read the sources up to the order of the solver
         for tstp in tstps.clone() {
             core.cell_periodic_step(tstp, threads, g, &mut ws.cell);
+            if tstp != MATSUBARA {
+                let gt = model.g_at(0, tstp as f64 * h);
+                let n = cell_particle_number(tstp, core.lattice(), g);
+                source[tstp as usize] = gt * n - g0 * *n0;
+            }
+        }
+        for tstp in tstps.clone() {
             let i = index(tstp, displacement.len());
             if tstp == MATSUBARA {
                 let x = model.equilibrium_displacement(*n0);
                 displacement[i] = (x, 0.0);
                 field[i] = g0 * x;
             } else {
-                let t = tstp as f64 * h;
-                let gt = model.g_at(0, t);
-                let n = cell_particle_number(tstp, core.lattice(), g);
-                source[tstp as usize] = gt * n - g0 * *n0;
-                displacement[i] = model.displacement(tstp, source, *n0, ctx.integ, h);
+                let gt = model.g_at(0, tstp as f64 * h);
+                displacement[i] = if ws.propagators.is_empty() {
+                    model.displacement(tstp, source, *n0, ctx.integ, h)
+                } else {
+                    model.displacement_driven(tstp, source, *n0, ctx.integ, h, &ws.propagators[0])
+                };
                 field[i] = gt * displacement[i].0;
             }
         }
@@ -714,6 +763,52 @@ impl SelfEnergy for KPointMigdal {
     }
 
     fn reset(&mut self) {}
+}
+
+/// The free propagator of a mode with a driven frequency
+/// (`docs/theory/migdal.md`, section 3) on the real-time steps: the
+/// regular phase-space propagation `x' = p`, `p' = - Omega (t)^2 x` of the
+/// thermal state of the initial frequency `w0` at the inverse temperature
+/// `beta` by the classical propagator `prop`, in the normalization `X = b
+/// + b^dag` of `green_single_pole` scaled by two. With `(u, v)` the first
+/// row of the propagator and `n_B = n_B (w0)`,
+///
+/// ```math
+/// D0^< (t, t') = - i (2 n_B + 1) (u u' + w0^2 v v') + w0 (u v' - v u'),
+///     D0^R (t, t') = 2 w0 (u v' - v u'),
+/// ```
+///
+/// ```math
+/// D0^|_ (t, tau) = - i u A - w0 v B,
+///     A = (n_B + 1) e^{- w0 tau} + n_B e^{w0 tau},
+///     B = n_B e^{w0 tau} - (n_B + 1) e^{- w0 tau},
+/// ```
+///
+/// the primes marking the earlier time `t'`. The Matsubara component is
+/// the equilibrium of the initial state and is not written.
+fn free_driven(d0: &mut ContourGreen, prop: &Propagator, w0: f64, beta: f64) {
+    let (nt, ntau) = (d0.nt as i64, d0.ntau as i64);
+    let n_b = bose(beta, w0);
+    // `< X^2 > = < P^2 > = 2 n_B + 1` of the thermal state
+    let moment = 2.0 * n_b + 1.0;
+    let dtau = beta / d0.ntau as f64;
+    for tstp in 0..=nt {
+        let (u, v) = prop.row(tstp);
+        for tp in 0..=tstp {
+            let (ut, vt) = prop.row(tp);
+            let symmetric = moment * (u * ut + w0 * w0 * v * vt);
+            let commutator = w0 * (u * vt - v * ut);
+            d0.set_less(tp, tstp, 0, 0, Complex::new(commutator, -symmetric));
+            d0.set_ret(tstp, tp, 0, 0, Complex::new(2.0 * commutator, 0.0));
+        }
+        for m in 0..=ntau {
+            let tau = m as f64 * dtau;
+            let (down, up) = ((-w0 * tau).exp(), (w0 * tau).exp());
+            let big_a = (n_b + 1.0) * down + n_b * up;
+            let big_b = n_b * up - (n_b + 1.0) * down;
+            d0.set_lmix(tstp, m, 0, 0, Complex::new(-w0 * v * big_b, -u * big_a));
+        }
+    }
 }
 
 /// The lesser component on the diagonal at the library step `tstp`,
@@ -910,6 +1005,8 @@ mod tests {
 
     use kadanoffbaym::convolution::convolution;
 
+    use kadanoffbaym::math::bose;
+
     use crate::config::{MatsubaraSolver, Solver};
     use crate::driver::Rows;
     use crate::model::{Coupling, Drive, DriveShape, Lattice, Term};
@@ -940,7 +1037,12 @@ mod tests {
     /// A Holstein ring of `n` k points with the coupling `g` and the
     /// frequency `w`.
     fn model(n: usize, g: Coupling, w: f64) -> Holstein {
-        Holstein::new(ring(n, -1.0, 1.0), vec![g; n], vec![w; n]).unwrap()
+        Holstein::new(
+            ring(n, -1.0, 1.0),
+            vec![g; n],
+            vec![Coupling::constant(w); n],
+        )
+        .unwrap()
     }
 
     /// The context of a grid with `nt` steps, `h = 0.1` and the solver
@@ -961,6 +1063,7 @@ mod tests {
             mix: 1.0,
             anderson: 5,
             mode: Solver::DEFAULT_MODE,
+            base: Solver::DEFAULT_BASE.to_string(),
             start_tol: 1e-13,
             start_max_iter: 200,
             step_tol: 1e-13,
@@ -1036,6 +1139,84 @@ mod tests {
             .chain(g.less.raw())
             .map(|x| x.abs())
             .sum()
+    }
+
+    /// Case V8 (a) of the v4 plan: the free propagator of the
+    /// time-dependent path (`free_driven`, the phase-space propagation by
+    /// the classical propagator) equals, at a constant frequency, twice
+    /// the library's `green_single_pole` on every stored element.
+    #[test]
+    fn free_propagator_of_a_constant_frequency_through_the_phase_space() {
+        let (contour, _, _) = context(40);
+        let (w0, beta, h) = (1.3, 5.0, 0.1);
+        let model = model(2, Coupling::constant(0.0), w0);
+        let prop = model.propagator(1, contour.nt, h);
+        let mut library = ContourGreen::new(&contour, Sign::Bose, Complex::ZERO);
+        let mut phase_space = ContourGreen::new(&contour, Sign::Bose, Complex::ZERO);
+        let two = Complex::new(2.0, 0.0);
+        for d0 in [&mut library, &mut phase_space] {
+            green_single_pole(d0, w0, beta, h);
+            for tstp in MATSUBARA..=contour.nt {
+                d0.smul_at(tstp, two);
+            }
+        }
+        free_driven(&mut phase_space, &prop, w0, beta);
+        let diff = distance(&phase_space, &library);
+        eprintln!("V8a: the phase-space free propagator against 2 x green_single_pole: {diff:.3e}");
+        assert!(diff <= 1e-12, "{diff:.3e}");
+    }
+
+    /// Case V8 (a) of the v4 plan: the quench of the frequency at `g =
+    /// 0`, `Omega_0 -> Omega_1` at `t = 0`. The thermal state of `Omega_0`
+    /// evolves as a classical ensemble, `< X^2 > (t) = (2 n_B + 1)
+    /// [ cos^2 Omega_1 t + (Omega_0 / Omega_1)^2 sin^2 Omega_1 t ]`, the
+    /// retarded propagator is `D0^R (t, t') = - 2 (Omega_0 / Omega_1) sin
+    /// Omega_1 (t - t')` (the equal-time commutator is kept), and the
+    /// Matsubara component stays the initial equilibrium.
+    #[test]
+    fn frequency_quench_of_the_free_mode() {
+        let (contour, _, _) = context(40);
+        let (w0, w1, beta, h) = (1.3, 0.9, 5.0, 0.1);
+        let model = Holstein::new(
+            ring(2, -1.0, 1.0),
+            vec![Coupling::constant(0.0); 2],
+            vec![Coupling::driven(w0, w1, Drive::step(0.0)); 2],
+        )
+        .unwrap();
+        assert!(model.omega_driven());
+        let prop = model.propagator(1, contour.nt, h);
+        let mut d0 = ContourGreen::new(&contour, Sign::Bose, Complex::ZERO);
+        green_single_pole(&mut d0, w0, beta, h);
+        for tstp in MATSUBARA..=contour.nt {
+            d0.smul_at(tstp, Complex::new(2.0, 0.0));
+        }
+        free_driven(&mut d0, &prop, w0, beta);
+        let moment = 2.0 * bose(beta, w0) + 1.0;
+        let (mut worst_x2, mut worst_ret) = (0.0f64, 0.0f64);
+        for tstp in 0..=contour.nt {
+            let t = tstp as f64 * h;
+            // `i D^< (t, t) = < X^2 >`
+            let x2 = -d0.get_less(tstp, tstp, 0, 0).im;
+            let want =
+                moment * ((w1 * t).cos().powi(2) + (w0 / w1).powi(2) * (w1 * t).sin().powi(2));
+            worst_x2 = worst_x2.max((x2 - want).abs());
+            for tp in 0..=tstp {
+                let want = -2.0 * (w0 / w1) * (w1 * (t - tp as f64 * h)).sin();
+                worst_ret = worst_ret.max((d0.get_ret(tstp, tp, 0, 0).re - want).abs());
+            }
+        }
+        // the Matsubara diagonal: `- D^M (0) = 2 n_B + 1`, the
+        // fluctuation at `t = 0`
+        let mat = -d0.get_mat(0, 0, 0).re;
+        eprintln!(
+            "V8a: the frequency quench at g = 0: <X^2> {worst_x2:.3e}, D^R {worst_ret:.3e}, the Matsubara diagonal {:.3e}",
+            (mat - moment).abs()
+        );
+        assert!(
+            worst_x2 <= 1e-11 && worst_ret <= 1e-11 && (mat - moment).abs() <= 1e-12,
+            "{worst_x2:.3e} {worst_ret:.3e} {}",
+            (mat - moment).abs()
+        );
     }
 
     /// Case U4: the kernels `- D0 * Pi` and `- Pi * D0` built step by
@@ -1397,6 +1578,49 @@ mod tests {
             assert!((x - (2.0 * nb + 1.0)).abs() < 1e-12, "{x}");
             let x = approx.fluctuation_at(3, q);
             assert!((x - (2.0 * nb + 1.0)).abs() < 1e-12, "{x}");
+        }
+    }
+
+    /// Case U6: an entry reads the sources of its own steps alone. The
+    /// start-up rows of the displacement read the sources up to the order
+    /// of the solver, so the field of the step 1 of the start entry comes
+    /// from the source of the step 2 of the same entry, not from an
+    /// earlier one: the first evaluation of the start entry writes the
+    /// field of a repeated evaluation.
+    #[test]
+    fn start_entry_reads_its_own_sources() {
+        let (contour, integ, solver) = context(4);
+        let h = HamiltonianSet::new(
+            &contour,
+            SpinLayout::Diagonal { n_orb: 1 },
+            4,
+            Complex::ZERO,
+        );
+        let ctx = SolverContext {
+            contour: &contour,
+            mu: 1.0,
+            h: &h,
+            integ: &integ,
+            solver: &solver,
+        };
+        let m = model(4, Coupling::constant(0.2), 1.0);
+        let mut first = KPointMigdal::new(&m, 4, 0.1);
+        let mut g = first.core.cell_set(&contour);
+        let mut state = 11u64;
+        for cb in g.iter_mut() {
+            randomize(cb, &mut state, 1.0);
+        }
+        let mut sigma = GreenSet::zeros(&contour, g.layout(), g.n_points());
+        let mut h_eff = h.clone();
+        first.matsubara(&ctx, &g, &mut sigma, &mut h_eff).unwrap();
+        first.start(&ctx, &g, &mut sigma, &mut h_eff).unwrap();
+        let mut again = KPointMigdal::new(&m, 4, 0.1);
+        again.matsubara(&ctx, &g, &mut sigma, &mut h_eff).unwrap();
+        again.start(&ctx, &g, &mut sigma, &mut h_eff).unwrap();
+        again.start(&ctx, &g, &mut sigma, &mut h_eff).unwrap();
+        for tstp in [0, 1, 2] {
+            assert_eq!(first.field_at(tstp), again.field_at(tstp));
+            assert_eq!(first.displacement_at(tstp), again.displacement_at(tstp));
         }
     }
 

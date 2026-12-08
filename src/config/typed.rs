@@ -9,6 +9,7 @@
 //! Typed configuration of PLAN.md appendix C.2: schema validation, presets,
 //! command-line overrides and defaults (appendix C.3 and C.4).
 
+use std::cmp::Ordering;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::num::NonZeroUsize;
 
@@ -21,8 +22,11 @@ use crate::config::holstein::HolsteinSpec;
 use crate::config::lattice::LatticeSpec;
 use crate::config::observables::{ObservableKind, Observables, TwoParticleSpec};
 use crate::config::value::{Diag, Entry, Table, Value};
-use crate::model::DriveShape;
+use crate::greens::{MomentumGrid, QPointIdx};
+use crate::model::{DriveShape, HolsteinError};
 use crate::sigma::{AuxChannel, AuxQuantity};
+
+use crate::config::cluster::{CLUSTER_APPROXIMATIONS, KANAMORI_APPROXIMATIONS};
 
 use crate::config::holstein::{HOLSTEIN_APPROXIMATIONS, HUBBARD_HOLSTEIN_APPROXIMATIONS};
 
@@ -186,6 +190,11 @@ pub struct Solver {
     /// Mode of the solve, `self-consistent` by default.
     pub mode: Mode,
 
+    /// Base point of the one-shot mode (`solver.base`): `"free"`, the
+    /// free propagator, or the name of an approximation of the model
+    /// table, whose self-consistent solution is the base point.
+    pub base: String,
+
     /// Convergence threshold of the Matsubara loop.
     pub mats_tol: f64,
 
@@ -234,7 +243,11 @@ impl Solver {
     pub const DEFAULT_METHOD: MatsubaraSolver = MatsubaraSolver::Fixpoint;
 
     /// Default of `mode`.
+    /// Default of `mode`.
     pub const DEFAULT_MODE: Mode = Mode::SelfConsistent;
+
+    /// Default of `base`.
+    pub const DEFAULT_BASE: &'static str = "free";
 
     /// Default of the three convergence thresholds `mats_tol`, `start_tol`
     /// and `step_tol`.
@@ -291,6 +304,8 @@ struct PartialSolver {
 
     mode: Option<Mode>,
 
+    base: Option<String>,
+
     mats_tol: Option<f64>,
 
     mats_max_iter: Option<i64>,
@@ -335,6 +350,9 @@ impl PartialSolver {
             threads: self.threads.unwrap_or_else(default_threads),
             method: self.method.unwrap_or(Solver::DEFAULT_METHOD),
             mode: self.mode.unwrap_or(Solver::DEFAULT_MODE),
+            base: self
+                .base
+                .unwrap_or_else(|| Solver::DEFAULT_BASE.to_string()),
             mats_tol: self.mats_tol.unwrap_or(Solver::DEFAULT_TOL),
             mats_max_iter: self.mats_max_iter.unwrap_or(Solver::DEFAULT_MATS_MAX_ITER),
             mix: self.mix.unwrap_or(Solver::DEFAULT_MIX),
@@ -454,6 +472,7 @@ impl Display for Config {
         writeln!(f, "solver.order = {}", s.order)?;
         writeln!(f, "solver.threads = {}", s.threads)?;
         writeln!(f, "solver.mode = {}", s.mode.name())?;
+        writeln!(f, "solver.base = {}", s.base)?;
         writeln!(f, "solver.method = {}", s.method.name())?;
         writeln!(f, "solver.mats_tol = {}", fmt_g17(s.mats_tol))?;
         writeln!(f, "solver.mats_max_iter = {}", s.mats_max_iter)?;
@@ -570,6 +589,14 @@ pub fn resolve(
         cluster.as_ref(),
         lattice.as_ref(),
         holstein.as_ref(),
+        &merged,
+        &mut diags,
+    );
+    check_base(
+        &solver,
+        model,
+        cluster.as_ref(),
+        lattice.as_ref(),
         &merged,
         &mut diags,
     );
@@ -818,11 +845,9 @@ fn check_observables(
 /// its reverse join the same two cells (`2 r = 0`, the nearest-neighbour
 /// bond of a ring of two sites has no pair basis), on the line of `v`.
 /// Migdal ignores
-/// the on-site `U` and the bonds `V` of `[holstein]`. FLEX and TOA take
-/// single-orbital sites alone, on the cluster and on the lattice (a
-/// basis of several single-orbital sites is taken): reported on the line
-/// of `approximation`. The other diagnostics point at the lines of the
-/// `u` and `v` keys of the merged table.
+/// the on-site `U` and the bonds `V` of `[holstein]`. The other
+/// diagnostics point at the lines of the `u` and `v` keys of the merged
+/// table.
 /// The density channel of a cluster or of a Kanamori vertex.
 const CLUSTER_GW: [AuxChannel; 1] = [AuxChannel::Gw];
 
@@ -860,6 +885,7 @@ fn auxiliary_channels(model: Model, approximation: Option<&str>) -> Option<&'sta
             Some("gw") => Some(&CLUSTER_GW),
             Some("tpp") => Some(&PP),
             Some("tph") => Some(&PH),
+            Some("tph-full") => Some(&PH),
             Some("flex") => Some(&CLUSTER_FLEX),
             Some("toa") => Some(&LADDERS),
             _ => None,
@@ -978,6 +1004,68 @@ fn check_two_particle(
     }
 }
 
+/// Reports the model combinations the approximation `name` cannot run.
+/// The constructors of the approximations panic on them, so the
+/// configuration layer reports them first: for the `approximation` key of
+/// the model table and for the base point of the one-shot mode
+/// (`solver.base`). `report` receives the key of the table the message
+/// belongs to and the message.
+fn check_electronic(
+    name: &str,
+    cluster: Option<&ClusterSpec>,
+    lattice: Option<&LatticeSpec>,
+    report: &mut dyn FnMut(&str, String),
+) {
+    // the `V` bonds of a lattice table after the merge
+    let has_v = |spec: &LatticeSpec| {
+        spec.lattice()
+            .map_or(!spec.v.is_empty(), |lattice| lattice.has_v())
+    };
+    if let Some(spec) = lattice
+        && ["toa", "flex"].contains(&name)
+        && has_v(spec)
+    {
+        report(
+            "v",
+            format!(
+                "approximation \"{name}\" takes the on-site U alone: the lattice has a non-local V term (hf, gw, 2b, tpp and tph take it)"
+            ),
+        );
+    }
+    // the ladders of a lattice take no bond between a site-orbital and
+    // itself whose cell vector and its reverse join the same two cells (the
+    // nearest-neighbour bond of a ring of two sites): its two oriented
+    // instances are the same pair, which the pair basis would count twice
+    if let Some(spec) = lattice
+        && ["tpp", "tph"].contains(&name)
+        && spec.lattice().is_ok_and(|lattice| {
+            let grid = lattice.grid();
+            lattice.bonds().iter().any(|term| {
+                let back: Vec<i64> = term.r.iter().map(|x| -x).collect();
+                term.a == term.b && grid.multi(grid.index(&term.r)) == grid.multi(grid.index(&back))
+            })
+        })
+    {
+        report(
+            "v",
+            format!(
+                "approximation \"{name}\" takes no bond between a site-orbital and itself whose cell vector and its reverse join the same two cells: the ring of two sites has no pair basis (hf, gw and 2b take it)"
+            ),
+        );
+    }
+    if let Some(spec) = cluster
+        && ["flex", "toa"].contains(&name)
+        && !spec.v.is_empty()
+    {
+        report(
+            "v",
+            format!(
+                "approximation \"{name}\" takes the on-site U alone: the cluster has a non-local V bond (2b, tpp and tph take it)"
+            ),
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn check_approximation(
     model: Model,
@@ -997,91 +1085,24 @@ fn check_approximation(
             diags.push(Diag::at(&path, line, msg));
         }
     };
-    // the `V` bonds of a lattice table after the merge
-    let has_v = |spec: &LatticeSpec| {
-        spec.lattice()
-            .map_or(!spec.v.is_empty(), |lattice| lattice.has_v())
-    };
-    if let Some(spec) = lattice
-        && ["toa", "flex"].contains(&spec.approximation.as_str())
-        && has_v(spec)
-    {
-        report(
-            "v",
-            format!(
-                "approximation \"{}\" takes the on-site U alone: the lattice has a non-local V term (hf, gw, 2b, tpp and tph take it)",
-                spec.approximation
-            ),
-            diags,
-        );
-    }
-    // the ladders of a lattice take no bond between a site-orbital and
-    // itself whose cell vector and its reverse join the same two cells (the
-    // nearest-neighbour bond of a ring of two sites): its two oriented
-    // instances are the same pair, which the pair basis would count twice
-    if let Some(spec) = lattice
-        && ["tpp", "tph"].contains(&spec.approximation.as_str())
-        && spec.lattice().is_ok_and(|lattice| {
-            let grid = lattice.grid();
-            lattice.bonds().iter().any(|term| {
-                let back: Vec<i64> = term.r.iter().map(|x| -x).collect();
-                term.a == term.b && grid.multi(grid.index(&term.r)) == grid.multi(grid.index(&back))
-            })
-        })
-    {
-        report(
-            "v",
-            format!(
-                "approximation \"{}\" takes no bond between a site-orbital and itself whose cell vector and its reverse join the same two cells: the ring of two sites has no pair basis (hf, gw and 2b take it)",
-                spec.approximation
-            ),
-            diags,
-        );
-    }
-    if let Some(spec) = cluster
-        && ["flex", "toa"].contains(&spec.approximation.as_str())
-        && !spec.v.is_empty()
-    {
-        report(
-            "v",
-            format!(
-                "approximation \"{}\" takes the on-site U alone: the cluster has a non-local V bond (2b, tpp and tph take it)",
-                spec.approximation
-            ),
-            diags,
-        );
-    }
-    // FLEX and TOA of the cluster table: single-orbital sites alone (the
-    // `[kanamori]` table takes both with several orbitals)
-    if let Some(spec) = cluster
-        && model == Model::Cluster
-        && ["flex", "toa"].contains(&spec.approximation.as_str())
-        && spec.orbitals > 1
-    {
-        report(
-            "approximation",
-            format!(
-                "approximation \"{}\" is defined for single-orbital sites alone: the cluster has {} orbitals per site",
-                spec.approximation, spec.orbitals
-            ),
-            diags,
-        );
-    }
-    if let Some(spec) = lattice
-        && ["toa", "flex"].contains(&spec.approximation.as_str())
-        && spec.orbitals > 1
-    {
-        report(
-            "approximation",
-            format!(
-                "approximation \"{}\" is defined for single-orbital sites alone: the lattice has {} orbitals per site",
-                spec.approximation, spec.orbitals
-            ),
-            diags,
-        );
+    // the combinations of the approximation of the table, on the keys of
+    // the table
+    let name = cluster
+        .map(|spec| spec.approximation.as_str())
+        .or(lattice.map(|spec| spec.approximation.as_str()))
+        .or(holstein.map(|spec| spec.lattice.approximation.as_str()));
+    if let Some(name) = name {
+        check_electronic(name, cluster, lattice, &mut |key, msg| {
+            report(key, msg, diags)
+        });
     }
     let Some(spec) = holstein else {
         return;
+    };
+    // the `V` bonds of the lattice table of the phonon models
+    let has_v = |spec: &LatticeSpec| {
+        spec.lattice()
+            .map_or(!spec.v.is_empty(), |lattice| lattice.has_v())
     };
     // a coupling is non-zero when its base value or the value after its drive is
     let driven = |base: f64, target: Target| {
@@ -1092,6 +1113,32 @@ fn check_approximation(
                 .iter()
                 .any(|d| d.target == target && d.v1 != 0.0)
     };
+    // the driven frequencies: positive after the drive, and the same at
+    // `q` and `-q` (`X_q = b_q + b^dag_{-q}`); the constructor of the model
+    // enforces both
+    let frequencies = spec.frequencies();
+    if let Some((q, w)) = frequencies
+        .iter()
+        .enumerate()
+        .find(|(_, w)| w.v1.partial_cmp(&0.0) != Some(Ordering::Greater))
+    {
+        report(
+            "omega",
+            HolsteinError::FrequencyNotPositive { q, omega: w.v1 }.to_string(),
+            diags,
+        );
+    }
+    let grid = MomentumGrid::new(spec.lattice.nk.clone());
+    for (q, w) in frequencies.iter().enumerate() {
+        let minus_q = grid.opposite(QPointIdx(q)).0;
+        if w != &frequencies[minus_q] {
+            report(
+                "omega",
+                HolsteinError::FrequencyPair { q, minus_q }.to_string(),
+                diags,
+            );
+        }
+    }
     if model == Model::HubbardHolstein && has_v(&spec.lattice) {
         report(
             "v",
@@ -1119,6 +1166,64 @@ fn check_approximation(
             );
         }
     }
+}
+
+/// Validates `solver.base` on the merged tree `root` (V7 of the v4 plan):
+/// the key is allowed in the one-shot mode alone; its value is `"free"`
+/// or the name of an approximation of the model table, one the run layer
+/// can schedule (the combinations of [`check_electronic`], on which the
+/// constructors would panic). Every diagnostic names `solver.base` and
+/// the line of the key.
+fn check_base(
+    solver: &Solver,
+    model: Model,
+    cluster: Option<&ClusterSpec>,
+    lattice: Option<&LatticeSpec>,
+    root: &Table,
+    diags: &mut Vec<Diag>,
+) {
+    let path = "solver.base";
+    let line = root
+        .entry("solver")
+        .and_then(|e| e.value.as_table())
+        .map_or(0, |t| t.line_of("base"));
+    if line == 0 {
+        return;
+    }
+    let report = |msg: String, diags: &mut Vec<Diag>| diags.push(Diag::at(path, line, msg));
+    if solver.mode != Mode::OneShot {
+        report(
+            "the base point is selected in the one-shot mode alone (solver.mode = \"one-shot\")"
+                .to_string(),
+            diags,
+        );
+        return;
+    }
+    if solver.base == Solver::DEFAULT_BASE {
+        return;
+    }
+    let names: &[&str] = match model {
+        Model::Cluster => CLUSTER_APPROXIMATIONS,
+        Model::Kanamori => KANAMORI_APPROXIMATIONS,
+        Model::Lattice => LATTICE_APPROXIMATIONS,
+        Model::Holstein => HOLSTEIN_APPROXIMATIONS,
+        Model::HubbardHolstein => HUBBARD_HOLSTEIN_APPROXIMATIONS,
+    };
+    if !names.contains(&solver.base.as_str()) {
+        report(
+            format!(
+                "expected \"{}\" or one of {}, found \"{}\"",
+                Solver::DEFAULT_BASE,
+                names.join(", "),
+                solver.base
+            ),
+            diags,
+        );
+        return;
+    }
+    check_electronic(&solver.base, cluster, lattice, &mut |_, msg| {
+        report(msg, diags)
+    });
 }
 
 /// Returns the `[profile]` table when present.
@@ -1338,6 +1443,7 @@ fn read_solver<'a>(
             "beta" => partial.beta = positive_float(entry, &key_path, diags),
             "method" => partial.method = method_value(entry, &key_path, diags),
             "mode" => partial.mode = mode_value(entry, &key_path, diags),
+            "base" => partial.base = string_value(entry, &key_path, diags),
             "mats_tol" => partial.mats_tol = positive_float(entry, &key_path, diags),
             "mats_max_iter" => partial.mats_max_iter = integer_at_least(entry, &key_path, 1, diags),
             "mix" => partial.mix = unit_fraction(entry, &key_path, diags),
@@ -1656,6 +1762,19 @@ fn mode_value(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Mode> 
     )
 }
 
+/// The value of a string field (`solver.base`).
+fn string_value(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<String> {
+    let Value::String(name) = &entry.value else {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected string, found {}", entry.value.type_name()),
+        ));
+        return None;
+    };
+    Some(name.clone())
+}
+
 /// Checks the grid of the merged `[solver]` table against the solver
 /// order: the start-up block needs `nt >= order` real-time steps, and the
 /// Matsubara seed, the start-up and the time stepping of every Matsubara
@@ -1703,8 +1822,9 @@ fn check_field(cluster: Option<&ClusterSpec>, diags: &mut Vec<Diag>) {
 
 /// Checks the drives and the field of the merged model table against the
 /// grid: a ramp (every shape but a step) needs `0 <= t0 < t1 <= tmax` and
-/// a step `0 <= t0 <= tmax`; the width of a field is positive. The
-/// diagnostics point at the lines of the merged values.
+/// a step `0 <= t0 <= tmax`; the width of a pulse is positive, and the
+/// direction of the field has the dimension of the model and is not zero.
+/// The diagnostics point at the lines of the merged values.
 #[allow(clippy::too_many_arguments)]
 fn check_drives(
     solver: &Solver,
@@ -1753,18 +1873,48 @@ fn check_drives(
             ));
         }
     }
-    if let Some(pulse) = field
-        && pulse.width <= 0.0
-    {
-        let line = table
-            .and_then(|t| t.entry("field"))
-            .and_then(|e| e.value.as_table())
-            .map_or(0, |t| t.line_of("width"));
+    let Some(pulse) = field else {
+        return;
+    };
+    let field_path = |key: &str| join_path(&join_path(name, "field"), key);
+    let field_table = table
+        .and_then(|t| t.entry("field"))
+        .and_then(|e| e.value.as_table());
+    let line = |key: &str| field_table.map_or(0, |t| t.line_of(key));
+    if pulse.table.is_empty() && pulse.width <= 0.0 {
         diags.push(Diag::at(
-            &join_path(&join_path(name, "field"), "width"),
-            line,
+            &field_path("width"),
+            line("width"),
             format!("expected width > 0, found width = {}", pulse.width),
         ));
+    }
+    // the direction of the field: as many components as the displacements
+    // of the model (the key vectors of a cluster, the lattice vectors
+    // otherwise) and not zero
+    if !pulse.axis.is_empty() {
+        let dimension = match (cluster, lattice, holstein) {
+            (Some(c), None, None) => c.hopping_r.iter().find(|r| !r.is_empty()).map(|r| r.len()),
+            (None, Some(l), None) => Some(l.lattice.len()),
+            (None, None, Some(h)) => Some(h.lattice.lattice.len()),
+            _ => None,
+        };
+        if dimension.is_some_and(|dim| pulse.axis.len() != dim) {
+            diags.push(Diag::at(
+                &field_path("axis"),
+                line("axis"),
+                format!(
+                    "expected {} component(s), the dimension of the model, found {}",
+                    dimension.unwrap_or(0),
+                    pulse.axis.len()
+                ),
+            ));
+        } else if pulse.axis.iter().all(|x| *x == 0.0) {
+            diags.push(Diag::at(
+                &field_path("axis"),
+                line("axis"),
+                "expected a direction that is not zero".to_string(),
+            ));
+        }
     }
 }
 
@@ -1826,6 +1976,7 @@ mod tests {
                 mix: 0.5,
                 anderson: 5,
                 mode: Solver::DEFAULT_MODE,
+                base: "free".to_string(),
                 start_tol: 1e-10,
                 start_max_iter: 100,
                 step_tol: 1e-10,
@@ -1848,6 +1999,7 @@ mod tests {
                 "model = cluster\nprofile = base\napproximation = hf\nsolver.nt = 200\nsolver.ntau = 200\n\
                  solver.tmax = 5\nsolver.beta = 10\nsolver.order = 5\nsolver.threads = {threads}\n\
                  solver.mode = self-consistent\n\
+                 solver.base = free\n\
                  solver.method = fixpoint\nsolver.mats_tol = 1e-10\nsolver.mats_max_iter = 200\n\
                  solver.mix = 0.5\nsolver.anderson = 5\nsolver.start_tol = 1e-10\n\
                  solver.start_max_iter = 100\nsolver.step_tol = 1e-10\nsolver.step_max_iter = 100\n\
@@ -1870,6 +2022,73 @@ mod tests {
         )
     }
 
+    /// `solver.base` (V7 of the v4 plan): the default `"free"` and the
+    /// summary line after `solver.mode`; the key is allowed in the one-shot
+    /// mode alone; its value is `"free"` or an approximation of the model
+    /// table that the run layer can schedule. Every diagnostic names
+    /// `solver.base`.
+    #[test]
+    fn base_is_validated() {
+        assert_eq!(ok(MINIMAL).solver.base, "free");
+        let one_shot = |solver: &str| format!("{MINIMAL}mode = \"one-shot\"\n{solver}");
+        for base in ["free", "hf", "gw"] {
+            let config = ok(&one_shot(&format!("base = \"{base}\"\n")));
+            assert_eq!(config.solver.base, base);
+            assert!(
+                config
+                    .to_string()
+                    .contains(&format!("solver.mode = one-shot\nsolver.base = {base}\n")),
+                "{config}"
+            );
+        }
+        // the key is allowed in the one-shot mode alone
+        let diags = errs(&format!("{MINIMAL}base = \"gw\"\n"));
+        assert!(
+            diags.len() == 1
+                && diags[0].path == "solver.base"
+                && diags[0].line == Some(9)
+                && diags[0].message.contains("one-shot mode alone"),
+            "{diags:?}"
+        );
+        // an unknown name
+        let diags = errs(&one_shot("base = \"linear\"\n"));
+        assert!(
+            diags.len() == 1
+                && diags[0].path == "solver.base"
+                && diags[0].line == Some(10)
+                && diags[0].message.contains(
+                    "expected \"free\" or one of hf, 2b, gw, tpp, tph, flex, toa, found \"linear\""
+                ),
+            "{diags:?}"
+        );
+        // a name of another table: `hf` on Holstein
+        let text = format!(
+            "[holstein]\nnk = [2]\ng = 0.3\nomega = 1.0\n{SOLVER_TABLE}mode = \"one-shot\"\nbase = \"hf\"\n"
+        );
+        let diags = resolve_as(&text, Model::Holstein).unwrap_err();
+        assert!(
+            diags.iter().any(|d| d.path == "solver.base"
+                && d.message
+                    .contains("expected \"free\" or one of migdal, found \"hf\"")),
+            "{diags:?}"
+        );
+        // the base takes the combinations of the approximation: TOA on a
+        // lattice with a bond is reported on `solver.base`
+        let bond = "v = [{ oi = 0, oj = 0, r = [1], v = 0.5 }]\n";
+        let lattice_text = |base: &str| {
+            format!(
+                "[lattice]\napproximation = \"2b\"\nnk = [4]\nu = [1.0]\n{bond}{SOLVER_TABLE}mode = \"one-shot\"\nbase = \"{base}\"\n"
+            )
+        };
+        let diags = resolve_as(&lattice_text("toa"), Model::Lattice).unwrap_err();
+        assert!(
+            diags.iter().any(|d| d.path == "solver.base"
+                && d.message.contains("\"toa\" takes the on-site U alone")),
+            "{diags:?}"
+        );
+        let config = resolve_as(&lattice_text("gw"), Model::Lattice).unwrap();
+        assert_eq!(config.solver.base, "gw");
+    }
     /// The key `approximation` of the model tables: the default is the
     /// first name of the table, every name of the table is accepted, a
     /// name of another table or an unknown name is reported.
@@ -1930,9 +2149,8 @@ mod tests {
     /// Born, TPP and TPH) are accepted; TPP and TPH on the nearest-neighbour
     /// bond of a ring of two sites, which has no pair basis, are reported;
     /// Migdal with a non-zero `u` or `v` is reported on the line of the
-    /// key; FLEX and TOA with several orbitals per site, and the cross
-    /// diagram of the Hubbard-Holstein table likewise, on the line of
-    /// `approximation`.
+    /// key, and the cross diagram of the Hubbard-Holstein table likewise,
+    /// on the line of `approximation`.
     #[test]
     fn unsupported_combinations_are_reported() {
         let bond = "v = [{ oi = 0, oj = 0, r = [1], v = 0.5 }]\n";
@@ -2053,29 +2271,24 @@ mod tests {
             resolve_as(&text, Model::Holstein).unwrap().approximation(),
             "migdal"
         );
-        // FLEX and TOA: single-orbital sites alone
-        let text = format!(
-            "[cluster]\napproximation = \"flex\"\nsites = 2\norbitals = 2\nu = [1.0, 1.0, 1.0, 1.0]\n{SOLVER_TABLE}"
-        );
-        let diags = resolve_as(&text, Model::Cluster).unwrap_err();
-        assert!(
-            diags.iter().any(|d| d.path == "cluster.approximation"
-                && d.line == Some(2)
-                && d.message
-                    .contains("\"flex\" is defined for single-orbital sites alone")),
-            "{diags:?}"
-        );
-        let text = format!(
-            "[lattice]\napproximation = \"toa\"\nnk = [2]\norbitals = 2\nu = [1.0, 1.0]\n{SOLVER_TABLE}"
-        );
-        let diags = resolve_as(&text, Model::Lattice).unwrap_err();
-        assert!(
-            diags.iter().any(|d| d.path == "lattice.approximation"
-                && d.line == Some(2)
-                && d.message
-                    .contains("\"toa\" is defined for single-orbital sites alone")),
-            "{diags:?}"
-        );
+        // FLEX and TOA take several orbitals per site with the
+        // intra-orbital `U` alone (V10b), on the cluster and on the lattice
+        for name in ["flex", "toa"] {
+            let text = format!(
+                "[cluster]\napproximation = \"{name}\"\nsites = 2\norbitals = 2\nu = [1.0, 1.0, 1.0, 1.0]\n{SOLVER_TABLE}"
+            );
+            assert_eq!(
+                resolve_as(&text, Model::Cluster).unwrap().approximation(),
+                name
+            );
+            let text = format!(
+                "[lattice]\napproximation = \"{name}\"\nnk = [2]\norbitals = 2\nu = [1.0, 1.0]\n{SOLVER_TABLE}"
+            );
+            assert_eq!(
+                resolve_as(&text, Model::Lattice).unwrap().approximation(),
+                name
+            );
+        }
         // a basis of several single-orbital sites is taken by the lattice TOA
         let text = format!(
             "[lattice]\napproximation = \"toa\"\nnk = [2]\nbasis = [[0.0], [0.5]]\nu = [1.0, 1.0]\n{SOLVER_TABLE}"
@@ -2632,6 +2845,7 @@ mod tests {
     fn solver_controls_default() {
         let s = ok(MINIMAL).solver;
         assert_eq!(s.method, MatsubaraSolver::Fixpoint);
+        assert_eq!(s.base, "free");
         assert_eq!(s.mats_tol, 1e-10);
         assert_eq!(s.mats_max_iter, 200);
         assert_eq!(s.mix, 0.5);
@@ -2923,6 +3137,63 @@ mod tests {
         ); // a preset may also repair the grid: order 5 needs ntau >= 6
         let text = "[cluster]\n\n[solver]\nnt = 200\nntau = 201\ntmax = 5.0\nbeta = 10.0\norder = 5\n[profile.quick.solver]\nntau = 6\n";
         assert_eq!(resolve_text(text).unwrap().solver.ntau, 6);
+    }
+
+    /// V8 (c): the direction of the field has the dimension of the model
+    /// (the lattice vectors, the key vectors of a cluster) and is not
+    /// zero; under a table of samples the width of the pulse is neither
+    /// required nor checked.
+    #[test]
+    fn field_axis_is_checked() {
+        let lattice = "[lattice]\nnk = [2]\nu = [1.0]\n";
+        let solver = "\n[solver]\nnt = 200\nntau = 200\ntmax = 5.0\nbeta = 10.0\norder = 5\n";
+        let field = |keys: &str| format!("{lattice}[lattice.field]\n{keys}\n{solver}");
+        let pulse = "e0 = 1.0\nomega = 8.0\nt0 = 1.0\nwidth = 0.5\n";
+        let diags =
+            resolve_as(&field(&format!("{pulse}axis = [1.0, 0.0]")), Model::Lattice).unwrap_err();
+        assert_eq!(
+            (diags.len(), diags[0].path.as_str(), diags[0].line),
+            (1, "lattice.field.axis", Some(9)),
+            "{diags:?}"
+        );
+        assert!(
+            diags[0]
+                .message
+                .contains("expected 1 component(s), the dimension of the model, found 2"),
+            "{diags:?}"
+        );
+        let diags =
+            resolve_as(&field(&format!("{pulse}axis = [0.0]")), Model::Lattice).unwrap_err();
+        assert!(
+            diags.len() == 1
+                && diags[0]
+                    .message
+                    .contains("expected a direction that is not zero"),
+            "{diags:?}"
+        );
+        // a table: no width, no check of it
+        resolve_as(
+            &field("table = [{ t = 0.0, e = 0.0 }, { t = 1.0, e = 1.0 }]\naxis = [1.0]\n"),
+            Model::Lattice,
+        )
+        .unwrap();
+        // the dimension of a cluster is the length of its key vectors
+        let text = format!(
+            "[cluster]\nsites = 2\nhopping = [{{ i = 0, j = 1, t = -1.0, r = [1, 0] }}]\nu = [0.0, 0.0]\n\
+             [cluster.field]\n{pulse}axis = [1.0]\n{SOLVER_TABLE}"
+        );
+        let diags = resolve_as(&text, Model::Cluster).unwrap_err();
+        assert_eq!(
+            (diags.len(), diags[0].path.as_str(), diags[0].line),
+            (1, "cluster.field.axis", Some(10)),
+            "{diags:?}"
+        );
+        assert!(
+            diags[0]
+                .message
+                .contains("expected 2 component(s), the dimension of the model, found 1"),
+            "{diags:?}"
+        );
     }
 
     /// The drives and the field of the merged instance are checked against

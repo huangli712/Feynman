@@ -8,8 +8,9 @@
 //!
 //! The typed `[holstein]` and `[hubbard-holstein]` tables
 //! (`docs/theory/migdal.md`, section 1): the keys of the `[lattice]` table
-//! with the phonon keys `g` and `omega` and the drive targets `g` and
-//! `g.i`, read by `lattice::read_lattice` with the phonon keys enabled:
+//! with the phonon keys `g` and `omega` and the drive targets `g`, `g.i`,
+//! `omega` and `omega.i`, read by `lattice::read_lattice` with the phonon
+//! keys enabled:
 //!
 //! ```toml
 //! [holstein]
@@ -20,9 +21,14 @@
 //! g = 0.3                                 # optional, a float or one value per q point, default 0
 //! omega = 1.0                             # optional, > 0, a float or one value per q point, default 1
 //!
-//! [[holstein.drive]]                      # the [lattice] drive targets and g, g.i
+//! [[holstein.drive]]                      # the [lattice] drive targets and g, g.i, omega, omega.i
 //! target = "g"                            # a constant g; g.i drives the q point i of a list
 //! v1 = 0.6
+//! t0 = 0.0
+//!
+//! [[holstein.drive]]                      # a driven frequency: omega of every q point, or omega.i
+//! target = "omega"                        # and omega.j alike, j the q point -i (Omega_q = Omega_-q > 0
+//! v1 = 1.4                                # at every time, the initial state included)
 //! t0 = 0.0
 //! ```
 //!
@@ -84,13 +90,25 @@ impl HolsteinSpec {
         }
     }
 
-    /// The frequencies `Omega_q` per q point.
-    pub fn frequencies(&self) -> Vec<f64> {
+    /// The frequencies `Omega_q (t)` per q point with every drive applied
+    /// to its frequency (a frequency without a drive is constant).
+    pub fn frequencies(&self) -> Vec<Coupling> {
+        let driven = |base: f64, target: Target| match self
+            .lattice
+            .drives
+            .iter()
+            .find(|d| d.target == target)
+        {
+            Some(d) => Coupling::driven(base, d.v1, d.drive()),
+            None => Coupling::constant(base),
+        };
         let w = &self.lattice.omega;
         if w.len() == 1 {
-            vec![w[0]; self.nq()]
+            vec![driven(w[0], Target::Omega(None)); self.nq()]
         } else {
-            w.clone()
+            (0..self.nq())
+                .map(|q| driven(w[q], Target::Omega(Some(q))))
+                .collect()
         }
     }
 

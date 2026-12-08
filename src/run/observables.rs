@@ -26,7 +26,7 @@ use kadanoffbaym::weights::Integrator;
 use kadanoffbaym::observables::density_matrix;
 
 use crate::config::{ObservableKind, ObservableSpec, Observables, PadeSpec, WignerSpec};
-use crate::greens::{GreenSet, KPointIdx};
+use crate::greens::{GreenSet, KPointIdx, SpinLayout};
 use crate::model::Lattice;
 use crate::observables::{Spectrum, WindowShape};
 use crate::run::RunError;
@@ -38,10 +38,11 @@ use crate::observables::{
     cell_double_occupancy, conductivity_shaped, continuity_series, diamagnetic, dos_rows,
     dos_t_rows, double_occupancy, double_occupancy_total, effective_temperature, fdt_peaks,
     frequencies, hf_potential_energy, hf_potential_energy_k, kinetic_energy_k, kinetic_energy_site,
-    ldos_rows_cluster, ldos_rows_lattice, mode_occupation, momentum_fluctuation, occupation,
-    pade_diagonal, pes_spectrum, phonon_spectrum_rows, quasiparticle, quasiparticle_cluster,
-    response, spectral_diagonal_shaped, spectral_function_shaped, spin_density, tr_arpes_rows_with,
-    wigner_elements_shaped, wigner_shaped, wigner_two_sided_shaped, within,
+    ldos_rows_cluster, ldos_rows_lattice, mode_occupation, mode_occupation_driven,
+    momentum_fluctuation, occupation, pade_diagonal, pes_spectrum, phonon_spectrum_rows,
+    quasiparticle, quasiparticle_cluster, response, spectral_diagonal_shaped,
+    spectral_function_shaped, spin_density, tr_arpes_rows_with, wigner_elements_shaped,
+    wigner_shaped, wigner_two_sided_shaped, within,
 };
 
 use crate::output::write_table;
@@ -233,12 +234,13 @@ fn pade_parameters(spec: &ObservableSpec) -> Result<&PadeSpec, RunError> {
 }
 
 /// The rows of `matsubara_spectrum.txt`: the Pade spectrum of the
-/// Matsubara component (V6d of the v4 plan), `# site orb omega A` for a
-/// cluster (the spin block `0`; `n_up = n_down` without a magnetic
-/// field) and `# k orb omega A` for a lattice-type model (the selected k
-/// points, every one when `k` is absent; the spin sum). The frequencies
-/// cover `- omega_max ..= omega_max` in `n_omega` points; the spectrum is
-/// a Lorentzian of the half-width `4` output spacings, which a peak of
+/// Matsubara component (V6d of the v4 plan), `# site orb spin omega A`
+/// for a cluster (the two spins of every site-orbital of the dense
+/// block, `a = 2 m + spin`, apart; a Zeeman field splits them) and
+/// `# k orb omega A` for a lattice-type model (the selected k points,
+/// every one when `k` is absent; the spin sum). The frequencies cover
+/// `- omega_max ..= omega_max` in `n_omega` points; the spectrum is a
+/// Lorentzian of the half-width `4` output spacings, which a peak of
 /// the grid resolves for a quadrature to `1e-9`.
 fn matsubara_spectrum_file_rows(
     input: &ObservableInput,
@@ -251,7 +253,7 @@ fn matsubara_spectrum_file_rows(
         .collect();
     let (header, spins, orbitals) = match input.lattice {
         None => (
-            vec!["site", "orb", "omega", "A"],
+            vec!["site", "orb", "spin", "omega", "A"],
             vec![0],
             input.sites * input.orb,
         ),
@@ -286,17 +288,31 @@ fn matsubara_spectrum_file_rows(
             .collect();
         for o in 0..orbitals {
             for (j, &omega) in omegas.iter().enumerate() {
-                // the spin sum of the site-orbital at the frequency
-                let a: f64 = spectra
-                    .iter()
-                    .map(|spectrum| spectrum[j].get(o, o).re)
-                    .sum();
-                let row = match input.lattice {
-                    // the site and the orbital of the site-orbital
-                    None => vec![(o / input.orb) as f64, (o % input.orb) as f64, omega, a],
-                    Some(_) => vec![k as f64, o as f64, omega, a],
-                };
-                rows.push(row);
+                match input.lattice {
+                    // the site and the orbital of the site-orbital, and its
+                    // two spins `a = 2 o + spin` of the dense block apart
+                    None => {
+                        for spin in 0..SPIN {
+                            let a = SpinLayout::dense_index(o, spin);
+                            let value = spectra[0][j].get(a, a).re;
+                            rows.push(vec![
+                                (o / input.orb) as f64,
+                                (o % input.orb) as f64,
+                                spin as f64,
+                                omega,
+                                value,
+                            ]);
+                        }
+                    }
+                    // the spin sum of the site-orbital at the frequency
+                    Some(_) => {
+                        let a: f64 = spectra
+                            .iter()
+                            .map(|spectrum| spectrum[j].get(o, o).re)
+                            .sum();
+                        rows.push(vec![k as f64, o as f64, omega, a]);
+                    }
+                }
             }
         }
     }
@@ -514,11 +530,11 @@ fn dos_file_rows(input: &ObservableInput, w: &WignerSpec) -> (Vec<&'static str>,
 
 /// The rows of `quasiparticle.txt`: for a lattice `# t k orb spin Z
 /// ReSigma ImSigma` at the spectral peak of the site-orbital `orb` of
-/// every `(k, spin)` block; for a cluster `# t site eps height Z ReSigma
-/// ImSigma` at every probe step, one row per site-orbital `i` (the
-/// column `site` is the index `site * orb + o`): the selected
-/// site-orbitals alone when `orbs` is given. the peak and the height of the spin
-/// sum of the local spectrum and the spin-averaged self-energy there
+/// every `(k, spin)` block; for a cluster `# t site spin eps height Z
+/// ReSigma ImSigma` at every probe step, one row per site-orbital `i`
+/// (the column `site` is the index `site * orb + o`) and spin, the
+/// selected site-orbitals alone when `orbs` is given: the peak and the
+/// height of the local spectrum of the spin and its self-energy there
 /// (`quasiparticle_cluster`). `ReSigma` and `ImSigma` carry the
 /// instantaneous block `Sigma^inst` of the probe step next to the Wigner
 /// transform of the retarded two-time part; `Z` keeps the centered
@@ -590,7 +606,7 @@ fn quasiparticle_file_rows(
 
 /// The rows of `quasiparticle.txt` of a cluster: the dense block and
 /// its self-energy at every probe step, one row per site-orbital `i` of
-/// the selection `orbs` (every one when empty).
+/// the selection `orbs` (every one when empty) and spin, in that order.
 fn cluster_quasiparticle_rows(
     input: &ObservableInput,
     w: &WignerSpec,
@@ -621,29 +637,32 @@ fn cluster_quasiparticle_rows(
             if !orbs.is_empty() && !orbs.contains(&i) {
                 continue;
             }
-            let (eps, height, z, re, im) = quasiparticle_cluster(&s, &sigma, i, w.omega_max);
-            // the spin-averaged instantaneous block of the site-orbital
-            let a = SPIN * i;
-            let inst = input
-                .sigma_h
-                .get(t as usize)
-                .filter(|blocks| !blocks.is_empty())
-                .map_or(0.0, |blocks| {
-                    0.5 * (blocks[0].get(a, a) + blocks[0].get(a + 1, a + 1)).re
-                });
-            rows.push(vec![
-                t as f64 * input.dt,
-                i as f64,
-                eps,
-                height,
-                z,
-                re + inst,
-                im,
-            ]);
+            for spin in 0..SPIN {
+                let a = SPIN * i + spin;
+                let (eps, height, z, re, im) = quasiparticle_cluster(&s, &sigma, a, w.omega_max);
+                // the instantaneous block of the spin at the site-orbital
+                let inst = input
+                    .sigma_h
+                    .get(t as usize)
+                    .filter(|blocks| !blocks.is_empty())
+                    .map_or(0.0, |blocks| blocks[0].get(a, a).re);
+                rows.push(vec![
+                    t as f64 * input.dt,
+                    i as f64,
+                    spin as f64,
+                    eps,
+                    height,
+                    z,
+                    re + inst,
+                    im,
+                ]);
+            }
         }
     }
     (
-        vec!["t", "site", "eps", "height", "Z", "ReSigma", "ImSigma"],
+        vec![
+            "t", "site", "spin", "eps", "height", "Z", "ReSigma", "ImSigma",
+        ],
         rows,
     )
 }
@@ -736,15 +755,15 @@ fn instantaneous(input: &ObservableInput, t: i64, k: usize, spin: usize, orb: us
     electronic + input.phonon_field.get(t as usize).copied().unwrap_or(0.0)
 }
 
-/// The rows of `self_energy.txt`: `# t k orb omega ReSigma ImSigma`,
+/// The rows of `self_energy.txt`: `# t k orb spin omega ReSigma ImSigma`,
 /// the retarded self-energy
-/// `Sigma^R (k, o, omega, t) = Sigma^inst (t) + Sigma~^R_dyn (t, omega)`
-/// of the selected k points (every k point when `k` is absent) and
-/// site-orbitals (every one when `orbs` is absent) at every probe step:
-/// the instantaneous block of the probe step (the recorded Hartree-Fock
-/// block, the phonon field `g_0 x` included) and the Wigner transform of
-/// the retarded two-time part on the window of the sub-table, averaged
-/// over the spins.
+/// `Sigma^R (k, o, sigma, omega, t) = Sigma^inst (t) + Sigma~^R_dyn (t, omega)`
+/// of the selected k points (every k point when `k` is absent),
+/// site-orbitals (every one when `orbs` is absent) and spins at every
+/// probe step: the instantaneous block of the probe step (the recorded
+/// Hartree-Fock block, the phonon field `g_0 x` included) and the Wigner
+/// transform of the retarded two-time part on the window of the
+/// sub-table, one row per spin.
 fn self_energy_file_rows(
     input: &ObservableInput,
     spec: &ObservableSpec,
@@ -781,12 +800,8 @@ fn self_energy_file_rows(
                     o < n_orb,
                     "self_energy: the site-orbital {o} is outside the {n_orb} site-orbitals of the model"
                 );
-                let inst = (0..SPIN)
-                    .map(|spin| instantaneous(input, t, k, spin, o))
-                    .sum::<f64>()
-                    / SPIN as f64;
-                let mut dynamic = vec![(0.0, 0.0); w.nfft];
                 for spin in 0..SPIN {
+                    let inst = instantaneous(input, t, k, spin, o);
                     let sb = input.sigma.get(KPointIdx(k), spin);
                     let sigma = wigner_elements_shaped(
                         w.window_shape,
@@ -798,28 +813,28 @@ fn self_energy_file_rows(
                         w.nfft,
                         input.dt,
                     );
-                    for (p, mat) in sigma.iter().enumerate() {
-                        let value = mat.get(o, o);
-                        dynamic[p].0 += value.re / SPIN as f64;
-                        dynamic[p].1 += value.im / SPIN as f64;
-                    }
-                }
-                for (p, &omega) in omegas.iter().enumerate() {
-                    if within(omega, w.omega_max) {
-                        rows.push(vec![
-                            time,
-                            k as f64,
-                            o as f64,
-                            omega,
-                            inst + dynamic[p].0,
-                            dynamic[p].1,
-                        ]);
+                    for (p, &omega) in omegas.iter().enumerate() {
+                        if within(omega, w.omega_max) {
+                            let value = sigma[p].get(o, o);
+                            rows.push(vec![
+                                time,
+                                k as f64,
+                                o as f64,
+                                spin as f64,
+                                omega,
+                                inst + value.re,
+                                value.im,
+                            ]);
+                        }
                     }
                 }
             }
         }
     }
-    Ok((vec!["t", "k", "orb", "omega", "ReSigma", "ImSigma"], rows))
+    Ok((
+        vec!["t", "k", "orb", "spin", "omega", "ReSigma", "ImSigma"],
+        rows,
+    ))
 }
 
 /// The rows of `tr_arpes.txt`: `# t k orb omega A`, the spin-summed
@@ -971,7 +986,17 @@ fn phonon_occupation_file_rows(
             rows.push(vec![
                 t,
                 q as f64,
-                mode_occupation(tstp, migdal.phonon_at(q), model.omega(q), input.dt),
+                if model.omega_driven() {
+                    mode_occupation_driven(
+                        tstp,
+                        migdal.phonon_at(q),
+                        model.omega_initial(q),
+                        model.omega_at(q, t),
+                        input.dt,
+                    )
+                } else {
+                    mode_occupation(tstp, migdal.phonon_at(q), model.omega_initial(q), input.dt)
+                },
             ]);
         }
     }
@@ -1032,7 +1057,7 @@ fn phonon_fluctuation_file_rows(
     for tstp in 0..=input.nt {
         let t = tstp as f64 * input.dt;
         for q in 0..model.nq() {
-            let omega = model.omega(q);
+            let omega = model.omega_initial(q);
             rows.push(vec![
                 t,
                 q as f64,
@@ -1348,8 +1373,8 @@ mod tests {
         let layout = SpinLayout::Diagonal { n_orb: 1 };
         let mut g = GreenSet::zeros(&contour, layout, lattice.nk());
         for k in 0..lattice.nk() {
-            let hb = one_particle_block(&lattice, k, MATSUBARA, 0.1, 0.0);
             for spin in 0..SPIN {
+                let hb = one_particle_block(&lattice, k, spin, MATSUBARA, 0.1, 0.0);
                 from_ham(g.get_mut(KPointIdx(k), spin), 0.5, &hb, 5.0, 0.1);
             }
         }
@@ -1839,7 +1864,7 @@ mod tests {
     /// The self-energy spectrum and the quasiparticle rows carry the
     /// instantaneous block: with the blocks `c_t I` on the free ring and
     /// the phonon field `f_t` the two-time part vanishes, so
-    /// `ReSigma = c_t + f_t` at every frequency and k point and
+    /// `ReSigma = c_t + f_t` at every frequency, k point and spin and
     /// `ImSigma = 0`; the quasiparticle rows carry the same block at the
     /// peak with `Z = 1`.
     #[test]
@@ -1882,15 +1907,15 @@ mod tests {
         assert_eq!(total_rows, None);
         assert_eq!(files, ["self_energy.txt", "quasiparticle.txt"]);
         let text = fs::read_to_string(dir.join("self_energy.txt")).unwrap();
-        assert!(text.starts_with("# t k orb omega ReSigma ImSigma\n"));
+        assert!(text.starts_with("# t k orb spin omega ReSigma ImSigma\n"));
         let rows = rows_of(&dir, "self_energy.txt");
-        assert_eq!(rows.len(), 2 * 2 * 64);
+        assert_eq!(rows.len(), 2 * 2 * SPIN * 64);
         let expected = |t: usize| 0.3 + 0.01 * t as f64 - 0.2 * t as f64 / 20.0;
         for row in &rows {
-            assert_eq!(row.len(), 6);
+            assert_eq!(row.len(), 7);
             let t = (row[0] * 10.0).round() as usize;
-            assert!((row[4] - expected(t)).abs() < 1e-15, "{row:?}");
-            assert_eq!(row[5], 0.0);
+            assert!((row[5] - expected(t)).abs() < 1e-15, "{row:?}");
+            assert_eq!(row[6], 0.0);
         }
         let rows = rows_of(&dir, "quasiparticle.txt");
         assert_eq!(rows.len(), 4);

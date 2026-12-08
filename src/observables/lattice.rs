@@ -93,17 +93,24 @@ pub fn cell_double_occupancy(tstp: i64, lattice: &Lattice, g: &GreenSet) -> f64 
         .sum()
 }
 
-/// The one-particle Hamiltonian `h_k(t)` of the k point at the step with
-/// the vector potential `a` (the Peierls phase `k - a`; no
-/// chemical-potential shift; the initial values, `a = 0`, in the
-/// Matsubara slot), a `n_so x n_so` block.
-pub fn one_particle_block(lattice: &Lattice, k: usize, tstp: i64, h: f64, a: f64) -> DenseMat {
+/// The one-particle Hamiltonian `h_{k sigma}(t)` of the k point and the
+/// spin channel `spin` at the step with the vector potential `a` (the
+/// Peierls phase `k - a`; no chemical-potential shift; the initial values,
+/// `a = 0`, in the Matsubara slot), a `n_so x n_so` block.
+pub fn one_particle_block(
+    lattice: &Lattice,
+    k: usize,
+    spin: usize,
+    tstp: i64,
+    h: f64,
+    a: f64,
+) -> DenseMat {
     let kv = lattice.k_point(KPointIdx(k));
     if tstp == MATSUBARA {
-        lattice.block(&kv, 0.0, 0.0, Coupling::initial)
+        lattice.block(&kv, spin, 0.0, 0.0, Coupling::initial)
     } else {
         let t = tstp as f64 * h;
-        lattice.block(&kv, a, 0.0, |c| c.value(t))
+        lattice.block(&kv, spin, a, 0.0, |c| c.value(t))
     }
 }
 
@@ -127,7 +134,7 @@ pub fn total_kinetic_energy(
     (0..lattice.nk())
         .flat_map(|k| (0..SPIN).map(move |spin| (k, spin)))
         .map(|(k, spin)| {
-            let hb = one_particle_block(lattice, k, tstp, h, a);
+            let hb = one_particle_block(lattice, k, spin, tstp, h, a);
             let rho = density_matrix(g.get(KPointIdx(k), spin), tstp);
             kinetic_energy(hb.raw(), &rho)
         })
@@ -153,9 +160,9 @@ pub fn kinetic_energy_k(
     };
     (0..lattice.nk())
         .map(|k| {
-            let hb = one_particle_block(lattice, k, tstp, h, a);
             (0..SPIN)
                 .map(|spin| {
+                    let hb = one_particle_block(lattice, k, spin, tstp, h, a);
                     let rho = density_matrix(g.get(KPointIdx(k), spin), tstp);
                     kinetic_energy(hb.raw(), &rho)
                 })
@@ -292,7 +299,7 @@ mod tests {
         let layout = SpinLayout::Diagonal { n_orb: 1 };
         let mut g = GreenSet::zeros(&contour, layout, lattice.nk());
         for k in 0..lattice.nk() {
-            let hb = one_particle_block(&lattice, k, MATSUBARA, 0.05, 0.0);
+            let hb = one_particle_block(&lattice, k, 0, MATSUBARA, 0.05, 0.0);
             for spin in 0..SPIN {
                 from_ham(g.get_mut(KPointIdx(k), spin), mu, &hb, beta, 0.05);
             }
@@ -317,7 +324,7 @@ mod tests {
             let eps = 2.0 * t * kv[0].cos() - mu;
             assert!((occupation(MATSUBARA, &g, k, 0) - f(eps)).abs() < 1e-12);
         }
-        let _ = lattice.one_particle(KPointIdx(0), &contour);
+        let _ = lattice.one_particle(KPointIdx(0), 0, &contour);
     }
 
     /// The current of the inversion-symmetric equilibrium state vanishes;
@@ -346,7 +353,7 @@ mod tests {
         let layout = SpinLayout::Diagonal { n_orb: 1 };
         let mut g = GreenSet::zeros(&contour, layout, lattice.nk());
         for k in 0..lattice.nk() {
-            let hb = one_particle_block(&lattice, k, MATSUBARA, 0.05, 0.0);
+            let hb = one_particle_block(&lattice, k, 0, MATSUBARA, 0.05, 0.0);
             for spin in 0..SPIN {
                 from_ham(g.get_mut(KPointIdx(k), spin), mu, &hb, beta, 0.05);
             }
@@ -388,7 +395,7 @@ mod tests {
         let layout = SpinLayout::Diagonal { n_orb: 1 };
         let mut g = GreenSet::zeros(&contour, layout, lattice.nk());
         for k in 0..lattice.nk() {
-            let hb = one_particle_block(&lattice, k, MATSUBARA, 0.05, 0.0);
+            let hb = one_particle_block(&lattice, k, 0, MATSUBARA, 0.05, 0.0);
             for spin in 0..SPIN {
                 from_ham(g.get_mut(KPointIdx(k), spin), 0.5, &hb, 5.0, 0.05);
             }
@@ -426,7 +433,7 @@ mod tests {
         let layout = SpinLayout::Diagonal { n_orb: 1 };
         let mut g = GreenSet::zeros(&contour, layout, lattice.nk());
         for k in 0..lattice.nk() {
-            let hb = one_particle_block(&lattice, k, MATSUBARA, 0.05, 0.0);
+            let hb = one_particle_block(&lattice, k, 0, MATSUBARA, 0.05, 0.0);
             for spin in 0..SPIN {
                 from_ham(g.get_mut(KPointIdx(k), spin), mu, &hb, beta, 0.05);
             }
@@ -479,7 +486,7 @@ mod tests {
         let layout = SpinLayout::Diagonal { n_orb: 1 };
         let mut g = GreenSet::zeros(&contour, layout, lattice.nk());
         for k in 0..lattice.nk() {
-            let hb = one_particle_block(&lattice, k, MATSUBARA, 0.05, 0.0);
+            let hb = one_particle_block(&lattice, k, 0, MATSUBARA, 0.05, 0.0);
             for spin in 0..SPIN {
                 from_ham(g.get_mut(KPointIdx(k), spin), mu, &hb, beta, 0.05);
             }

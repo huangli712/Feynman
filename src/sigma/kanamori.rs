@@ -306,6 +306,7 @@ mod tests {
                     mix: 1.0,
                     anderson: 5,
                     mode: Solver::DEFAULT_MODE,
+                    base: Solver::DEFAULT_BASE.to_string(),
                     start_tol: 1e-13,
                     start_max_iter: 200,
                     step_tol: 1e-13,

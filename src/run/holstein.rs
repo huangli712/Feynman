@@ -28,10 +28,12 @@ use crate::sigma::{KPointHubbardHolstein, KPointMigdal, SelfEnergy};
 use crate::observables::{
     cell_particle_number, current_peierls, current_plain, drift, drift_from, occupation,
 };
-use crate::observables::{interaction_energy, momentum_fluctuation, phonon_energy, phonon_number};
+use crate::observables::{
+    interaction_energy, mode_energy_driven, momentum_fluctuation, phonon_energy, phonon_number,
+};
 use crate::observables::{potential_energy, total_kinetic_energy};
 
-use crate::run::execute::{drive, one_shot};
+use crate::run::execute::{base, drive, one_shot, solve_base};
 use crate::run::grid::LatticeGrid;
 use crate::run::observables::write_all;
 use crate::run::output::{components, failure, prepare_dir, summary, table};
@@ -52,12 +54,50 @@ fn phonons(
 ) -> [f64; 7] {
     let dt = grid.grid.hstep();
     let weight = model.weight();
-    let omega: Vec<f64> = (0..model.nq()).map(|q| model.omega(q)).collect();
+    let omega: Vec<f64> = (0..model.nq()).map(|q| model.omega_initial(q)).collect();
     let (x, p) = migdal.displacement_at(tstp);
     let n = cell_particle_number(tstp, &grid.lattice, g);
     let x2: Vec<f64> = (0..omega.len())
         .map(|q| migdal.fluctuation_at(tstp, q))
         .collect();
+    if model.omega_driven() {
+        // a driven frequency: the energy of every mode at the frequency of
+        // the step (`docs/theory/migdal.md`, section 3), `x' = Omega_0 p`
+        let at: Vec<f64> = (0..model.nq())
+            .map(|q| model.omega_at(q, tstp as f64 * dt))
+            .collect();
+        let modes: Vec<f64> = (0..model.nq())
+            .map(|q| {
+                mode_energy_driven(
+                    x2[q],
+                    momentum_fluctuation(tstp, migdal.phonon_at(q), dt),
+                    omega[q],
+                    at[q],
+                )
+            })
+            .collect();
+        // the coherent `q = 0` mode: `x' = Omega_0 p`
+        let coherent = mode_energy_driven(x * x, (omega[0] * p).powi(2), omega[0], at[0]);
+        let (e_ph, n_ph) = (
+            coherent + weight * modes.iter().sum::<f64>(),
+            coherent / at[0] + weight * modes.iter().zip(&at).map(|(e, w)| e / w).sum::<f64>()
+                - 0.5,
+        );
+        return [
+            n,
+            x,
+            p,
+            n_ph,
+            total_kinetic_energy(tstp, &grid.lattice, g, &grid.a_field, dt),
+            interaction_energy(
+                model.g_at(0, tstp as f64 * dt),
+                x,
+                n,
+                migdal.interaction_correlation_at(tstp),
+            ),
+            e_ph,
+        ];
+    }
     let p2: Vec<f64> = omega
         .iter()
         .enumerate()
@@ -102,6 +142,48 @@ enum Part {
 }
 
 impl Part {
+    /// The part of the approximation `name` of the table: `migdal` of
+    /// `[holstein]`, `2b+migdal` or `2b+migdal+cross` of
+    /// `[hubbard-holstein]` (with `hubbard`). The configuration layer
+    /// admits these names alone, for the approximation of the table and
+    /// for the base point of the one-shot mode alike.
+    fn new(
+        hubbard: bool,
+        name: &str,
+        model: &Holstein,
+        nt: i64,
+        dt: f64,
+    ) -> Result<Part, RunError> {
+        let part = match (hubbard, name) {
+            (false, "migdal") => Part::Migdal(Box::new(KPointMigdal::new(model, nt, dt))),
+            (true, "2b+migdal") => {
+                Part::HubbardHolstein(Box::new(KPointHubbardHolstein::new(model, nt, dt)))
+            }
+            (true, "2b+migdal+cross") => {
+                Part::HubbardHolstein(Box::new(KPointHubbardHolstein::with_cross(model, nt, dt)))
+            }
+            _ => {
+                return Err(RunError::Unsupported {
+                    model: if hubbard {
+                        "hubbard-holstein".to_string()
+                    } else {
+                        "holstein".to_string()
+                    },
+                    approximation: name.to_string(),
+                });
+            }
+        };
+        Ok(part)
+    }
+
+    /// The self-energy object handed to the driver.
+    fn solver(&mut self) -> &mut dyn SelfEnergy {
+        match self {
+            Part::Migdal(migdal) => migdal.as_mut(),
+            Part::HubbardHolstein(hh) => hh.as_mut(),
+        }
+    }
+
     /// The solved Migdal part.
     fn migdal(&self) -> &KPointMigdal {
         match self {
@@ -138,16 +220,7 @@ pub(super) fn run(
     let nk = grid.lattice.nk();
     let with_part =
         |s: [f64; 7], e_u: f64| -> Step { [s[0], s[1], s[2], s[3], s[4], e_u, s[5], s[6]] };
-    let mut part = if hubbard {
-        let cross = config.approximation() == "2b+migdal+cross";
-        Part::HubbardHolstein(Box::new(if cross {
-            KPointHubbardHolstein::with_cross(&model, nt, dt)
-        } else {
-            KPointHubbardHolstein::new(&model, nt, dt)
-        }))
-    } else {
-        Part::Migdal(Box::new(KPointMigdal::new(&model, nt, dt)))
-    };
+    let mut part = Part::new(hubbard, config.approximation(), &model, nt, dt)?;
     // the instantaneous self-energy of the second Born part per step, and
     // the phonon field `g_0 x`
     let mut sigma_h_series = Vec::new();
@@ -156,16 +229,34 @@ pub(super) fn run(
     // solve leaves its diagnostic there
     let dir = prepare_dir(&config.output.dir)?;
     let mut files = vec![summary(&dir, config)?];
+    // the base point named by `solver.base`: the self-consistent solution
+    // of that approximation into `g0`; its events reach `log` and are not
+    // counted in the statistics of the evaluation
+    if let Some(name) = base(config)
+        && let Some(g0) = g0.as_mut()
+    {
+        let mut base_approx = Part::new(hubbard, name, &model, nt, dt)?;
+        let mut sigma_base = grid.greens();
+        if let Err(error) = solve_base(
+            &grid.ctx(&config.solver),
+            base_approx.solver(),
+            g0,
+            &mut sigma_base,
+            diagnostics,
+            log,
+        ) {
+            failure(&dir, &config.output, g0, &error, dt);
+            return Err(error.into());
+        }
+    }
     // the Migdal part alone, or the second Born part and the Migdal part
     // together
-    let approx: &mut dyn SelfEnergy = match &mut part {
-        Part::Migdal(migdal) => migdal.as_mut(),
-        Part::HubbardHolstein(hh) => hh.as_mut(),
-    };
+    let approx = part.solver();
     let statistics = match drive(
         &grid.ctx(&config.solver),
         approx,
         g0.as_mut(),
+        base(config).is_some(),
         &mut g,
         &mut sigma,
         diagnostics,

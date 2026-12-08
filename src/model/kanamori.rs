@@ -25,7 +25,9 @@
 //!
 //! A pair of orbitals of a site takes the averages of the `U'` and `J` of
 //! the two orbitals: a tuple carries links to its couplings with weights,
-//! and its value at a step is the weighted sum.
+//! and its value at a step is the weighted sum. A listed pair of the
+//! cluster (`Cluster::with_kanamori_pairs`) takes its own couplings
+//! instead, constant in time.
 //!
 //! *Remarks* : *Index*
 //!
@@ -74,6 +76,10 @@ enum Link {
 
     /// The `k`-th `V_ij` bond.
     V(usize),
+
+    /// A fixed value: the weight is the value (the couplings of a listed
+    /// pair of orbitals, which do not depend on time).
+    Fixed,
 }
 
 /// The antisymmetrized bare vertex of a cluster: the tuples and, per
@@ -226,8 +232,16 @@ fn build(cluster: &Cluster) -> (Vec<Tuple>, Vec<Vec<(Link, f64)>>) {
         for o in 0..n_orb {
             for o2 in o + 1..n_orb {
                 let (m, m2) = (site * n_orb + o, site * n_orb + o2);
-                let up = || vec![(Link::Up(m), 0.5), (Link::Up(m2), 0.5)];
-                let j = |sign: f64| vec![(Link::J(m), 0.5 * sign), (Link::J(m2), 0.5 * sign)];
+                // a listed pair takes its couplings, any other pair the
+                // averages of the two orbitals
+                let up = || match cluster.up_pair(m, m2) {
+                    Some(x) => vec![(Link::Fixed, x)],
+                    None => vec![(Link::Up(m), 0.5), (Link::Up(m2), 0.5)],
+                };
+                let j = |sign: f64| match cluster.j_pair(m, m2) {
+                    Some(x) => vec![(Link::Fixed, sign * x)],
+                    None => vec![(Link::J(m), 0.5 * sign), (Link::J(m2), 0.5 * sign)],
+                };
                 for s in 0..SPIN {
                     // parallel spins: U' - J
                     let mut l = up();
@@ -275,6 +289,7 @@ fn coupling(cluster: &Cluster, link: Link, t: f64) -> f64 {
         Link::Up(i) => cluster.up_at(i, t),
         Link::J(i) => cluster.j_at(i, t),
         Link::V(k) => cluster.v_bonds()[k].2.value(t),
+        Link::Fixed => 1.0,
     }
 }
 
@@ -285,6 +300,7 @@ fn coupling_initial(cluster: &Cluster, link: Link) -> f64 {
         Link::Up(i) => cluster.up_initial(i),
         Link::J(i) => cluster.j_initial(i),
         Link::V(k) => cluster.v_bonds()[k].2.initial(),
+        Link::Fixed => 1.0,
     }
 }
 
@@ -294,7 +310,7 @@ mod tests {
 
     use kadanoffbaym::types::MATSUBARA;
 
-    use crate::model::{Coupling, Drive, Vertex};
+    use crate::model::{ClusterError, Coupling, Drive, Vertex};
 
     use crate::model::{from_interaction, hartree_fock};
 
@@ -645,6 +661,99 @@ mod tests {
             let diff = difference(&bare.hartree_fock(tstp, &rho), &hartree_fock(&vertex, &rho));
             assert!(diff < 1e-14, "two orbitals, tstp = {tstp}: {diff:.3e}");
         }
+    }
+
+    /// Case U1 (V8 of the v4 plan): a listed pair of orbitals takes its
+    /// own couplings and every other pair the averages of the two
+    /// orbitals, at every step; a listed pair equal to the averages leaves
+    /// the vertex unchanged, to the rounding; a pair that is not two
+    /// site-orbitals `a < b` of one site, or listed twice, is rejected.
+    #[test]
+    fn listed_pairs_take_their_couplings() {
+        let (c, k) = (Coupling::constant, 0.25);
+        // three orbitals, the pair (0, 1) listed
+        let listed = cluster(1, 3)
+            .with_kanamori(vec![c(0.2), c(0.4), c(0.3)], vec![c(1.0), c(1.4), c(0.8)])
+            .unwrap()
+            .with_kanamori_pairs(vec![(0, 1, 0.7)], vec![(0, 1, 0.25)])
+            .unwrap();
+        assert!(listed.has_kanamori());
+        assert_eq!(listed.up_pair(0, 1), Some(0.7));
+        assert_eq!(listed.j_pair(0, 1), Some(0.25));
+        assert_eq!(listed.up_pair(1, 0), None);
+        assert_eq!(listed.j_pair(0, 2), None);
+        // the per-orbital lists whose averages give the couplings of the
+        // three pairs: (0.7, 0.25), (0.9, 0.25) and (1.1, 0.35)
+        let averaged = cluster(1, 3)
+            .with_kanamori(
+                vec![c(0.15), c(0.35), c(0.35)],
+                vec![c(0.5), c(0.9), c(1.3)],
+            )
+            .unwrap();
+        let (a, b) = (
+            BareVertex::new(&listed, 2, k),
+            BareVertex::new(&averaged, 2, k),
+        );
+        assert_eq!(a.tuples(), b.tuples());
+        for tstp in [MATSUBARA, 0, 2] {
+            for t in all_tuples(6) {
+                let [p, q, r, s] = t;
+                let x = a.v(tstp, p, q, r, s);
+                assert!(close(x, b.v(tstp, p, q, r, s)), "{t:?} at {tstp}: {x}");
+            }
+        }
+        // a listed pair equal to the averages: unchanged, to the rounding
+        let uniform = cluster(1, 2)
+            .with_kanamori(vec![c(0.3); 2], vec![c(1.2); 2])
+            .unwrap();
+        let same = uniform
+            .clone()
+            .with_kanamori_pairs(vec![(0, 1, 1.2)], vec![(0, 1, 0.3)])
+            .unwrap();
+        let (a, b) = (
+            BareVertex::new(&same, 2, k),
+            BareVertex::new(&uniform, 2, k),
+        );
+        for tstp in [MATSUBARA, 0, 2] {
+            for t in all_tuples(4) {
+                let [p, q, r, s] = t;
+                assert!(
+                    close(a.v(tstp, p, q, r, s), b.v(tstp, p, q, r, s)),
+                    "{t:?} at {tstp}"
+                );
+            }
+        }
+        // the errors
+        let two = cluster(1, 2)
+            .with_kanamori(vec![c(0.0); 2], vec![c(0.0); 2])
+            .unwrap();
+        assert_eq!(
+            two.clone().with_kanamori_pairs(vec![(1, 0, 1.0)], vec![]),
+            Err(ClusterError::Pair {
+                name: "up_pair",
+                a: 1,
+                b: 0,
+                twice: false
+            })
+        );
+        assert_eq!(
+            two.clone().with_kanamori_pairs(vec![], vec![(0, 2, 1.0)]),
+            Err(ClusterError::Pair {
+                name: "j_pair",
+                a: 0,
+                b: 2,
+                twice: false
+            })
+        );
+        assert_eq!(
+            two.with_kanamori_pairs(vec![(0, 1, 1.0), (0, 1, 2.0)], vec![]),
+            Err(ClusterError::Pair {
+                name: "up_pair",
+                a: 0,
+                b: 1,
+                twice: true
+            })
+        );
     }
 
     /// Case U1: the Hartree-Fock block of a spin-block-diagonal `rho`

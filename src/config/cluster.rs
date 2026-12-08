@@ -22,6 +22,7 @@
 //! hopping = [{ i = 0, j = 1, t = 1.0 }]   # optional, bonds with i < j
 //!                                    #   r = [1]: the key vector of the Peierls phase, optional
 //! u = [2.0, 2.0]                     # optional, per site-orbital, default 0
+//! zeeman = [0.0, 0.0]               # optional, the Zeeman field, per site-orbital, default 0
 //! v = [{ i = 0, j = 1, v = 0.5 }]        # optional, bonds with i < j
 //! mu = 1.0                           # optional, default 0
 //!
@@ -32,7 +33,7 @@
 //! width = 0.5                        # required
 //!
 //! [[cluster.drive]]                  # optional, one table per drive
-//! target = "u.0"                     # required: onsite.i | hopping.k | u.i | v.k | mu
+//! target = "u.0"                     # required: onsite.i | hopping.k | u.i | v.k | zeeman.i | mu
 //! v1 = 0.0                           # required, the value after the drive
 //! t0 = 0.0                           # required, the start of the drive
 //! t1 = 0.5                           # required for a ramp, a pulse or a train, absent for a step
@@ -43,8 +44,8 @@
 //! stays valid: it is one free site at `mu = 0`. The site-orbital index is
 //! `site * orbitals + orbital`; a drive of the `k`-th entry of `hopping`
 //! or `v` counts the entries of the file in order. Every key carries its
-//! full path in the diagnostics; the lengths of `onsite`, `u`, `up` and
-//! `j` and the ranges of the bonds are checked against `sites * orbitals`
+//! full path in the diagnostics; the lengths of `onsite`, `u`, `zeeman`,
+//! `up` and `j` and the ranges of the bonds are checked against `sites * orbitals`
 //! of the same table. `[cluster]` does not know `up`, `j` and their two
 //! drive targets: they are reported as unknown keys. The shapes `pulse`
 //! (a `sin^2` envelope between `t0` and `t1`, back to the initial value)
@@ -64,7 +65,7 @@
 
 use crate::config::lattice::PulseSpec;
 use crate::config::value::{Diag, Entry, Table, Value};
-use crate::model::{Cluster, ClusterError, Coupling, Drive, DriveShape, Pulse};
+use crate::model::{Cluster, ClusterError, Coupling, Drive, DriveShape};
 
 use crate::config::lattice::{integer_vector, pulse_table};
 use crate::config::value::join_path;
@@ -74,8 +75,10 @@ use crate::config::value::join_path;
 pub const CLUSTER_APPROXIMATIONS: &[&str] = &["hf", "2b", "gw", "tpp", "tph", "flex", "toa"];
 
 /// The names of the approximations of the `[kanamori]` table, the first
-/// being the default.
-pub const KANAMORI_APPROXIMATIONS: &[&str] = &["hf", "2b", "gw", "tpp", "tph", "flex", "toa"];
+/// being the default; `tph-full` is the particle-hole ladder of the full
+/// antisymmetrized kernel (`docs/theory/kanamori-third-order.md`).
+pub const KANAMORI_APPROXIMATIONS: &[&str] =
+    &["hf", "2b", "gw", "tpp", "tph", "tph-full", "flex", "toa"];
 
 /// The coupling a drive acts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +91,11 @@ pub enum Target {
 
     /// `u.i`: the on-site interaction of the site-orbital `i`.
     U(usize),
+
+    /// `zeeman.i`: the Zeeman field of the site-orbital `i` (every model
+    /// table); `zeeman`: one constant field for every site-orbital, in the
+    /// lattice tables only (the rule of `g` and `omega`).
+    Zeeman(Option<usize>),
 
     /// `up.i`: the Kanamori `U'_i` of the site-orbital `i` (`[kanamori]`).
     Up(usize),
@@ -105,6 +113,12 @@ pub enum Target {
     /// constant coupling (`[holstein]` and `[hubbard-holstein]`);
     /// `g.i`: the coupling of the q point `i`.
     G(Option<usize>),
+
+    /// `omega`: the phonon frequency of the `[holstein]` tables, a
+    /// constant frequency (`[holstein]` and `[hubbard-holstein]`);
+    /// `omega.i`: the frequency of the q point `i` (the model requires
+    /// the frequency of `-q` to be driven alike).
+    Omega(Option<usize>),
 }
 
 impl Target {
@@ -116,16 +130,24 @@ impl Target {
         if name == "g" {
             return Some(Target::G(None));
         }
+        if name == "omega" {
+            return Some(Target::Omega(None));
+        }
+        if name == "zeeman" {
+            return Some(Target::Zeeman(None));
+        }
         let (kind, index) = name.split_once('.')?;
         let index = index.parse::<usize>().ok()?;
         match kind {
             "onsite" => Some(Target::Onsite(index)),
             "hopping" => Some(Target::Hopping(index)),
             "u" => Some(Target::U(index)),
+            "zeeman" => Some(Target::Zeeman(Some(index))),
             "up" => Some(Target::Up(index)),
             "j" => Some(Target::J(index)),
             "v" => Some(Target::V(index)),
             "g" => Some(Target::G(Some(index))),
+            "omega" => Some(Target::Omega(Some(index))),
             _ => None,
         }
     }
@@ -136,12 +158,16 @@ impl Target {
             Target::Onsite(i) => format!("onsite.{i}"),
             Target::Hopping(k) => format!("hopping.{k}"),
             Target::U(i) => format!("u.{i}"),
+            Target::Zeeman(None) => "zeeman".to_string(),
+            Target::Zeeman(Some(i)) => format!("zeeman.{i}"),
             Target::Up(i) => format!("up.{i}"),
             Target::J(i) => format!("j.{i}"),
             Target::V(k) => format!("v.{k}"),
             Target::Mu => "mu".to_string(),
             Target::G(None) => "g".to_string(),
             Target::G(Some(i)) => format!("g.{i}"),
+            Target::Omega(None) => "omega".to_string(),
+            Target::Omega(Some(i)) => format!("omega.{i}"),
         }
     }
 }
@@ -168,9 +194,9 @@ pub struct DriveSpec {
 impl DriveSpec {
     /// The `Drive` of the spec.
     pub fn drive(&self) -> Drive {
-        match self.shape {
+        match &self.shape {
             DriveShape::Step => Drive::step(self.t0),
-            shape => Drive::ramp(shape, self.t0, self.t1),
+            shape => Drive::ramp(shape.clone(), self.t0, self.t1),
         }
     }
 }
@@ -205,11 +231,22 @@ pub struct ClusterSpec {
     /// On-site interactions per site-orbital.
     pub u: Vec<f64>,
 
+    /// The Zeeman field per site-orbital; zeros by default.
+    pub zeeman: Vec<f64>,
+
     /// The Kanamori `U'` per site-orbital (`[kanamori]` only).
     pub up: Vec<f64>,
 
     /// The Kanamori `J` per site-orbital (`[kanamori]` only).
     pub j: Vec<f64>,
+
+    /// The Kanamori `U'` of listed pairs of site-orbitals, `(a, b, U')`
+    /// with `a < b` of one site (`[kanamori]` only): the pair takes it
+    /// instead of the average of the two orbitals.
+    pub up_pair: Vec<(usize, usize, f64)>,
+
+    /// The Kanamori `J` of listed pairs of site-orbitals (`[kanamori]` only).
+    pub j_pair: Vec<(usize, usize, f64)>,
 
     /// Non-local bonds `(i, j, v)` with `i < j`, in file order.
     pub v: Vec<(usize, usize, f64)>,
@@ -247,6 +284,9 @@ impl ClusterSpec {
             .map(|(k, (i, j, t))| (*i, *j, driven(*t, Target::Hopping(k))))
             .collect();
         let u = (0..n).map(|i| driven(self.u[i], Target::U(i))).collect();
+        let zeeman = (0..n)
+            .map(|i| driven(self.zeeman[i], Target::Zeeman(Some(i))))
+            .collect();
         let up = (0..n).map(|i| driven(self.up[i], Target::Up(i))).collect();
         let j = (0..n).map(|i| driven(self.j[i], Target::J(i))).collect();
         let v = self
@@ -264,7 +304,13 @@ impl ClusterSpec {
             v,
             driven(self.mu, Target::Mu),
         )?
-        .with_kanamori(j, up)?;
+        .with_kanamori(j, up)?
+        .with_zeeman(zeeman)?;
+        let cluster = if self.up_pair.is_empty() && self.j_pair.is_empty() {
+            cluster
+        } else {
+            cluster.with_kanamori_pairs(self.up_pair.clone(), self.j_pair.clone())?
+        };
         let cluster = if self.hopping_r.is_empty() {
             cluster
         } else {
@@ -276,12 +322,7 @@ impl ClusterSpec {
             )?
         };
         Ok(match &self.field {
-            Some(p) => cluster.with_field(Pulse {
-                e0: p.e0,
-                omega: p.omega,
-                t0: p.t0,
-                width: p.width,
-            }),
+            Some(p) => cluster.with_field(p.pulse()),
             None => cluster,
         })
     }
@@ -290,7 +331,7 @@ impl ClusterSpec {
 /// Reads the model table at `path`: the spec when `required`, otherwise
 /// `None` after the validation; every problem is reported with its key
 /// path and line. Every key is optional: `sites` and `orbitals` default to
-/// 1, `onsite`, `u`, `up` and `j` to zeros, `mu` to 0, `approximation` to
+/// 1, `onsite`, `u`, `zeeman`, `up` and `j` to zeros, `mu` to 0, `approximation` to
 /// `hf`. The Kanamori lists `up` and `j` and their drive targets belong to
 /// the `[kanamori]` table only (`kanamori` set); `[cluster]` reports them as
 /// unknown. The names of the approximation are `hf`, `2b`, `gw`, `tpp`,
@@ -307,8 +348,12 @@ pub fn read_cluster(
     let mut orbitals = None;
     let mut onsite = None;
     let mut u = None;
+    let mut zeeman = None;
     let mut up = None;
     let mut j = None;
+    // the listed pairs are read once the sizes are known
+    let mut up_pair_entry = None;
+    let mut j_pair_entry = None;
     let mut mu = None;
     let mut drives = None;
     let mut approximation = None;
@@ -336,11 +381,14 @@ pub fn read_cluster(
             "onsite" => onsite = float_array(entry, &key_path, diags),
             "hopping" => hopping_entry = Some(entry),
             "u" => u = float_array(entry, &key_path, diags),
+            "zeeman" => zeeman = float_array(entry, &key_path, diags),
             "up" if kanamori => up = float_array(entry, &key_path, diags),
             "j" if kanamori => j = float_array(entry, &key_path, diags),
+            "up_pair" if kanamori => up_pair_entry = Some(entry),
+            "j_pair" if kanamori => j_pair_entry = Some(entry),
             "v" => v_entry = Some(entry),
             "mu" => mu = float_value(entry, &key_path, diags),
-            "drive" => drives = drive_array(entry, &key_path, kanamori, false, diags),
+            "drive" => drives = drive_array(entry, &key_path, kanamori, false, false, diags),
             "field" if !kanamori => field = pulse_table(entry, &key_path, diags),
             _ => diags.push(Diag::at(&key_path, entry.line, "unknown key")),
         }
@@ -351,9 +399,24 @@ pub fn read_cluster(
         hopping_entry.and_then(|e| bond_array(e, &join_path(path, "hopping"), "t", n, diags));
     let hopping_r = hopping_entry.and_then(|e| bond_vectors(e, &join_path(path, "hopping"), diags));
     let v = v_entry.and_then(|e| bond_array(e, &join_path(path, "v"), "v", n, diags));
+    let mut pair = |entry: Option<&Entry>, key: &str, value_key: &str| {
+        entry.and_then(|e| {
+            pair_array(
+                e,
+                &join_path(path, key),
+                value_key,
+                n,
+                orbitals.unwrap_or(1),
+                diags,
+            )
+        })
+    };
+    let up_pair = pair(up_pair_entry, "up_pair", "up");
+    let j_pair = pair(j_pair_entry, "j_pair", "j");
     for (key, list) in [
         ("onsite", onsite.as_ref()),
         ("u", u.as_ref()),
+        ("zeeman", zeeman.as_ref()),
         ("up", up.as_ref()),
         ("j", j.as_ref()),
     ] {
@@ -376,6 +439,7 @@ pub fn read_cluster(
             u.as_deref(),
             up.as_deref(),
             j.as_deref(),
+            zeeman.as_deref(),
             hopping.as_deref(),
             v.as_deref(),
             diags,
@@ -402,8 +466,11 @@ pub fn read_cluster(
             .filter(|h| h.iter().all(|(_, j, _)| *j < n))
             .unwrap_or_default(),
         u,
+        zeeman: zeeman.filter(|x| x.len() == n).unwrap_or_else(zeros),
         up,
         j,
+        up_pair: up_pair.unwrap_or_default(),
+        j_pair: j_pair.unwrap_or_default(),
         hopping_r: hopping_r
             .filter(|r| r.iter().any(|x| !x.is_empty()))
             .unwrap_or_default(),
@@ -416,8 +483,8 @@ pub fn read_cluster(
 }
 
 /// Checks the targets of the drives against the arrays of the table. A
-/// table the file does not give (`onsite`, `u`, `up`, `j`) takes `n` zero
-/// entries: a drive of one of them is valid within `n`; a drive of
+/// table the file does not give (`onsite`, `u`, `zeeman`, `up`, `j`) takes
+/// `n` zero entries: a drive of one of them is valid within `n`; a drive of
 /// `hopping` or `v` needs the table.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn check_targets(
@@ -426,6 +493,7 @@ pub(crate) fn check_targets(
     n: usize,
     onsite: Option<&[f64]>,
     u: Option<&[f64]>,
+    zeeman: Option<&[f64]>,
     up: Option<&[f64]>,
     j: Option<&[f64]>,
     hopping: Option<&[(usize, usize, f64)]>,
@@ -439,11 +507,12 @@ pub(crate) fn check_targets(
         let (key, found) = match drive.target {
             Target::Onsite(i) => ("onsite", Some(onsite.map_or(i < n, |x| i < x.len()))),
             Target::U(i) => ("u", Some(u.map_or(i < n, |x| i < x.len()))),
+            Target::Zeeman(Some(i)) => ("zeeman", Some(zeeman.map_or(i < n, |x| i < x.len()))),
             Target::Up(i) => ("up", Some(up.map_or(i < n, |x| i < x.len()))),
             Target::J(i) => ("j", Some(j.map_or(i < n, |x| i < x.len()))),
             Target::Hopping(k) => ("hopping", hopping.map(|x| k < x.len())),
             Target::V(k) => ("v", v.map(|x| k < x.len())),
-            Target::Mu | Target::G(_) => continue,
+            Target::Mu | Target::G(_) | Target::Omega(_) | Target::Zeeman(None) => continue,
         };
         let message = match found {
             Some(true) => continue,
@@ -641,6 +710,89 @@ fn bond_array(
     ok.then_some(out)
 }
 
+/// An array of listed pairs of orbitals of a site, each an inline table
+/// `{ a, b, value }` with the value under `value_key`: two site-orbitals
+/// `a < b` of one site of the `n` site-orbitals with `orbitals` per site,
+/// each pair once. `None` when not an array or an entry is invalid.
+fn pair_array(
+    entry: &Entry,
+    path: &str,
+    value_key: &str,
+    n: Option<usize>,
+    orbitals: usize,
+    diags: &mut Vec<Diag>,
+) -> Option<Vec<(usize, usize, f64)>> {
+    let Value::Array(items) = &entry.value else {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected array, found {}", entry.value.type_name()),
+        ));
+        return None;
+    };
+    let mut out = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for (k, item) in items.iter().enumerate() {
+        let item_path = join_path(path, &k.to_string());
+        let Value::Table(table) = item else {
+            diags.push(Diag::nowhere(
+                &item_path,
+                format!(
+                    "expected an inline table {{ a, b, {value_key} }}, found {}",
+                    item.type_name()
+                ),
+            ));
+            ok = false;
+            continue;
+        };
+        for sub in &table.entries {
+            if sub.key != "a" && sub.key != "b" && sub.key != value_key {
+                diags.push(Diag::nowhere(
+                    &join_path(&item_path, &sub.key),
+                    "unknown key".to_string(),
+                ));
+                ok = false;
+            }
+        }
+        let a = table_index(table, "a", &item_path, diags);
+        let b = table_index(table, "b", &item_path, diags);
+        let value_path = join_path(&item_path, value_key);
+        let x = table
+            .entry(value_key)
+            .map(|e| float_value(e, &value_path, diags));
+        if x.is_none() {
+            diags.push(Diag::nowhere(
+                &value_path,
+                "missing required key".to_string(),
+            ));
+        }
+        // two site-orbitals `a < b` of one site, once the sizes are known
+        let valid =
+            |a: usize, b: usize| n.is_none_or(|n| a < b && b < n && a / orbitals == b / orbitals);
+        match (a, b, x.flatten()) {
+            (Some(a), Some(b), Some(x)) if valid(a, b) => out.push((a, b, x)),
+            (Some(a), Some(b), Some(_)) => {
+                diags.push(Diag::nowhere(
+                    &item_path,
+                    format!("expected two site-orbitals a < b of one site, found {a}, {b}"),
+                ));
+                ok = false;
+            }
+            _ => ok = false,
+        }
+    }
+    for (k, &(a, b, _)) in out.iter().enumerate() {
+        if out[..k].iter().any(|&(x, y, _)| (x, y) == (a, b)) {
+            diags.push(Diag::nowhere(
+                &join_path(path, &k.to_string()),
+                format!("the pair {a}, {b} is listed twice"),
+            ));
+            ok = false;
+        }
+    }
+    ok.then_some(out)
+}
+
 /// The key vectors `r` of an array of bonds (the `hopping` of the
 /// cluster), one per entry in file order: an integer array, empty for an
 /// entry without `r`; `None` when not an array (reported by `bond_array`).
@@ -696,13 +848,16 @@ pub(crate) fn table_index(
 
 /// The table array `[cluster.drive]`; `None` when not a table array or an
 /// element is invalid. The Kanamori targets `up.i` and `j.i` are accepted
-/// for the `kanamori` table only, the electron-phonon targets `g` and
-/// `g.i` for the Holstein tables only.
+/// for the `kanamori` table only, the electron-phonon targets `g`, `g.i`,
+/// `omega` and `omega.i` for the Holstein tables only, and the constant
+/// Zeeman target `zeeman` for the lattice tables only (`[lattice]`,
+/// `[holstein]`, `[hubbard-holstein]`).
 pub(crate) fn drive_array(
     entry: &Entry,
     path: &str,
     kanamori: bool,
     phonons: bool,
+    lattice: bool,
     diags: &mut Vec<Diag>,
 ) -> Option<Vec<DriveSpec>> {
     let Value::TableArray(tables) = &entry.value else {
@@ -724,20 +879,31 @@ pub(crate) fn drive_array(
         let mut v1 = None;
         let mut t0 = None;
         let mut t1 = None;
-        let mut shape = Some(DriveShape::Step);
+        let (mut shape_entry, mut table_entry) = (None, None);
         for entry in &table.entries {
             let key_path = join_path(&table_path, &entry.key);
             match entry.key.as_str() {
                 "target" => match &entry.value {
                     Value::String(name) => {
-                        let expected = match (kanamori, phonons) {
-                            (true, _) => "onsite.i | hopping.k | u.i | v.k | up.i | j.i | mu",
-                            (false, true) => "onsite.i | hopping.k | u.i | v.k | mu | g | g.i",
-                            (false, false) => "onsite.i | hopping.k | u.i | v.k | mu",
+                        let expected = match (kanamori, phonons, lattice) {
+                            (true, _, _) => {
+                                "onsite.i | hopping.k | u.i | v.k | up.i | j.i | zeeman.i | mu"
+                            }
+                            (false, true, _) => {
+                                "onsite.i | hopping.k | u.i | v.k | mu | zeeman | zeeman.i \
+                                 | g | g.i | omega | omega.i"
+                            }
+                            (false, false, true) => {
+                                "onsite.i | hopping.k | u.i | v.k | mu | zeeman | zeeman.i"
+                            }
+                            (false, false, false) => {
+                                "onsite.i | hopping.k | u.i | v.k | zeeman.i | mu"
+                            }
                         };
                         let accepted = |target: &Target| {
                             (kanamori || !matches!(target, Target::Up(_) | Target::J(_)))
-                                && (phonons || !matches!(target, Target::G(_)))
+                                && (phonons || !matches!(target, Target::G(_) | Target::Omega(_)))
+                                && (lattice || !matches!(target, Target::Zeeman(None)))
                         };
                         match Target::parse(name).filter(|target| accepted(target)) {
                             Some(target_name) => target = Some(target_name),
@@ -757,10 +923,12 @@ pub(crate) fn drive_array(
                 "v1" => v1 = float_value(entry, &key_path, diags),
                 "t0" => t0 = float_value(entry, &key_path, diags),
                 "t1" => t1 = float_value(entry, &key_path, diags),
-                "shape" => shape = shape_value(entry, &key_path, diags),
+                "shape" => shape_entry = Some(entry),
+                "table" => table_entry = Some(entry),
                 _ => diags.push(Diag::at(&key_path, entry.line, "unknown key")),
             }
         }
+        let shape = drive_shape(shape_entry, table_entry, &table_path, diags);
         let (Some(target), Some(v1), Some(t0), Some(shape)) = (target, v1, t0, shape) else {
             for key in ["target", "v1", "t0"] {
                 if table.entry(key).is_none() {
@@ -773,11 +941,11 @@ pub(crate) fn drive_array(
             ok = false;
             continue;
         };
-        match (shape, t1) {
+        match (&shape, t1) {
             (DriveShape::Step, None) => out.push(DriveSpec {
                 target,
                 v1,
-                shape,
+                shape: shape.clone(),
                 t0,
                 t1: t0,
             }),
@@ -792,7 +960,7 @@ pub(crate) fn drive_array(
             (_, Some(t1)) if t1 > t0 => out.push(DriveSpec {
                 target,
                 v1,
-                shape,
+                shape: shape.clone(),
                 t0,
                 t1,
             }),
@@ -812,24 +980,73 @@ pub(crate) fn drive_array(
     ok.then_some(out)
 }
 
-/// The value of `shape`: one of the five shape names.
-fn shape_value(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<DriveShape> {
-    let Value::String(name) = &entry.value else {
+/// The shape of a drive from its `shape` entry (a step when absent)
+/// and its `table` entry: the name `"table"` takes the samples of the
+/// envelope, at least two finite numbers; any other name takes none of
+/// the five named shapes. `table_path` is the key path of the drive.
+fn drive_shape(
+    shape: Option<&Entry>,
+    samples: Option<&Entry>,
+    table_path: &str,
+    diags: &mut Vec<Diag>,
+) -> Option<DriveShape> {
+    let shape_path = join_path(table_path, "shape");
+    let table_path = join_path(table_path, "table");
+    let table_alone = |diags: &mut Vec<Diag>, line: usize| {
         diags.push(Diag::at(
-            path,
-            entry.line,
-            format!("expected string, found {}", entry.value.type_name()),
+            &table_path,
+            line,
+            "the key belongs to shape = \"table\" alone".to_string(),
+        ));
+    };
+    let Some(shape) = shape else {
+        if let Some(samples) = samples {
+            table_alone(diags, samples.line);
+            return None;
+        }
+        return Some(DriveShape::Step);
+    };
+    let Value::String(name) = &shape.value else {
+        diags.push(Diag::at(
+            &shape_path,
+            shape.line,
+            format!("expected string, found {}", shape.value.type_name()),
         ));
         return None;
     };
-    DriveShape::from_name(name).or_else(|| {
-        diags.push(Diag::at(
-            path,
-            entry.line,
-            format!("expected one of step, linear, sin2, found \"{name}\""),
+    if name != "table" {
+        if let Some(samples) = samples {
+            table_alone(diags, samples.line);
+        }
+        return DriveShape::from_name(name).or_else(|| {
+            diags.push(Diag::at(
+                &shape_path,
+                shape.line,
+                format!("expected one of {}, found \"{name}\"", DriveShape::NAMES),
+            ));
+            None
+        });
+    }
+    let Some(samples) = samples else {
+        diags.push(Diag::nowhere(
+            &table_path,
+            "missing required key (shape = \"table\")".to_string(),
         ));
-        None
-    })
+        return None;
+    };
+    let values = float_array(samples, &table_path, diags)?;
+    if values.len() < 2 || values.iter().any(|x| !x.is_finite()) {
+        diags.push(Diag::at(
+            &table_path,
+            samples.line,
+            format!(
+                "expected at least two finite numbers, found {} sample(s)",
+                values.len()
+            ),
+        ));
+        return None;
+    }
+    Some(DriveShape::table(values))
 }
 
 #[cfg(test)]
@@ -910,6 +1127,79 @@ mod tests {
         assert_eq!(cluster.n_sites(), 2);
     }
 
+    /// V8 (b): the shape `table` takes the samples of the envelope from
+    /// the key `table`, at least two finite numbers, and keeps them on
+    /// the shape of the spec. The key belongs to that shape alone, and an
+    /// unknown name of a shape lists the six names.
+    #[test]
+    fn table_drive() {
+        let text = "[cluster]\nsites = 1\nu = [1.0]\nmu = 0.5\n\
+                    [[cluster.drive]]\ntarget = \"u.0\"\nv1 = 0.0\nt0 = 0.0\nt1 = 0.5\n\
+                    shape = \"table\"\ntable = [0.0, 0.5, 0.25, 1.0]\n";
+        let (spec, diags) = read_spec(text);
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = spec.unwrap();
+        assert_eq!(
+            spec.drives[0].shape,
+            DriveShape::table(vec![0.0, 0.5, 0.25, 1.0])
+        );
+        let drive = spec.drives[0].drive();
+        assert_eq!(drive.envelope(0.25), 0.375);
+        assert_eq!(drive.envelope(0.375), 0.4375);
+        assert_eq!(drive.envelope(0.7), 1.0);
+        let cluster = spec.cluster().unwrap();
+        assert!((cluster.u_at(0, 0.25) - 0.625).abs() < 1e-15);
+        assert_eq!(cluster.u_at(0, 0.7), 0.0);
+        // the diagnostics: the drive keys `keys` close the file
+        let bad = |keys: &str| {
+            read_spec(&format!(
+                "[cluster]\nsites = 1\nu = [1.0]\nmu = 0.5\n\
+                 [[cluster.drive]]\ntarget = \"u.0\"\nv1 = 0.0\nt0 = 0.0\nt1 = 0.5\n{keys}\n"
+            ))
+            .1
+        };
+        assert_eq!(
+            bad("shape = \"table\""),
+            vec![Diag::nowhere(
+                "cluster.drive.0.table",
+                "missing required key (shape = \"table\")".to_string()
+            )]
+        );
+        assert_eq!(
+            bad("shape = \"linear\"\ntable = [0, 1]"),
+            vec![Diag::at(
+                "cluster.drive.0.table",
+                11,
+                "the key belongs to shape = \"table\" alone".to_string()
+            )]
+        );
+        assert_eq!(
+            bad("table = [0, 1]"),
+            vec![Diag::at(
+                "cluster.drive.0.table",
+                10,
+                "the key belongs to shape = \"table\" alone".to_string()
+            )]
+        );
+        assert_eq!(
+            bad("shape = \"table\"\ntable = [0]"),
+            vec![Diag::at(
+                "cluster.drive.0.table",
+                11,
+                "expected at least two finite numbers, found 1 sample(s)".to_string()
+            )]
+        );
+        assert_eq!(
+            bad("shape = \"sin3\""),
+            vec![Diag::at(
+                "cluster.drive.0.shape",
+                10,
+                "expected one of step, linear, sin2, pulse, periodic, table, found \"sin3\""
+                    .to_string()
+            )]
+        );
+    }
+
     /// The defaults: `orbitals = 1`, `onsite` zeros, no `hopping`, no
     /// `v`, no drive; an empty `[cluster]` is complete with `sites`, `u`
     /// and `mu`.
@@ -947,7 +1237,9 @@ mod tests {
                 e0: 0.5,
                 omega: 8.0,
                 t0: 1.0,
-                width: 0.3
+                width: 0.3,
+                axis: vec![],
+                table: vec![],
             })
         );
         assert_eq!(spec.drives[0].shape, DriveShape::Periodic);
@@ -1114,6 +1406,75 @@ mod tests {
         assert_eq!(Target::V(3).name(), "v.3");
     }
 
+    /// The Zeeman field: the list has one entry per site-orbital, the
+    /// drive target `zeeman.i` follows it and a table the file does not
+    /// give takes `n` zero entries; the bare `zeeman` belongs to the
+    /// lattice tables; the cluster carries the driven field on both
+    /// tables.
+    #[test]
+    fn zeeman_table() {
+        let (spec, diags) = read_spec(
+            "[cluster]\nsites = 2\nzeeman = [0.3, -0.1]\n[[cluster.drive]]\ntarget = \"zeeman.1\"\nv1 = 0.5\nt0 = 0.0\n",
+        );
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = spec.unwrap();
+        assert_eq!(spec.zeeman, vec![0.3, -0.1]);
+        assert_eq!(spec.drives[0].target, Target::Zeeman(Some(1)));
+        assert_eq!(Target::Zeeman(Some(1)).name(), "zeeman.1");
+        assert_eq!(Target::Zeeman(None).name(), "zeeman");
+        let cluster = spec.cluster().unwrap();
+        assert_eq!(cluster.zeeman_initial(0), 0.3);
+        assert_eq!(cluster.zeeman_initial(1), -0.1);
+        assert_eq!(cluster.zeeman_at(1, 1.0), 0.5);
+        // the length against `sites * orbitals`
+        let (_, diags) = read_spec("[cluster]\nsites = 2\nzeeman = [0.1]\n");
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.path == "cluster.zeeman" && d.message.contains("expected 2 entries")),
+            "{diags:?}"
+        );
+        // the default is zero, and a drive without the table is valid within n
+        let (spec, diags) = read_spec(
+            "[cluster]\nsites = 2\n[[cluster.drive]]\ntarget = \"zeeman.1\"\nv1 = 0.2\nt0 = 0.0\n",
+        );
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = spec.unwrap();
+        assert_eq!(spec.zeeman, vec![0.0, 0.0]);
+        assert_eq!(spec.cluster().unwrap().zeeman_at(1, 1.0), 0.2);
+        let (_, diags) = read_spec(
+            "[cluster]\nsites = 2\n[[cluster.drive]]\ntarget = \"zeeman.2\"\nv1 = 0.2\nt0 = 0.0\n",
+        );
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.path == "cluster.drive.0" && d.message.contains("beyond")),
+            "{diags:?}"
+        );
+        // the bare target is not a target of the cluster tables
+        let bare = |name: &str, kanamori: bool| {
+            read_table(
+                &format!("[{name}]\n[[{name}.drive]]\ntarget = \"zeeman\"\nv1 = 0.2\nt0 = 0.0\n"),
+                name,
+                kanamori,
+            )
+        };
+        for diags in [bare("cluster", false).1, bare("kanamori", true).1] {
+            assert!(
+                diags.iter().any(|d| d.path.ends_with("drive.0.target")),
+                "{diags:?}"
+            );
+        }
+        // the Kanamori table takes the key and the target alike
+        let (spec, diags) = read_kanamori_spec(
+            "[kanamori]\nzeeman = [0.4]\n[[kanamori.drive]]\ntarget = \"zeeman.0\"\nv1 = 0.6\nt0 = 0.0\nt1 = 0.5\nshape = \"linear\"\n",
+        );
+        assert!(diags.is_empty(), "{diags:?}");
+        let cluster = spec.unwrap().cluster().unwrap();
+        assert_eq!(cluster.zeeman_initial(0), 0.4);
+        assert_eq!(cluster.zeeman_at(0, 0.25), 0.5);
+    }
+
     /// A table the file does not give takes `n` zero entries: a drive of
     /// `u.0` of a one-site cluster without `u` is valid and one of `u.1`
     /// is beyond the entries; a drive of `hopping.0` without `hopping` is
@@ -1211,6 +1572,100 @@ mod tests {
         assert_eq!(spec.up, vec![0.0, 0.0]);
         assert_eq!(spec.j, vec![0.0, 0.0]);
         assert!(!spec.cluster().unwrap().has_kanamori());
+    }
+
+    /// The listed pairs of `[kanamori]` (V8 of the v4 plan): `up_pair`
+    /// and `j_pair` are arrays of `{ a, b, up }` and `{ a, b, j }` and the
+    /// cluster carries them; `[cluster]` does not know them; a pair that
+    /// is not two site-orbitals `a < b` of one site, a pair listed twice,
+    /// an unknown key of a row and a missing value are reported under
+    /// their paths.
+    #[test]
+    fn kanamori_pairs() {
+        let text = "
+            [kanamori]
+            sites = 2
+            orbitals = 2
+            u = [2.0, 2.0, 2.0, 2.0]
+            up_pair = [{ a = 0, b = 1, up = 0.7 }, { a = 2, b = 3, up = 0.7 }]
+            j_pair = [{ a = 2, b = 3, j = 0.25 }]
+        ";
+        let (spec, diags) = read_kanamori_spec(text);
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = spec.unwrap();
+        assert_eq!(spec.up_pair, vec![(0, 1, 0.7), (2, 3, 0.7)]);
+        assert_eq!(spec.j_pair, vec![(2, 3, 0.25)]);
+        let cluster = spec.cluster().unwrap();
+        assert!(cluster.has_kanamori());
+        assert_eq!(cluster.up_pair(0, 1), Some(0.7));
+        assert_eq!(cluster.up_pair(2, 3), Some(0.7));
+        assert_eq!(cluster.j_pair(2, 3), Some(0.25));
+        assert_eq!(cluster.j_pair(0, 1), None);
+        // the [cluster] table does not know the pairs
+        let (_, diags) = read_spec("[cluster]\nsites = 1\norbitals = 2\nj_pair = []\n");
+        assert_eq!(diags[0].path, "cluster.j_pair", "{diags:?}");
+        // the order of the two site-orbitals
+        let reported = |text: &str| {
+            let (_, diags) = read_kanamori_spec(text);
+            diags
+                .iter()
+                .map(|d| (d.path.clone(), d.message.clone()))
+                .collect::<Vec<_>>()
+        };
+        let diags =
+            reported("[kanamori]\nsites = 1\norbitals = 2\nj_pair = [{ a = 1, b = 0, j = 0.3 }]\n");
+        assert!(
+            diags.contains(&(
+                "kanamori.j_pair.0".to_string(),
+                "expected two site-orbitals a < b of one site, found 1, 0".to_string()
+            )),
+            "{diags:?}"
+        );
+        // two orbitals of different sites
+        let diags = reported(
+            "[kanamori]\nsites = 2\norbitals = 2\nup_pair = [{ a = 0, b = 2, up = 0.7 }]\n",
+        );
+        assert!(
+            diags
+                .iter()
+                .any(|(p, m)| p == "kanamori.up_pair.0" && m.contains("found 0, 2")),
+            "{diags:?}"
+        );
+        // out of range
+        let diags = reported(
+            "[kanamori]\nsites = 1\norbitals = 2\nup_pair = [{ a = 0, b = 5, up = 0.7 }]\n",
+        );
+        assert!(
+            diags
+                .iter()
+                .any(|(p, m)| p == "kanamori.up_pair.0" && m.contains("found 0, 5")),
+            "{diags:?}"
+        );
+        // listed twice
+        let diags = reported(
+            "[kanamori]\nsites = 1\norbitals = 2\nup_pair = [{ a = 0, b = 1, up = 0.7 }, { a = 0, b = 1, up = 0.9 }]\n",
+        );
+        assert!(
+            diags
+                .iter()
+                .any(|(p, m)| p == "kanamori.up_pair.1" && m.contains("twice")),
+            "{diags:?}"
+        );
+        // an unknown key of a row and a missing value
+        let diags = reported(
+            "[kanamori]\nsites = 1\norbitals = 2\nj_pair = [{ a = 0, b = 1, j = 0.3, x = 1.0 }]\nup_pair = [{ a = 0, b = 1 }]\n",
+        );
+        assert!(
+            diags.contains(&("kanamori.j_pair.0.x".to_string(), "unknown key".to_string())),
+            "{diags:?}"
+        );
+        assert!(
+            diags.contains(&(
+                "kanamori.up_pair.0.up".to_string(),
+                "missing required key".to_string()
+            )),
+            "{diags:?}"
+        );
     }
 
     /// The Kanamori lists belong to `[kanamori]`: `[cluster]` reports `j`

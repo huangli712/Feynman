@@ -91,6 +91,27 @@ pub fn phonon_number(x2: f64, p2: f64) -> f64 {
     (x2 + p2 - 2.0) / 4.0
 }
 
+/// The phonon energy of a mode of the initial frequency `omega0` whose
+/// frequency is driven (`docs/theory/migdal.md`, section 3):
+/// `[d1 d2 D^< + Omega (t)^2 x2] / (4 Omega_0)` from the fluctuation `x2
+/// = i D^< (t, t)` and the momentum fluctuation `d1 d2 D^< (t, t)`
+/// (`momentum_fluctuation`), in the normalization `X = b + b^dag` of the
+/// initial frequency; at a constant frequency `Omega (t) = Omega_0` it is
+/// the term `Omega_q ( x2_q + p2_q ) / 4` of `phonon_energy`.
+pub fn mode_energy_driven(x2: f64, momentum2: f64, omega0: f64, omega: f64) -> f64 {
+    (momentum2 + omega * omega * x2) / (4.0 * omega0)
+}
+
+/// The phonon number of a driven mode at the real-time step `tstp`:
+/// `n + 1 / 2 = E / Omega (t)`, the energy of `mode_energy_driven` over
+/// the frequency `omega` of the step, from the fluctuation `- D^< (t, t)`
+/// and `momentum_fluctuation`; at a constant frequency it is
+/// `mode_occupation`.
+pub fn mode_occupation_driven(tstp: i64, d: &ContourGreen, omega0: f64, omega: f64, h: f64) -> f64 {
+    let x2 = -d.get_less(tstp, tstp, 0, 0).im;
+    mode_energy_driven(x2, momentum_fluctuation(tstp, d, h), omega0, omega) / omega - 0.5
+}
+
 /// The phonon number of the mode of the frequency `omega` at the
 /// real-time step `tstp`: `phonon_number` of the fluctuation
 /// `x2 = i D^< (t, t)` and of the momentum fluctuation

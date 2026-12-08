@@ -103,6 +103,22 @@ pub enum ClusterError {
         /// The number of site-orbitals.
         n: usize,
     },
+
+    /// A listed pair of orbitals is not two site-orbitals `a < b` of one
+    /// site, or is listed twice (`with_kanamori_pairs`).
+    Pair {
+        /// The name of the list.
+        name: &'static str,
+
+        /// The first site-orbital.
+        a: usize,
+
+        /// The second site-orbital.
+        b: usize,
+
+        /// Whether the pair is listed twice.
+        twice: bool,
+    },
 }
 
 impl Display for ClusterError {
@@ -126,6 +142,25 @@ impl Display for ClusterError {
             }
             ClusterError::LengthMismatch { name, len, n } => {
                 write!(f, "{name} has {len} entries, expected {n}")
+            }
+            ClusterError::Pair {
+                name,
+                a,
+                b,
+                twice: false,
+            } => {
+                write!(
+                    f,
+                    "{name} needs two site-orbitals a < b of one site, found {a}, {b}"
+                )
+            }
+            ClusterError::Pair {
+                name,
+                a,
+                b,
+                twice: true,
+            } => {
+                write!(f, "{name} lists the pair {a}, {b} twice")
             }
         }
     }
@@ -169,6 +204,19 @@ pub struct Cluster {
     /// The Kanamori inter-orbital couplings `U'_i(t)`, per site-orbital;
     /// zero unless `with_kanamori` sets them.
     up: Vec<Coupling>,
+
+    /// The Kanamori `U'` of listed pairs of orbitals of a site, `(a, b)`
+    /// with `a < b`: constant in time, taken instead of the average of
+    /// the two orbitals (`with_kanamori_pairs`).
+    up_pair: Vec<(usize, usize, f64)>,
+
+    /// The Kanamori `J` of listed pairs of orbitals of a site.
+    j_pair: Vec<(usize, usize, f64)>,
+
+    /// The Zeeman field `h_i(t)`, per site-orbital: spin 0 takes `- h_i`
+    /// and spin 1 `+ h_i` on the diagonal; zero unless `with_zeeman` sets
+    /// it.
+    zeeman: Vec<Coupling>,
 
     /// The chemical potential `mu(t)`; `v0` is the `mu0` of the solvers.
     mu: Coupling,
@@ -217,6 +265,9 @@ impl Cluster {
             v,
             j: vec![Coupling::constant(0.0); n],
             up: vec![Coupling::constant(0.0); n],
+            up_pair: Vec::new(),
+            j_pair: Vec::new(),
+            zeeman: vec![Coupling::constant(0.0); n],
             mu,
         })
     }
@@ -292,6 +343,34 @@ impl Cluster {
         self.j[i].initial()
     }
 
+    /// The Zeeman field `h_i(t)` of the site-orbital `i`.
+    pub fn zeeman_at(&self, i: usize, t: f64) -> f64 {
+        self.zeeman[i].value(t)
+    }
+
+    /// The Zeeman field `h_i` of the initial state (`t <= 0`).
+    pub fn zeeman_initial(&self, i: usize) -> f64 {
+        self.zeeman[i].initial()
+    }
+
+    /// The cluster with the Zeeman field `h_i(t)`, one entry per
+    /// site-orbital (`docs/theory/hf.md`, section 1): spin 0 takes
+    /// `- h_i (t)` and spin 1 `+ h_i (t)` on the diagonal, so a positive
+    /// field polarizes spin 0; the field is part of the one-particle
+    /// Hamiltonian, the solver's and the physical one alike.
+    pub fn with_zeeman(mut self, zeeman: Vec<Coupling>) -> Result<Cluster, ClusterError> {
+        let n = self.n_site_orbitals();
+        if zeeman.len() != n {
+            return Err(ClusterError::LengthMismatch {
+                name: "zeeman",
+                len: zeeman.len(),
+                n,
+            });
+        }
+        self.zeeman = zeeman;
+        Ok(self)
+    }
+
     /// The cluster with the Kanamori couplings `j` and `up`, one entry
     /// per site-orbital (`docs/theory/kanamori.md`, section 1); a
     /// density-density cluster carries both lists at zero.
@@ -311,6 +390,55 @@ impl Cluster {
         Ok(self)
     }
 
+    /// The cluster with the Kanamori couplings of listed pairs of orbitals
+    /// of a site (`docs/theory/kanamori.md`, section 1): `up` and `j`
+    /// hold `(a, b, U')` and `(a, b, J)` with `a < b` two site-orbitals
+    /// of one site, each pair once. A listed pair takes its values instead
+    /// of the averages of the two orbitals, at every time: the pair
+    /// couplings are not driven.
+    pub fn with_kanamori_pairs(
+        mut self,
+        up: Vec<(usize, usize, f64)>,
+        j: Vec<(usize, usize, f64)>,
+    ) -> Result<Cluster, ClusterError> {
+        let (n, orb) = (self.n_site_orbitals(), self.n_orb);
+        for (name, list) in [("up_pair", &up), ("j_pair", &j)] {
+            for (k, &(a, b, _)) in list.iter().enumerate() {
+                if a >= b || b >= n || a / orb != b / orb {
+                    return Err(ClusterError::Pair {
+                        name,
+                        a,
+                        b,
+                        twice: false,
+                    });
+                }
+                if list[..k].iter().any(|&(x, y, _)| (x, y) == (a, b)) {
+                    return Err(ClusterError::Pair {
+                        name,
+                        a,
+                        b,
+                        twice: true,
+                    });
+                }
+            }
+        }
+        self.up_pair = up;
+        self.j_pair = j;
+        Ok(self)
+    }
+
+    /// The listed `U'` of the pair of site-orbitals `a < b` of a site;
+    /// `None` when the pair takes the average of the two orbitals.
+    pub fn up_pair(&self, a: usize, b: usize) -> Option<f64> {
+        pair_value(&self.up_pair, a, b)
+    }
+
+    /// The listed `J` of the pair of site-orbitals `a < b` of a site;
+    /// `None` when the pair takes the average of the two orbitals.
+    pub fn j_pair(&self, a: usize, b: usize) -> Option<f64> {
+        pair_value(&self.j_pair, a, b)
+    }
+
     /// The cluster with the key vectors `D_ij` of the hoppings, one per
     /// hopping in file order: the vector from the site `i` to the site `j`
     /// of the entry `(i, j)` (the `r` of a hopping of the lattice); the
@@ -325,16 +453,27 @@ impl Cluster {
             });
         }
         self.bond_vectors = vectors;
+        // the direction of a field taken before the key vectors is settled
+        // now, for the length of the first key vector
+        if let Some(pulse) = &mut self.pulse
+            && let Some(dim) = key_dimension(&self.bond_vectors)
+        {
+            pulse.settle_axis(dim);
+        }
         Ok(self)
     }
 
-    /// The cluster with the Peierls pulse `pulse` (`docs/theory/lattice.md`,
-    /// section 2, the pulse of the lattice along the first Cartesian
-    /// axis): under the vector potential `A(t) = - int E dt` the element
-    /// `<i| H |j>` of a hopping whose key vector `D_ij` (`with_bond_vectors`)
-    /// points from `i` to `j` carries the phase `exp(-i A (t) . D_ij)`, and
-    /// `<j| H |i>` the conjugate.
-    pub fn with_field(mut self, pulse: Pulse) -> Cluster {
+    /// The cluster with the light field `pulse` (`docs/theory/lattice.md`,
+    /// section 8): under the vector potential `A(t) = - int E dt` the
+    /// element `<i| H |j>` of a hopping whose key vector `D_ij`
+    /// (`with_bond_vectors`) points from `i` to `j` carries the phase
+    /// `exp(-i A (t) axis . D_ij)`, and `<j| H |i>` the conjugate; `axis`
+    /// is the direction of the field, the first Cartesian axis unless the
+    /// field names one, settled for the length of the key vectors.
+    pub fn with_field(mut self, mut pulse: Pulse) -> Cluster {
+        if let Some(dim) = key_dimension(&self.bond_vectors) {
+            pulse.settle_axis(dim);
+        }
         self.pulse = Some(pulse);
         self
     }
@@ -361,16 +500,19 @@ impl Cluster {
     }
 
     /// Whether the cluster carries a Kanamori coupling: at least two
-    /// orbitals per site and a non-zero `U'_i` or `J_i` at some time. The
-    /// approximations defined for a density-density vertex reject such a
-    /// cluster; with one orbital per site the two lists are inert.
+    /// orbitals per site and a non-zero `U'_i` or `J_i` at some time, or a
+    /// listed pair of orbitals (`with_kanamori_pairs`). The approximations
+    /// defined for a density-density vertex reject such a cluster; with
+    /// one orbital per site the two lists are inert.
     pub fn has_kanamori(&self) -> bool {
         self.n_orb > 1
-            && self
-                .j
-                .iter()
-                .chain(self.up.iter())
-                .any(|c| c.v0 != 0.0 || c.v1 != 0.0)
+            && (!self.up_pair.is_empty()
+                || !self.j_pair.is_empty()
+                || self
+                    .j
+                    .iter()
+                    .chain(self.up.iter())
+                    .any(|c| c.v0 != 0.0 || c.v1 != 0.0))
     }
 
     /// The `V_ij` bonds `(i, j, V_ij(t))`, `i < j`, in file order.
@@ -527,14 +669,30 @@ impl Cluster {
         let pos = |i: usize, j: usize, s: usize| (i * SPIN + s) * d + j * SPIN + s;
         blk.fill(Complex::ZERO);
         for i in 0..n {
-            let e = Complex::new(at(&self.eps[i]) - shift, 0.0);
+            let e = at(&self.eps[i]) - shift;
+            let h = at(&self.zeeman[i]);
+            // spin 0 at `- h`, spin 1 at `+ h`
             for s in 0..SPIN {
-                blk[pos(i, i, s)] = e;
+                blk[pos(i, i, s)] = Complex::new(e + (2.0 * s as f64 - 1.0) * h, 0.0);
             }
         }
         for ((i, j, c), key) in self.hopping.iter().zip(&self.bond_vectors) {
             let x = Complex::new(at(c), 0.0);
-            let theta = -a * key.first().copied().unwrap_or(0.0);
+            // the phase `- A (t) axis . D_ij` of h_ij: along the first
+            // component of the key vector without a field, bit for bit
+            let theta = match &self.pulse {
+                Some(pulse) => {
+                    let along = pulse
+                        .axis
+                        .iter()
+                        .zip(key)
+                        .filter(|(x, _)| **x != 0.0)
+                        .map(|(x, d)| x * d)
+                        .sum::<f64>();
+                    -a * along
+                }
+                None => -a * key.first().copied().unwrap_or(0.0),
+            };
             // the phase exp(-i A . D_ij) of h_ij, its conjugate on h_ji;
             // without a phase the block is the field-free one, bit for bit
             let (ij, ji) = if theta == 0.0 {
@@ -549,6 +707,21 @@ impl Cluster {
             }
         }
     }
+}
+
+/// The value of the pair `(a, b)` of a list of listed pairs, `None`
+/// when the pair is not listed.
+fn pair_value(list: &[(usize, usize, f64)], a: usize, b: usize) -> Option<f64> {
+    list.iter()
+        .find(|(x, y, _)| (*x, *y) == (a, b))
+        .map(|(_, _, value)| *value)
+}
+
+/// The number of Cartesian components of the key vectors of a cluster:
+/// the length of the first one that is not empty (a hopping without a
+/// key vector has the empty one), `None` without any.
+fn key_dimension(vectors: &[Vec<f64>]) -> Option<usize> {
+    vectors.iter().find(|v| !v.is_empty()).map(Vec::len)
 }
 
 /// Checks the number of spin-orbitals of a cluster: the parity layer
@@ -875,6 +1048,40 @@ mod tests {
         }
     }
 
+    /// The Zeeman field splits the two spins of every site-orbital: spin
+    /// 0 at `- h_i (t)`, spin 1 at `+ h_i (t)`, in `hamiltonian` and in
+    /// `one_particle`; the length of the list is checked.
+    #[test]
+    fn the_zeeman_field_splits_the_spins() {
+        let base = build_chain(1).unwrap();
+        assert_eq!(
+            base.clone().with_zeeman(vec![]).unwrap_err(),
+            ClusterError::LengthMismatch {
+                name: "zeeman",
+                len: 0,
+                n: 1
+            }
+        );
+        let c = base
+            .with_zeeman(vec![Coupling::driven(0.2, 0.5, Drive::step(0.0))])
+            .unwrap();
+        assert_eq!(c.zeeman_initial(0), 0.2);
+        assert_eq!(c.zeeman_at(0, 0.5), 0.5);
+        let contour = Contour::new(4, 8, 4, 4, 0.4, 5.0);
+        // one site-orbital: the block holds its two spin-orbitals
+        let at = |blk: &[Complex], i: usize, j: usize| blk[i * 2 + j];
+        for h in [c.hamiltonian(&contour, 0.0), c.one_particle(&contour)] {
+            // the Matsubara slot: the initial field
+            assert_eq!(at(h.block(MATSUBARA), 0, 0), Complex::new(-0.2, 0.0));
+            assert_eq!(at(h.block(MATSUBARA), 1, 1), Complex::new(0.2, 0.0));
+            for tstp in 0..=4 {
+                let b = h.block(tstp);
+                assert_eq!(at(b, 0, 0), Complex::new(-0.5, 0.0));
+                assert_eq!(at(b, 1, 1), Complex::new(0.5, 0.0));
+            }
+        }
+    }
+
     /// `hamiltonian` refuses a `mu(t)` that does not start at `mu0`.
     #[test]
     #[should_panic(expected = "must start at the solver mu")]
@@ -1015,12 +1222,7 @@ mod tests {
                 n: 1
             })
         );
-        let pulse = Pulse {
-            e0: 0.8,
-            omega: 2.0,
-            t0: 0.5,
-            width: 0.3,
-        };
+        let pulse = Pulse::new(0.8, 2.0, 0.5, 0.3);
         let driven = dimer.with_field(pulse.clone());
         assert!(driven.has_field());
         let e = driven.electric_field(4, 0.1);
@@ -1042,12 +1244,7 @@ mod tests {
     #[should_panic(expected = "Cluster::hamiltonian: the cluster carries a Peierls pulse")]
     fn hamiltonian_refuses_a_pulse() {
         let contour = Contour::new(2, 8, 2, 2, 0.2, 5.0);
-        let driven = dimer_with_key().with_field(Pulse {
-            e0: 0.8,
-            omega: 0.0,
-            t0: 0.5,
-            width: 0.3,
-        });
+        let driven = dimer_with_key().with_field(Pulse::new(0.8, 0.0, 0.5, 0.3));
         let _ = driven.hamiltonian(&contour, 0.0);
     }
 
@@ -1056,12 +1253,7 @@ mod tests {
     #[should_panic(expected = "Cluster::one_particle: the cluster carries a Peierls pulse")]
     fn one_particle_refuses_a_pulse() {
         let contour = Contour::new(2, 8, 2, 2, 0.2, 5.0);
-        let driven = dimer_with_key().with_field(Pulse {
-            e0: 0.8,
-            omega: 0.0,
-            t0: 0.5,
-            width: 0.3,
-        });
+        let driven = dimer_with_key().with_field(Pulse::new(0.8, 0.0, 0.5, 0.3));
         let _ = driven.one_particle(&contour);
     }
 }

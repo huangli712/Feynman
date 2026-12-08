@@ -31,9 +31,10 @@
 //! *Scope*
 //!
 //! The on-site `U` of a lattice without a non-local `V` term: the
-//! constructor rejects a `V` term by a panic, as the ladders do, and a
-//! lattice with several orbitals per site (a basis of several
-//! single-orbital sites is taken).
+//! constructor rejects a `V` term by a panic, as the ladders do. A basis
+//! of several single-orbital sites is taken, and since V10b (2026-12-08)
+//! several orbitals per site with the intra-orbital `U` alone
+//! (`docs/theory/toa.md`, section 12).
 //!
 
 use std::ops::RangeInclusive;
@@ -136,8 +137,7 @@ struct Truncated {
 impl Truncated {
     /// The truncated ladder of `channel` for `lattice` on a grid with
     /// `nt` steps of `hstep`; panics when the lattice has a non-local `V`
-    /// term, whose ladder channel is not delivered, or several orbitals
-    /// per site.
+    /// term, whose ladder channel is not delivered.
     fn new(
         lattice: &Lattice,
         nt: i64,
@@ -149,10 +149,6 @@ impl Truncated {
         assert!(
             !lattice.has_v(),
             "{name}: the lattice has a non-local V term, whose ladder channel is not delivered (docs/theory/kpoint_ladder.md)"
-        );
-        assert!(
-            lattice.n_orb() == 1,
-            "{name}: the lattice of single-orbital sites alone (docs/theory/kpoint_ladder.md)"
         );
         let (s, nk) = (lattice.n_site_orbitals(), lattice.nk());
         let vertex = vertex(lattice, nt, hstep);
@@ -337,7 +333,7 @@ impl SelfEnergy for Truncated {
 impl KPointToa {
     /// The approximation for `lattice` on a grid with `nt` real-time
     /// steps of `hstep`; panics when the lattice has a non-local `V`
-    /// term or several orbitals per site.
+    /// term.
     pub fn new(lattice: &Lattice, nt: i64, hstep: f64) -> KPointToa {
         KPointToa {
             born: KPointSecondBorn::new(lattice, nt, hstep),
@@ -462,11 +458,13 @@ mod tests {
     use super::KPointToa;
 
     use crate::model::{Coupling, Lattice};
+    use crate::sigma::SelfEnergy;
 
-    /// Case T0 (N5): a lattice with two orbitals per site is rejected.
+    /// Case T0 (V10b): a lattice with two orbitals per site and the
+    /// intra-orbital `U` alone is taken (it was rejected until V10b),
+    /// under the name of the momentum-space TOA.
     #[test]
-    #[should_panic(expected = "KPointToa: the lattice of single-orbital sites alone")]
-    fn rejects_a_lattice_with_several_orbitals_per_site() {
+    fn takes_a_lattice_with_several_orbitals_per_site() {
         let lattice = Lattice::new(
             vec![2],
             vec![vec![1.0]],
@@ -479,6 +477,6 @@ mod tests {
             Coupling::constant(0.5),
         )
         .unwrap();
-        let _ = KPointToa::new(&lattice, 1, 0.05);
+        assert_eq!(KPointToa::new(&lattice, 1, 0.05).name(), "toa (k)");
     }
 }

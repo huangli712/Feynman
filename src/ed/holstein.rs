@@ -92,6 +92,10 @@ pub struct HolsteinModel {
     /// The on-site interactions `U_i`.
     u: Vec<f64>,
 
+    /// The Zeeman fields `h_i`: spin up takes `- h_i`, spin down `+ h_i`;
+    /// zero unless `with_zeeman` sets them.
+    zeeman: Vec<f64>,
+
     /// The chemical potential `mu`.
     mu: f64,
 
@@ -141,11 +145,29 @@ impl HolsteinModel {
             eps,
             hopping,
             u,
+            zeeman: vec![0.0; n_sites],
             mu,
             g,
             omega,
             n_phonons,
         }
+    }
+
+    /// The model with the Zeeman field `sum_i h_i (n_{i down} - n_{i up})`:
+    /// spin up takes `- h_i` and spin down `+ h_i` (the `zeeman` field of
+    /// `model::Cluster`, `docs/theory/hf.md`, section 1).
+    ///
+    /// # Panics
+    ///
+    /// Panics unless the list has one entry per site.
+    pub fn with_zeeman(mut self, zeeman: Vec<f64>) -> HolsteinModel {
+        assert_eq!(
+            zeeman.len(),
+            self.n_sites,
+            "HolsteinModel::with_zeeman: one h_i per site"
+        );
+        self.zeeman = zeeman;
+        self
     }
 
     /// The number of phonon states of a site.
@@ -308,7 +330,8 @@ impl SectorModel for HolsteinModel {
                 for ph in 0..space {
                     let d = self.index(p, ph);
                     k[d * dim + d] += self.u[i] * (n_up * n_dn) as f64
-                        + self.omega[i] * (self.occupation(ph, i) as f64 + 0.5);
+                        + self.omega[i] * (self.occupation(ph, i) as f64 + 0.5)
+                        + self.zeeman[i] * ((n_dn as f64) - (n_up as f64));
                 }
                 // `g_i n_i (b_i + b^dag_i)`
                 if n == 0.0 {
@@ -494,6 +517,32 @@ mod tests {
             ),
             60.0,
         )
+    }
+
+    /// The Zeeman field of the atom moves the one-electron levels by
+    /// `- h` (spin up) and `+ h` (spin down): the sorted diagonal of the
+    /// one-electron sector at `g = 0` holds `Omega (n + 1/2) -/+ h`.
+    #[test]
+    fn zeeman_field_splits_the_atom_levels() {
+        let model = HolsteinModel::new(
+            1,
+            vec![0.0],
+            vec![],
+            vec![0.0],
+            0.0,
+            vec![0.0],
+            vec![1.0],
+            1,
+        )
+        .with_zeeman(vec![0.3]);
+        let sector = Sector::new(2, 1);
+        let k = model.sector_matrix(&sector);
+        let dim = model.dimension(&sector);
+        let mut diagonal: Vec<f64> = (0..dim).map(|d| k[d * dim + d]).collect();
+        diagonal.sort_by(|a, b| a.total_cmp(b));
+        for (x, want) in diagonal.iter().zip([0.2, 0.8, 1.2, 1.8]) {
+            assert!((x - want).abs() < 1e-15, "{diagonal:?}");
+        }
     }
 
     /// Case U9: the atom with one electron is the displaced oscillator of

@@ -1,0 +1,34 @@
+# Example 2e: the two-orbital atom of kanamori-toa (the hopping t = 0.5
+# between the orbitals, U = 0.5, U' = 0.3, J = 0.15 at mu = 0.5) under
+# the particle-hole ladder of the full antisymmetrized vertex alone (the
+# key `tph-full`, docs/theory/kanamori-third-order.md): one of the two
+# channels behind the keys `toa` and `flex`; no drive, so the run is
+# stationary. The base grid is the quick one; `--profile release` takes
+# a grid of 50 steps and 100 Matsubara points (the full kernel of the
+# particle-hole ladder has 16 pairs, and the run is stationary).
+[kanamori]
+approximation = "tph-full"
+sites = 1
+orbitals = 2
+onsite = [0.0, 0.0]
+hopping = [{ i = 0, j = 1, t = 0.5 }]
+u = [0.5, 0.5]
+up = [0.3, 0.3]
+j = [0.15, 0.15]
+mu = 0.5
+
+[solver]
+nt = 10
+ntau = 48
+tmax = 0.5
+beta = 10.0
+order = 4
+
+[output]
+dir = "out/kanamori-tph-full"
+
+[profile.release.solver]
+nt = 50
+ntau = 100
+tmax = 2.5
+order = 4

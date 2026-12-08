@@ -45,7 +45,8 @@ pub struct LatticeTerm {
     pub value: f64,
 }
 
-/// The typed `[lattice.field]` table.
+/// The typed `[lattice.field]` table: the pulse, or the table of samples
+/// of the field, along a Cartesian direction.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PulseSpec {
     /// The field amplitude `e0`.
@@ -59,6 +60,31 @@ pub struct PulseSpec {
 
     /// The width `w` of the envelope.
     pub width: f64,
+
+    /// The Cartesian direction `axis` of the field, as written (the model
+    /// normalizes it); empty for the first axis.
+    pub axis: Vec<f64>,
+
+    /// The samples `(t, e)` of the key `table`; empty for the pulse (the
+    /// four keys above are then required).
+    pub table: Vec<(f64, f64)>,
+}
+
+impl PulseSpec {
+    /// The field of the spec: the samples, or the pulse; along `axis`
+    /// when the key is given.
+    pub fn pulse(&self) -> Pulse {
+        let pulse = if self.table.is_empty() {
+            Pulse::new(self.e0, self.omega, self.t0, self.width)
+        } else {
+            Pulse::sampled(self.table.clone())
+        };
+        if self.axis.is_empty() {
+            pulse
+        } else {
+            pulse.along(self.axis.clone())
+        }
+    }
 }
 
 /// The typed `[lattice]` table.
@@ -90,6 +116,11 @@ pub struct LatticeSpec {
 
     /// The on-site interaction per site-orbital.
     pub u: Vec<f64>,
+
+    /// The Zeeman field per site-orbital: one entry (a constant field for
+    /// every site-orbital) or one per site-orbital; the constant zero
+    /// without the key.
+    pub zeeman: Vec<f64>,
 
     /// The non-local bonds, in file order.
     pub v: Vec<LatticeTerm>,
@@ -148,6 +179,14 @@ impl LatticeSpec {
         let u = (0..self.n_site_orbitals())
             .map(|i| driven(self.u[i], Target::U(i)))
             .collect();
+        let n = self.n_site_orbitals();
+        let zeeman = if self.zeeman.len() == 1 {
+            vec![driven(self.zeeman[0], Target::Zeeman(None)); n]
+        } else {
+            (0..n)
+                .map(|i| driven(self.zeeman[i], Target::Zeeman(Some(i))))
+                .collect()
+        };
         let v = self
             .v
             .iter()
@@ -169,14 +208,10 @@ impl LatticeSpec {
             u,
             v,
             driven(self.mu, Target::Mu),
-        )?;
+        )?
+        .with_zeeman(zeeman)?;
         Ok(match &self.field {
-            Some(p) => lattice.with_pulse(Pulse {
-                e0: p.e0,
-                omega: p.omega,
-                t0: p.t0,
-                width: p.width,
-            }),
+            Some(p) => lattice.with_pulse(p.pulse()),
             None => lattice,
         })
     }
@@ -186,12 +221,15 @@ impl LatticeSpec {
 /// `None` after the validation; every problem is reported with its key
 /// path and line. Every key is optional: `nk` defaults to `[1]`,
 /// `lattice` to the identity, `basis` to one site at the origin,
-/// `orbitals` to 1, `onsite` and `u` to zeros, `mu` to 0. With `phonons`
+/// `orbitals` to 1, `onsite` and `u` to zeros, `mu` to 0. The Zeeman field
+/// `zeeman` takes one constant or one value per site-orbital (default 0)
+/// with the drive targets `zeeman` and `zeeman.i`. With `phonons`
 /// the table is a Holstein table and takes the coupling `g` and the
 /// frequency `omega` (one constant or one value per q point, `omega > 0`,
 /// defaulting to `0` and `1`) and the drive targets `g` (a constant
-/// coupling) and `g.i` (one value per q point). The key `approximation`
-/// takes one of `approximations`, whose first name is the default.
+/// coupling) and `g.i` (one value per q point), and the same for the
+/// frequency, `omega` and `omega.i`. The key `approximation` takes one of
+/// `approximations`, whose first name is the default.
 pub fn read_lattice(
     table: &Table,
     path: &str,
@@ -206,6 +244,7 @@ pub fn read_lattice(
     let mut orbitals = None;
     let mut onsite = None;
     let mut u = None;
+    let mut zeeman = None;
     let mut mu = None;
     let mut field = None;
     let mut drives = None;
@@ -225,11 +264,12 @@ pub fn read_lattice(
             "orbitals" => orbitals = integer_at_least(entry, &key_path, 1, diags),
             "onsite" => onsite = float_array(entry, &key_path, diags),
             "u" => u = float_array(entry, &key_path, diags),
+            "zeeman" => zeeman = scalar_or_array(entry, &key_path, diags),
             "hopping" => hopping_entry = Some(entry),
             "v" => v_entry = Some(entry),
             "mu" => mu = float_value(entry, &key_path, diags),
             "field" => field = pulse_table(entry, &key_path, diags),
-            "drive" => drives = drive_array(entry, &key_path, false, phonons, diags),
+            "drive" => drives = drive_array(entry, &key_path, false, phonons, true, diags),
             "g" if phonons => g = scalar_or_array(entry, &key_path, diags),
             "omega" if phonons => omega = scalar_or_array(entry, &key_path, diags),
             _ => diags.push(Diag::at(&key_path, entry.line, "unknown key")),
@@ -312,10 +352,44 @@ pub fn read_lattice(
             u.as_deref(),
             None,
             None,
+            zeeman.as_deref(),
             h.as_deref(),
             v.as_deref(),
             diags,
         );
+    }
+    let scalar = |g: &Option<Vec<f64>>| g.as_ref().is_none_or(|x| x.len() == 1);
+    // the Zeeman key: one constant or one value per site-orbital, the
+    // drive targets against its form
+    if let Some(list) = zeeman.as_ref()
+        && list.len() != 1
+        && list.len() != n.unwrap_or(1)
+    {
+        diags.push(Diag::at(
+            &join_path(path, "zeeman"),
+            table.line_of("zeeman"),
+            format!(
+                "expected 1 or {} entries, found {}",
+                n.unwrap_or(1),
+                list.len()
+            ),
+        ));
+    }
+    if let Some(drives) = &drives {
+        for (k, drive) in drives.iter().enumerate() {
+            let key_path = join_path(&join_path(path, "drive"), &k.to_string());
+            match drive.target {
+                Target::Zeeman(Some(_)) if scalar(&zeeman) => diags.push(Diag::nowhere(
+                    &key_path,
+                    "drive of zeeman.i needs one zeeman per site-orbital",
+                )),
+                Target::Zeeman(None) if !scalar(&zeeman) => diags.push(Diag::nowhere(
+                    &key_path,
+                    "drive of zeeman needs a constant zeeman; drive zeeman.i for one site-orbital",
+                )),
+                _ => {}
+            }
+        }
     }
     // the phonon keys: one constant or one value per q point, a positive
     // frequency, the drive targets against the form of `g`
@@ -344,7 +418,6 @@ pub fn read_lattice(
                 format!("expected a positive frequency, found {}", omega[i]),
             ));
         }
-        let scalar = |g: &Option<Vec<f64>>| g.as_ref().is_none_or(|x| x.len() == 1);
         if let Some(drives) = &drives {
             for (k, drive) in drives.iter().enumerate() {
                 let key_path = join_path(&join_path(path, "drive"), &k.to_string());
@@ -359,6 +432,19 @@ pub fn read_lattice(
                     Target::G(None) if !scalar(&g) => diags.push(Diag::nowhere(
                         &key_path,
                         "drive of g needs a constant g; drive g.i for one q point",
+                    )),
+                    Target::Omega(Some(_)) if scalar(&omega) => diags.push(Diag::nowhere(
+                        &key_path,
+                        "drive of omega.i needs one omega per q point",
+                    )),
+                    Target::Omega(Some(i)) if omega.as_ref().is_some_and(|x| i >= x.len()) => diags
+                        .push(Diag::nowhere(
+                            &key_path,
+                            "drive of omega.i beyond the entries of the table",
+                        )),
+                    Target::Omega(None) if !scalar(&omega) => diags.push(Diag::nowhere(
+                        &key_path,
+                        "drive of omega needs a constant omega; drive omega.i for one q point",
                     )),
                     _ => {}
                 }
@@ -395,6 +481,9 @@ pub fn read_lattice(
             .map(|t| t.into_iter().filter(valid).collect())
             .unwrap_or_default(),
         u,
+        zeeman: zeeman
+            .filter(|x| x.len() == 1 || x.len() == n)
+            .unwrap_or_else(|| vec![0.0]),
         v: v.map(|t| t.into_iter().filter(valid).collect())
             .unwrap_or_default(),
         mu: mu.unwrap_or(0.0),
@@ -646,8 +735,12 @@ fn float_matrix(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Vec<
     ok.then_some(out)
 }
 
-/// The `[lattice.field]` table: `e0`, `omega`, `t0` and `width`, every
-/// key required; `None` when not a table or a key is invalid.
+/// The `[lattice.field]` table: the pulse `e0`, `omega`, `t0` and `width`
+/// (every key required), or the samples `table = [{ t, e }, ...]` of the
+/// field (at least two, at increasing times; the four keys of the pulse
+/// are then not required and have no effect); `axis` is the optional
+/// Cartesian direction of the field. `None` when not a table or a key is
+/// invalid.
 pub(crate) fn pulse_table(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<PulseSpec> {
     let Value::Table(table) = &entry.value else {
         diags.push(Diag::at(
@@ -657,34 +750,124 @@ pub(crate) fn pulse_table(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> O
         ));
         return None;
     };
-    let mut e0 = None;
-    let mut omega = None;
-    let mut t0 = None;
-    let mut width = None;
+    // a float key: `None` when absent, `Some(None)` when invalid
+    let mut float = |key: &str| -> Option<Option<f64>> {
+        table
+            .entry(key)
+            .map(|e| float_value(e, &join_path(path, key), diags))
+    };
+    let keys = [float("e0"), float("omega"), float("t0"), float("width")];
+    let mut axis = None;
+    let mut samples = None;
     for sub in &table.entries {
         let key_path = join_path(path, &sub.key);
         match sub.key.as_str() {
-            "e0" => e0 = float_value(sub, &key_path, diags),
-            "omega" => omega = float_value(sub, &key_path, diags),
-            "t0" => t0 = float_value(sub, &key_path, diags),
-            "width" => width = float_value(sub, &key_path, diags),
+            "e0" | "omega" | "t0" | "width" => {}
+            "axis" => axis = float_array(sub, &key_path, diags),
+            "table" => samples = field_samples(sub, &key_path, diags),
             _ => diags.push(Diag::at(&key_path, sub.line, "unknown key")),
         }
     }
-    for key in ["e0", "omega", "t0", "width"] {
-        if table.entry(key).is_none() {
-            diags.push(Diag::nowhere(&join_path(path, key), "missing required key"));
+    // the key `table` is given: its samples replace the pulse, also when
+    // they are invalid (reported by `field_samples`)
+    let table_given = table.entry("table").is_some();
+    let samples = samples.unwrap_or_default();
+    for (name, key) in ["e0", "omega", "t0", "width"].iter().zip(&keys) {
+        if !table_given && key.is_none() {
+            diags.push(Diag::nowhere(
+                &join_path(path, name),
+                "missing required key".to_string(),
+            ));
+        } else if table_given && key.is_some() {
+            diags.push(Diag::nowhere(
+                &join_path(path, name),
+                "the key has no effect: the field is the table".to_string(),
+            ));
         }
     }
-    match (e0, omega, t0, width) {
-        (Some(e0), Some(omega), Some(t0), Some(width)) => Some(PulseSpec {
-            e0,
-            omega,
-            t0,
-            width,
-        }),
-        _ => None,
+    // an invalid value is reported by its reader; the spec is not built
+    if keys.iter().any(|key| matches!(key, Some(None)))
+        || (table.entry("axis").is_some() && axis.is_none())
+        || (table_given && samples.is_empty())
+    {
+        return None;
     }
+    let pulse = keys.map(|key| key.flatten());
+    let [e0, omega, t0, width] = if !table_given { pulse } else { [Some(0.0); 4] };
+    Some(PulseSpec {
+        e0: e0?,
+        omega: omega?,
+        t0: t0?,
+        width: width?,
+        axis: axis.unwrap_or_default(),
+        table: samples,
+    })
+}
+
+/// The samples `table = [{ t, e }, ...]` of the field of `[lattice.field]`:
+/// at least two inline tables, at strictly increasing times; `None` when
+/// not an array or a row is invalid.
+fn field_samples(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Vec<(f64, f64)>> {
+    let Value::Array(items) = &entry.value else {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected array, found {}", entry.value.type_name()),
+        ));
+        return None;
+    };
+    let mut out = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for (k, item) in items.iter().enumerate() {
+        let item_path = join_path(path, &k.to_string());
+        let Value::Table(table) = item else {
+            diags.push(Diag::nowhere(
+                &item_path,
+                format!(
+                    "expected an inline table {{ t, e }}, found {}",
+                    item.type_name()
+                ),
+            ));
+            ok = false;
+            continue;
+        };
+        for sub in &table.entries {
+            if sub.key != "t" && sub.key != "e" {
+                diags.push(Diag::nowhere(
+                    &join_path(&item_path, &sub.key),
+                    "unknown key".to_string(),
+                ));
+                ok = false;
+            }
+        }
+        // a float of the row: `None` when absent or invalid
+        let mut value = |key: &str| -> Option<f64> {
+            let key_path = join_path(&item_path, key);
+            match table.entry(key) {
+                None => {
+                    diags.push(Diag::nowhere(&key_path, "missing required key".to_string()));
+                    None
+                }
+                Some(e) => float_value(e, &key_path, diags),
+            }
+        };
+        match (value("t"), value("e")) {
+            (Some(t), Some(e)) => out.push((t, e)),
+            _ => ok = false,
+        }
+    }
+    if out.len() < 2 || out.windows(2).any(|w| w[0].0 >= w[1].0) {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!(
+                "expected at least two samples at increasing times, found {}",
+                out.len()
+            ),
+        ));
+        return None;
+    }
+    ok.then_some(out)
 }
 
 /// Whether the square matrix `vectors` is (numerically) non-singular.
@@ -777,6 +960,67 @@ mod tests {
         assert!(lattice.pulse().is_some());
         assert_eq!(lattice.hopping().len(), 2);
         assert!(lattice.has_v());
+    }
+
+    /// The Zeeman field: one constant or one value per site-orbital; the
+    /// bare drive target `zeeman` needs the constant form and `zeeman.i`
+    /// the list; the lattice carries the driven field on every spin
+    /// channel.
+    #[test]
+    fn zeeman_field() {
+        let (spec, diags) = read_spec(
+            "[lattice]\nnk = [2]\n[[lattice.drive]]\ntarget = \"zeeman\"\nv1 = 0.6\nt0 = 0.0\n",
+        );
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = spec.unwrap();
+        assert_eq!(spec.zeeman, vec![0.0]);
+        assert_eq!(spec.drives[0].target, Target::Zeeman(None));
+        let lattice = spec.lattice().unwrap();
+        assert_eq!(lattice.zeeman_initial(0), 0.0);
+        assert_eq!(lattice.zeeman_at(0, 1.0), 0.6);
+        let (spec, diags) = read_spec(
+            "[lattice]\nnk = [2]\nbasis = [[0.0], [0.5]]\nzeeman = [0.3, -0.1]\n[[lattice.drive]]\ntarget = \"zeeman.1\"\nv1 = 0.5\nt0 = 0.0\n",
+        );
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = spec.unwrap();
+        assert_eq!(spec.zeeman, vec![0.3, -0.1]);
+        let lattice = spec.lattice().unwrap();
+        assert_eq!(lattice.zeeman_initial(0), 0.3);
+        assert_eq!(lattice.zeeman_initial(1), -0.1);
+        assert_eq!(lattice.zeeman_at(1, 1.0), 0.5);
+        // the length (one entry is the constant form) and the two forms of the drive targets
+        let (_, diags) = read_spec(
+            "[lattice]\nbasis = [[0.0], [0.5]]\nzeeman = [0.1, 0.2, 0.3]\nonsite = [0.0, 0.0]\n",
+        );
+        assert!(
+            diags.iter().any(
+                |d| d.path == "lattice.zeeman" && d.message.contains("expected 1 or 2 entries")
+            ),
+            "{diags:?}"
+        );
+        let two_sites = "[lattice]\nbasis = [[0.0], [0.5]]\n";
+        for (text, message) in [
+            (
+                "[[lattice.drive]]\ntarget = \"zeeman.0\"\nv1 = 0.5\nt0 = 0.0\n",
+                "needs one zeeman per site-orbital",
+            ),
+            (
+                "zeeman = [0.3, -0.1]\nonsite = [0.0, 0.0]\n[[lattice.drive]]\ntarget = \"zeeman\"\nv1 = 0.5\nt0 = 0.0\n",
+                "needs a constant zeeman",
+            ),
+            (
+                "zeeman = [0.3, -0.1]\n[[lattice.drive]]\ntarget = \"zeeman.2\"\nv1 = 0.5\nt0 = 0.0\n",
+                "beyond",
+            ),
+        ] {
+            let (_, diags) = read_spec(&format!("{two_sites}{text}"));
+            assert!(
+                diags
+                    .iter()
+                    .any(|d| d.path == "lattice.drive.0" && d.message.contains(message)),
+                "{diags:?}"
+            );
+        }
     }
 
     /// Case L2: the defaults, also for an empty table.
@@ -882,6 +1126,61 @@ mod tests {
         let (spec, diags) = read_spec("[lattice]\nnk = [2]\nbogus = 1\n");
         assert!(diags.iter().any(|d| d.path == "lattice.bogus"), "{diags:?}");
         assert!(spec.is_some());
+    }
+
+    /// V8 (c): the field table takes the direction `axis` and the samples
+    /// `table`; under a table the keys of the pulse are not required and a
+    /// given one has no effect; the samples need at least two rows at
+    /// increasing times, each with `t` and `e`.
+    #[test]
+    fn field_table_and_axis() {
+        let (spec, diags) = read_spec(
+            "[lattice]\nnk = [2, 2]\n[lattice.field]\naxis = [0.0, 2.0]\n\
+             table = [{ t = 0.0, e = 0.0 }, { t = 0.5, e = 1.0 }, { t = 1.0, e = 0.0 }]\n",
+        );
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = spec.unwrap();
+        assert_eq!(spec.field.as_ref().unwrap().axis, vec![0.0, 2.0]);
+        assert_eq!(
+            spec.field.as_ref().unwrap().table,
+            vec![(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)]
+        );
+        let lattice = spec.lattice().unwrap();
+        // the model normalizes the direction
+        assert_eq!(lattice.pulse().unwrap().axis, vec![0.0, 1.0]);
+        assert_eq!(lattice.electric_field(4, 0.25)[2], 0.5);
+        assert_eq!(lattice.electric_field(4, 0.25)[5], 0.0);
+        let bad = |keys: &str| {
+            let paths: Vec<String> =
+                read_spec(&format!("[lattice]\nnk = [2]\n[lattice.field]\n{keys}\n"))
+                    .1
+                    .iter()
+                    .map(|d| format!("{}: {}", d.path, d.message))
+                    .collect();
+            paths
+        };
+        assert_eq!(
+            bad("table = [{ t = 0.0, e = 0.0 }, { t = 1.0, e = 1.0 }]\ne0 = 1.0"),
+            vec!["lattice.field.e0: the key has no effect: the field is the table".to_string()]
+        );
+        assert_eq!(
+            bad("table = [{ t = 0.0, e = 0.0 }]"),
+            vec![
+                "lattice.field.table: expected at least two samples at increasing times, found 1"
+                    .to_string()
+            ]
+        );
+        assert_eq!(
+            bad("table = [{ t = 1.0, e = 0.0 }, { t = 0.0, e = 1.0 }]"),
+            vec![
+                "lattice.field.table: expected at least two samples at increasing times, found 2"
+                    .to_string()
+            ]
+        );
+        assert_eq!(
+            bad("table = [{ t = 0.0 }, { t = 1.0, e = 1.0 }, { t = 2.0, e = 0.0 }]"),
+            vec!["lattice.field.table.0.e: missing required key".to_string()]
+        );
     }
 
     /// A partial instance (a profile) is validated on its own keys and

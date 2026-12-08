@@ -57,6 +57,10 @@ pub struct HubbardModel {
     /// The density-density bonds `(i, j, V_ij)` between distinct sites.
     v: Vec<(usize, usize, f64)>,
 
+    /// The Zeeman fields `h_i`: spin up takes `- h_i`, spin down `+ h_i`;
+    /// zero unless `with_zeeman` sets them.
+    zeeman: Vec<f64>,
+
     /// The chemical potential `mu`.
     mu: f64,
 }
@@ -89,6 +93,7 @@ impl HubbardModel {
             hopping,
             u,
             v: Vec::new(),
+            zeeman: vec![0.0; n_sites],
             mu,
         }
     }
@@ -104,6 +109,23 @@ impl HubbardModel {
             );
         }
         self.v = v;
+        self
+    }
+
+    /// The model with the Zeeman field `sum_i h_i (n_{i down} - n_{i up})`:
+    /// spin up takes `- h_i` and spin down `+ h_i` (the `zeeman` field of
+    /// `model::Cluster`, `docs/theory/hf.md`, section 1).
+    ///
+    /// # Panics
+    ///
+    /// Panics unless the list has one entry per site.
+    pub fn with_zeeman(mut self, zeeman: Vec<f64>) -> HubbardModel {
+        assert_eq!(
+            zeeman.len(),
+            self.n_sites,
+            "HubbardModel::with_zeeman: one h_i per site"
+        );
+        self.zeeman = zeeman;
         self
     }
 
@@ -123,7 +145,9 @@ impl HubbardModel {
             let mut e = -self.mu * s.count_ones() as f64;
             for i in 0..self.n_sites {
                 let (n_up, n_dn) = (occupied(s, 2 * i), occupied(s, 2 * i + 1));
-                e += self.eps[i] * ((n_up + n_dn) as f64) + self.u[i] * (n_up * n_dn) as f64;
+                e += self.eps[i] * ((n_up + n_dn) as f64)
+                    + self.u[i] * (n_up * n_dn) as f64
+                    + self.zeeman[i] * ((n_dn as f64) - (n_up as f64));
             }
             for &(i, j, v) in &self.v {
                 let (n_i, n_j) = (site_occupation(s, i), site_occupation(s, j));
@@ -735,6 +759,29 @@ mod tests {
     /// A dimer `eps = (0.2, -0.1)`, `t = 1.3`, `U`, `mu = 0.4`.
     fn dimer(u: f64) -> HubbardModel {
         HubbardModel::new(2, vec![0.2, -0.1], vec![(0, 1, 1.3)], vec![u; 2], 0.4)
+    }
+
+    /// The Zeeman field of the atom moves the one-particle levels to
+    /// `eps - h` (spin up) and `eps + h` (spin down) and polarizes the
+    /// thermal state as `n_up - n_down = tanh(beta h / 2)` at
+    /// `eps = mu = U = 0` (the empty and the doubly occupied states carry
+    /// no field energy).
+    #[test]
+    fn zeeman_field_splits_the_atom_levels() {
+        let atom =
+            |h: f64| HubbardModel::new(1, vec![0.0], vec![], vec![0.0], 0.0).with_zeeman(vec![h]);
+        let sector = Sector::new(2, 1);
+        let k = atom(0.3).sector_matrix(&sector);
+        assert_eq!((k[0], k[3]), (-0.3, 0.3));
+        let state = ThermalState::new(&atom(0.3), 5.0);
+        let magnetization = state.density(&atom(0.3), 0, 0) - state.density(&atom(0.3), 0, 1);
+        assert!((magnetization - (2.5 * 0.3f64).tanh()).abs() < 1e-12);
+        let state = ThermalState::new(&atom(0.0), 5.0);
+        assert!((state.density(&atom(0.0), 0, 0) - 0.5).abs() < 1e-15);
+        assert_eq!(
+            state.density(&atom(0.0), 0, 0),
+            state.density(&atom(0.0), 0, 1)
+        );
     }
 
     /// At `U = 0` the reference is the free propagator of the library:

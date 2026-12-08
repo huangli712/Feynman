@@ -78,7 +78,10 @@ pub use residual::{DysonResidual, Rows, Vie2Failure, Vie2Residual};
 pub use solve::MATSUBARA_CG_TOL;
 pub use steps::KB_MATSUBARA;
 
-pub use oneshot::{solve_free, solve_one_shot, solve_one_shot_diagnostics};
+pub use oneshot::{
+    evaluate_one_shot, evaluate_one_shot_diagnostics, solve_free, solve_one_shot,
+    solve_one_shot_diagnostics,
+};
 pub use residual::{
     dyson_residual, equation_residual, solve_vie2_mat, vie2_mat_residual, vie2_residual,
 };

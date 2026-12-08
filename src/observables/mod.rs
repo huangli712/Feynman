@@ -54,7 +54,10 @@ pub use optical::Conductivity;
 pub use optical::{bubble, conductivity, conductivity_shaped, diamagnetic, response};
 pub use pade::pade_diagonal;
 pub use phonon::{cell_occupation, mode_occupation, mode_occupation_matsubara};
-pub use phonon::{interaction_energy, momentum_fluctuation, momentum_fluctuation_matsubara};
+pub use phonon::{
+    interaction_energy, mode_energy_driven, mode_occupation_driven, momentum_fluctuation,
+    momentum_fluctuation_matsubara,
+};
 pub use phonon::{phonon_energy, phonon_number};
 pub use phonon_spectrum::{phonon_spectrum_rows, spectrum_occupation};
 pub use quasiparticle::{quasiparticle, quasiparticle_cluster};

@@ -20,7 +20,7 @@ mod vertex;
 
 pub use cluster::{Cluster, ClusterError};
 pub use drive::{Coupling, Drive, DriveShape};
-pub use holstein::{Holstein, HolsteinError};
+pub use holstein::{Holstein, HolsteinError, Propagator};
 pub use kanamori::{BareVertex, Tuple};
 pub use lattice::{Lattice, LatticeError, Pulse, Term};
 pub use vertex::Vertex;

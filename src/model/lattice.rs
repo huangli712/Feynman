@@ -57,28 +57,138 @@ pub struct Term {
     pub c: Coupling,
 }
 
-/// The Peierls pulse along the first Cartesian axis (`docs/theory/lattice.md`,
-/// section 2).
+/// The light field of the Peierls phase (`docs/theory/lattice.md`,
+/// section 8): a Gaussian-envelope sine pulse, or a table of samples of
+/// the field, along a Cartesian direction.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pulse {
-    /// The field amplitude `E0`.
+    /// The field amplitude `E0` of the pulse.
     pub e0: f64,
 
-    /// The frequency `omega`.
+    /// The frequency `omega` of the pulse.
     pub omega: f64,
 
-    /// The center `t0` of the envelope.
+    /// The center `t0` of the envelope of the pulse.
     pub t0: f64,
 
-    /// The width `w` of the envelope.
+    /// The width `w` of the envelope of the pulse.
     pub width: f64,
+
+    /// The Cartesian direction of the field: a unit vector with as many
+    /// components as the displacements of the model once the model took
+    /// the field (`Pulse::settle_axis`); empty before, which is the
+    /// first axis.
+    pub axis: Vec<f64>,
+
+    /// The samples `(t, E)` of the field at strictly increasing times,
+    /// linearly interpolated in between and zero outside; `None` is the
+    /// pulse of the four keys above.
+    pub table: Option<Vec<(f64, f64)>>,
 }
 
 impl Pulse {
-    /// The field `E(t) = E0 exp(-((t - t0) / w)^2) sin(omega (t - t0))`.
+    /// The pulse `E0 exp(-((t - t0) / w)^2) sin(omega (t - t0))` along the
+    /// first axis.
+    pub fn new(e0: f64, omega: f64, t0: f64, width: f64) -> Pulse {
+        Pulse {
+            e0,
+            omega,
+            t0,
+            width,
+            axis: Vec::new(),
+            table: None,
+        }
+    }
+
+    /// The field sampled at `samples` `(t, E)` along the first axis.
+    ///
+    /// # Panics
+    ///
+    /// Panics on fewer than two samples, on times out of order and on a
+    /// sample that is not finite.
+    pub fn sampled(samples: Vec<(f64, f64)>) -> Pulse {
+        assert!(
+            samples.len() >= 2
+                && samples.windows(2).all(|w| w[0].0 < w[1].0)
+                && samples.iter().all(|&(t, e)| t.is_finite() && e.is_finite()),
+            "Pulse::sampled: at least two samples at strictly increasing finite times required, found {samples:?}"
+        );
+        Pulse {
+            e0: 0.0,
+            omega: 0.0,
+            t0: 0.0,
+            width: 0.0,
+            axis: Vec::new(),
+            table: Some(samples),
+        }
+    }
+
+    /// The same field along the Cartesian direction `axis`: any non-zero
+    /// multiple of the direction, settled by the model that takes the
+    /// field.
+    pub fn along(mut self, axis: Vec<f64>) -> Pulse {
+        self.axis = axis;
+        self
+    }
+
+    /// Whether the field is a table of samples.
+    pub fn is_table(&self) -> bool {
+        self.table.is_some()
+    }
+
+    /// The field `E(t)`: the pulse, or the linear interpolation of the
+    /// samples (zero outside them, the value of the first or the last
+    /// sample at its time).
     pub fn field(&self, t: f64) -> f64 {
-        let x = (t - self.t0) / self.width;
-        self.e0 * (-x * x).exp() * (self.omega * (t - self.t0)).sin()
+        let Some(samples) = &self.table else {
+            let x = (t - self.t0) / self.width;
+            return self.e0 * (-x * x).exp() * (self.omega * (t - self.t0)).sin();
+        };
+        // the samples with a time below `t`: the first one at or after it
+        // is `i`; a sample is returned as it is, the interval `[i - 1, i]`
+        // is interpolated in between
+        let i = samples.partition_point(|&(ts, _)| ts < t);
+        if i >= samples.len() {
+            return 0.0;
+        }
+        let (t1, e1) = samples[i];
+        if t == t1 {
+            return e1;
+        }
+        if i == 0 {
+            return 0.0;
+        }
+        let (t0, e0) = samples[i - 1];
+        e0 + (e1 - e0) * (t - t0) / (t1 - t0)
+    }
+
+    /// Settles the direction for a model whose displacements have `dim`
+    /// Cartesian components: the first axis when none is given, the
+    /// normalized direction otherwise.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the given direction has a length other than `dim` or
+    /// is zero.
+    pub(crate) fn settle_axis(&mut self, dim: usize) {
+        if self.axis.is_empty() {
+            self.axis = (0..dim).map(|i| if i == 0 { 1.0 } else { 0.0 }).collect();
+            return;
+        }
+        assert_eq!(
+            self.axis.len(),
+            dim,
+            "Pulse: the direction needs {dim} components, found {}",
+            self.axis.len()
+        );
+        let norm = self.axis.iter().map(|x| x * x).sum::<f64>().sqrt();
+        assert!(
+            norm > 0.0 && norm.is_finite(),
+            "Pulse: the direction is zero"
+        );
+        for x in &mut self.axis {
+            *x /= norm;
+        }
     }
 }
 
@@ -242,6 +352,11 @@ pub struct Lattice {
     /// The chemical potential `mu(t)`; `v0` is the `mu0` of the solvers.
     mu: Coupling,
 
+    /// The Zeeman field `h_i(t)`, per site-orbital: spin 0 takes `- h_i`
+    /// and spin 1 `+ h_i` on the diagonal of `h_{k sigma}`; zero unless
+    /// `with_zeeman` sets it.
+    zeeman: Vec<Coupling>,
+
     /// The Peierls pulse.
     pulse: Option<Pulse>,
 }
@@ -332,14 +447,37 @@ impl Lattice {
             u,
             v,
             mu,
+            zeeman: vec![Coupling::constant(0.0); n],
             pulse: None,
         })
     }
 
-    /// The lattice under the Peierls pulse `pulse`.
-    pub fn with_pulse(mut self, pulse: Pulse) -> Lattice {
+    /// The lattice under the light field `pulse`: its direction is
+    /// settled for the dimension of the lattice (the first axis unless
+    /// the field names one).
+    pub fn with_pulse(mut self, mut pulse: Pulse) -> Lattice {
+        pulse.settle_axis(self.dim());
         self.pulse = Some(pulse);
         self
+    }
+
+    /// The lattice with the Zeeman field `h_i(t)`, one entry per
+    /// site-orbital (`docs/theory/hf.md`, section 1): spin 0 takes
+    /// `- h_i (t)` and spin 1 `+ h_i (t)` on the diagonal of every
+    /// `h_{k sigma}`, so a positive field polarizes spin 0; the field is
+    /// part of the one-particle Hamiltonian, the solver's and the physical
+    /// one alike.
+    pub fn with_zeeman(mut self, zeeman: Vec<Coupling>) -> Result<Lattice, LatticeError> {
+        let n = self.n_site_orbitals();
+        if zeeman.len() != n {
+            return Err(LatticeError::LengthMismatch {
+                name: "zeeman",
+                len: zeeman.len(),
+                n,
+            });
+        }
+        self.zeeman = zeeman;
+        Ok(self)
     }
 
     /// Points per axis of the k grid.
@@ -466,6 +604,16 @@ impl Lattice {
         self.u[i].initial()
     }
 
+    /// The Zeeman field `h_i(t)` of the site-orbital `i`.
+    pub fn zeeman_at(&self, i: usize, t: f64) -> f64 {
+        self.zeeman[i].value(t)
+    }
+
+    /// The Zeeman field `h_i` of the initial state (`t <= 0`).
+    pub fn zeeman_initial(&self, i: usize) -> f64 {
+        self.zeeman[i].initial()
+    }
+
     /// The instantaneous interaction when it is a uniform, nonzero
     /// Hubbard `U` without any bond: `Some(U(t))`, otherwise `None` (the
     /// rule of the cluster, `Cluster::uniform_hubbard_u`).
@@ -492,6 +640,7 @@ impl Lattice {
             && self.u.iter().all(|c| c.v0 == 0.0 && c.v1 == 0.0)
             && constant(&self.mu)
             && self.eps.iter().all(constant)
+            && self.zeeman.iter().all(constant)
             && self.hopping.iter().all(|term| constant(&term.c))
     }
 
@@ -506,14 +655,25 @@ impl Lattice {
         pulse_potential(self.pulse.as_ref(), order, nt, h)
     }
 
-    /// The Bloch Hamiltonian of the k point at time `t` with the vector
-    /// potential `a` and the diagonal shift `-shift`, the couplings by
-    /// `at`: one `n_so x n_so` block of a spin channel.
-    pub fn block(&self, k: &[f64], a: f64, shift: f64, at: impl Fn(&Coupling) -> f64) -> DenseMat {
+    /// The Bloch Hamiltonian `h_{k sigma}` of the k point at time `t`
+    /// with the vector potential `a` and the diagonal shift `-shift`, the
+    /// couplings by `at`: one `n_so x n_so` block of the spin channel
+    /// `spin` (`0` or `1`), whose Zeeman term is `(2 spin - 1) h_i (t)` on
+    /// the diagonal.
+    pub fn block(
+        &self,
+        k: &[f64],
+        spin: usize,
+        a: f64,
+        shift: f64,
+        at: impl Fn(&Coupling) -> f64,
+    ) -> DenseMat {
         let s = self.n_site_orbitals();
+        let sign = 2.0 * spin as f64 - 1.0;
         let mut h = DenseMat::zeros(s);
         for i in 0..s {
-            h.set(i, i, Complex::new(at(&self.eps[i]) - shift, 0.0));
+            let e = at(&self.eps[i]) - shift + sign * at(&self.zeeman[i]);
+            h.set(i, i, Complex::new(e, 0.0));
         }
         for term in &self.hopping {
             let x = self
@@ -558,30 +718,31 @@ impl Lattice {
         c
     }
 
-    /// The physical one-particle Hamiltonian `h_k(t)` on the time grid of
-    /// `contour` (no chemical-potential shift, no field); the Matsubara
-    /// slot carries the initial values.
-    pub fn one_particle(&self, k: KPointIdx, contour: &Contour) -> TimeFunction {
+    /// The physical one-particle Hamiltonian `h_{k sigma}(t)` of the spin
+    /// channel `spin` on the time grid of `contour` (no chemical-potential
+    /// shift, no field); the Matsubara slot carries the initial values.
+    pub fn one_particle(&self, k: KPointIdx, spin: usize, contour: &Contour) -> TimeFunction {
         let s = self.n_site_orbitals();
         let kv = self.k_point(k);
         let dt = contour.tmax() / contour.nt as f64;
         let mut h = TimeFunction::zeros(contour.nt as usize, s, s);
         for tstp in 0..=contour.nt {
-            let b = self.block(&kv, 0.0, 0.0, |c| c.value(tstp as f64 * dt));
+            let b = self.block(&kv, spin, 0.0, 0.0, |c| c.value(tstp as f64 * dt));
             h.block_mut(tstp).copy_from_slice(b.raw());
         }
-        let b = self.block(&kv, 0.0, 0.0, Coupling::initial);
+        let b = self.block(&kv, spin, 0.0, 0.0, Coupling::initial);
         h.block_mut(MATSUBARA).copy_from_slice(b.raw());
         h
     }
 
-    /// The Bloch Hamiltonian as the solvers receive it: `one_particle`
-    /// with the Peierls phase (`a_field` on the KB steps, see
-    /// `vector_potential`) and the `-(mu(t) - mu0)` shift on the diagonal;
-    /// `mu0` must be the initial value of `mu(t)`.
+    /// The Bloch Hamiltonian `h_{k sigma}` as the solvers receive it:
+    /// `one_particle` with the Peierls phase (`a_field` on the KB steps,
+    /// see `vector_potential`) and the `-(mu(t) - mu0)` shift on the
+    /// diagonal; `mu0` must be the initial value of `mu(t)`.
     pub fn hamiltonian(
         &self,
         k: KPointIdx,
+        spin: usize,
         contour: &Contour,
         mu0: f64,
         a_field: &[f64],
@@ -601,10 +762,10 @@ impl Lattice {
         for tstp in 0..=contour.nt {
             let t = tstp as f64 * dt;
             let shift = self.mu.value(t) - mu0;
-            let b = self.block(&kv, a_field[tstp as usize + 1], shift, |c| c.value(t));
+            let b = self.block(&kv, spin, a_field[tstp as usize + 1], shift, |c| c.value(t));
             h.block_mut(tstp).copy_from_slice(b.raw());
         }
-        let b = self.block(&kv, 0.0, 0.0, Coupling::initial);
+        let b = self.block(&kv, spin, 0.0, 0.0, Coupling::initial);
         h.block_mut(MATSUBARA).copy_from_slice(b.raw());
         h
     }
@@ -633,9 +794,24 @@ impl Lattice {
         v
     }
 
-    /// The phase `exp(i (k - a e_1) . d)` of a displacement.
+    /// The phase `exp(i (k - A axis) . d)` of a displacement: the vector
+    /// potential `a` along the direction `axis` of the field (the first
+    /// axis without a field).
     fn phase(&self, k: &[f64], a: f64, d: &[f64]) -> Complex {
-        let theta = k.iter().zip(d).map(|(ki, di)| ki * di).sum::<f64>() - a * d[0];
+        // the zero components of the direction are skipped: the first
+        // axis is the phase `a * d[0]` bit for bit
+        let along = |axis: &[f64]| {
+            axis.iter()
+                .zip(d)
+                .filter(|(x, _)| **x != 0.0)
+                .map(|(x, di)| x * di)
+                .sum::<f64>()
+        };
+        let shift = match &self.pulse {
+            Some(pulse) => along(&pulse.axis),
+            None => d[0],
+        };
+        let theta = k.iter().zip(d).map(|(ki, di)| ki * di).sum::<f64>() - a * shift;
         Complex::new(theta.cos(), theta.sin())
     }
 }
@@ -870,7 +1046,7 @@ mod tests {
         );
         assert!(
             build(
-                Coupling::driven(0.0, 0.0, step),
+                Coupling::driven(0.0, 0.0, step.clone()),
                 Coupling::constant(-1.0),
                 Coupling::constant(0.5),
                 false
@@ -885,14 +1061,14 @@ mod tests {
                 false,
             ),
             (
-                Coupling::driven(0.0, 1.0, step),
+                Coupling::driven(0.0, 1.0, step.clone()),
                 Coupling::constant(-1.0),
                 Coupling::constant(0.5),
                 false,
             ),
             (
                 Coupling::constant(0.0),
-                Coupling::driven(-1.0, -0.5, step),
+                Coupling::driven(-1.0, -0.5, step.clone()),
                 Coupling::constant(0.5),
                 false,
             ),
@@ -910,7 +1086,7 @@ mod tests {
             ),
         ] {
             assert!(
-                !build(u, hop, mu, bond).is_stationary_free(),
+                !build(u.clone(), hop.clone(), mu.clone(), bond).is_stationary_free(),
                 "{u:?} {hop:?} {mu:?} {bond}"
             );
         }
@@ -920,14 +1096,60 @@ mod tests {
             Coupling::constant(0.5),
             false,
         );
-        let pulse = Pulse {
-            e0: 1.0,
-            omega: 1.0,
-            t0: 1.0,
-            width: 0.5,
-        };
+        let pulse = Pulse::new(1.0, 1.0, 1.0, 0.5);
         assert!(!free.clone().with_pulse(pulse).is_stationary_free());
         assert!(free.is_stationary_free());
+    }
+
+    /// The Zeeman field splits the two spin channels of every k point by
+    /// `(2 spin - 1) h_i (t)` on the diagonal and ends the stationary free
+    /// reference; the length of the list is checked.
+    #[test]
+    fn the_zeeman_field_splits_the_spins() {
+        let base = ring(2, -1.0, 0.0, 1.0);
+        assert_eq!(
+            base.clone().with_zeeman(vec![]).unwrap_err(),
+            LatticeError::LengthMismatch {
+                name: "zeeman",
+                len: 0,
+                n: 1
+            }
+        );
+        let lattice = base
+            .clone()
+            .with_zeeman(vec![Coupling::driven(0.3, 0.6, Drive::step(0.0))])
+            .unwrap();
+        assert!(base.is_stationary_free());
+        assert!(!lattice.is_stationary_free());
+        assert_eq!(lattice.zeeman_initial(0), 0.3);
+        assert_eq!(lattice.zeeman_at(0, 1.0), 0.6);
+        let kv = lattice.k_point(KPointIdx(0));
+        // the band of the ring at k = 0 is `2 t = -2`
+        assert_eq!(
+            lattice
+                .block(&kv, 0, 0.0, 0.0, Coupling::initial)
+                .get(0, 0)
+                .re,
+            -2.3
+        );
+        assert_eq!(
+            lattice
+                .block(&kv, 1, 0.0, 0.0, Coupling::initial)
+                .get(0, 0)
+                .re,
+            -1.7
+        );
+        let contour = Contour::new(4, 8, 1, 1, 0.4, 5.0);
+        for spin in 0..2 {
+            let h = lattice.one_particle(KPointIdx(0), spin, &contour);
+            assert_eq!(
+                h.block(MATSUBARA)[0].re,
+                -2.0 + (2.0 * spin as f64 - 1.0) * 0.3
+            );
+            for tstp in 0..=4 {
+                assert_eq!(h.block(tstp)[0].re, -2.0 + (2.0 * spin as f64 - 1.0) * 0.6);
+            }
+        }
     }
 
     /// Case L1: `h_k` of the ring and the Peierls phase.
@@ -938,10 +1160,10 @@ mod tests {
         for (j, k) in [0.0, PI / 2.0, PI, 3.0 * PI / 2.0].iter().enumerate() {
             let kv = lattice.k_point(KPointIdx(j));
             assert!((kv[0] - k).abs() < 1e-14, "{kv:?}");
-            let h = lattice.block(&kv, 0.0, 0.0, at).get(0, 0).re;
+            let h = lattice.block(&kv, 0, 0.0, 0.0, at).get(0, 0).re;
             assert!((h + 2.0 * k.cos()).abs() < 1e-14, "{h}");
             let a = 0.3;
-            let h = lattice.block(&kv, a, 0.0, at).get(0, 0).re;
+            let h = lattice.block(&kv, 0, a, 0.0, at).get(0, 0).re;
             assert!((h + 2.0 * (k - a).cos()).abs() < 1e-14, "{h}");
             let v = lattice.velocity(&kv, a, at).get(0, 0).re;
             // d(2 t cos(k - a)) / dk = -2 t sin(k - a)
@@ -972,7 +1194,7 @@ mod tests {
         )
         .unwrap();
         let k = PI / 2.0;
-        let h = lattice.block(&[k], 0.0, 0.0, Coupling::initial);
+        let h = lattice.block(&[k], 0, 0.0, 0.0, Coupling::initial);
         // D = tau_b - tau_a = 0.5: t e^{i k . D} with t = -1
         let theta = k * 0.5;
         let want = Complex::new(-theta.cos(), -theta.sin());
@@ -1069,12 +1291,7 @@ mod tests {
         }
         let a = lattice.vector_potential(4, 10, 0.05);
         assert!(a.iter().all(|&x| x == 0.0));
-        let lattice = lattice.with_pulse(Pulse {
-            e0: 1.0,
-            omega: 6.0,
-            t0: 1.0,
-            width: 0.5,
-        });
+        let lattice = lattice.with_pulse(Pulse::new(1.0, 6.0, 1.0, 0.5));
         let a = lattice.vector_potential(4, 40, 0.05);
         assert!(a.iter().any(|&x| x != 0.0));
         assert_eq!(a.len(), 42);

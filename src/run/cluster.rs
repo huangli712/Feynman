@@ -28,7 +28,7 @@ use crate::observables::{
 };
 
 use crate::run::approximation::ClusterApproximation;
-use crate::run::execute::{drive, one_shot};
+use crate::run::execute::{base, drive, one_shot, solve_base};
 use crate::run::grid::ClusterGrid;
 use crate::run::observables::write_all;
 use crate::run::output::{components, failure, prepare_dir, summary, table};
@@ -56,10 +56,31 @@ pub(super) fn run(
     // solve leaves its diagnostic there
     let dir = prepare_dir(&config.output.dir)?;
     let mut files = vec![summary(&dir, config)?];
+    // the base point named by `solver.base`: the self-consistent solution
+    // of that approximation into `g0`; its events reach `log` and are not
+    // counted in the statistics of the evaluation
+    if let Some(name) = base(config)
+        && let Some(g0) = g0.as_mut()
+    {
+        let mut base_approx = ClusterApproximation::new(kanamori, name, &cluster, nt, dt)?;
+        let mut sigma_base = grid.greens();
+        if let Err(error) = solve_base(
+            &grid.ctx(&config.solver),
+            base_approx.solver(),
+            g0,
+            &mut sigma_base,
+            diagnostics,
+            log,
+        ) {
+            failure(&dir, &config.output, g0, &error, dt);
+            return Err(error.into());
+        }
+    }
     let statistics = match drive(
         &grid.ctx(&config.solver),
         approx.solver(),
         g0.as_mut(),
+        base(config).is_some(),
         &mut g,
         &mut sigma,
         diagnostics,

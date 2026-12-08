@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use kadanoffbaym::io::fmt_g17;
 
-use crate::config::{Config, Mode, Model};
+use crate::config::{Config, Mode, Model, Solver};
 use crate::driver::{Diagnostics, DriverError, LogEvent, SolverContext};
 use crate::greens::GreenSet;
 use crate::sigma::SelfEnergy;
@@ -22,7 +22,9 @@ use crate::sigma::SelfEnergy;
 use crate::run::statistics::Collector;
 use crate::run::{RunError, Statistics};
 
-use crate::driver::{solve_one_shot_diagnostics, solve_with_sigma_diagnostics};
+use crate::driver::{
+    evaluate_one_shot_diagnostics, solve_one_shot_diagnostics, solve_with_sigma_diagnostics,
+};
 
 use crate::run::{cluster, holstein, lattice};
 
@@ -103,14 +105,19 @@ impl Display for RunReport {
 }
 
 /// Solves the Dyson equation in the mode of the configuration: the
-/// self-consistent loops, or the one-shot mode with the free propagator
-/// solved into `g0` (`None` in the self-consistent mode). Returns the
-/// statistics of the solve for the report of the diagnostics
-/// `diagnostics`.
+/// self-consistent loops, or the one-shot mode on the base point in `g0`
+/// (`None` in the self-consistent mode). The base point is the free
+/// propagator, solved into `g0` here, unless `base_solved` says that a run
+/// layer solved it there already ([`solve_base`], a base point named by
+/// `solver.base`). Returns the statistics of the evaluation for the report
+/// of the diagnostics `diagnostics`; the solve of a named base point is
+/// not counted, its events reach `log` alone.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn drive(
     ctx: &SolverContext,
     approx: &mut dyn SelfEnergy,
     g0: Option<&mut GreenSet>,
+    base_solved: bool,
     g: &mut GreenSet,
     sigma: &mut GreenSet,
     diagnostics: Diagnostics,
@@ -122,6 +129,9 @@ pub(super) fn drive(
         log(event);
     };
     let solved = match g0 {
+        Some(g0) if base_solved => {
+            evaluate_one_shot_diagnostics(approx, ctx, g0, g, sigma, diagnostics, &mut counted)
+        }
         Some(g0) => {
             solve_one_shot_diagnostics(approx, ctx, g0, g, sigma, diagnostics, &mut counted)
         }
@@ -133,6 +143,30 @@ pub(super) fn drive(
 /// Whether the configuration selects the one-shot mode.
 pub(super) fn one_shot(config: &Config) -> bool {
     config.solver.mode == Mode::OneShot
+}
+
+/// The base point of the one-shot mode named by `solver.base`: `Some`
+/// with the name of the approximation whose self-consistent solution is
+/// the base point, `None` for the free propagator.
+pub(super) fn base(config: &Config) -> Option<&str> {
+    (config.solver.base != Solver::DEFAULT_BASE).then_some(config.solver.base.as_str())
+}
+
+/// Solves a base point named by `solver.base` with the loops of the
+/// self-consistent driver: the solution of the base approximation `approx`
+/// into `g0` and its two-time self-energy into `sigma`. The events of the
+/// solve reach `log`; they are not counted in the statistics of the
+/// one-shot evaluation that follows.
+pub(super) fn solve_base(
+    ctx: &SolverContext,
+    approx: &mut dyn SelfEnergy,
+    g0: &mut GreenSet,
+    sigma: &mut GreenSet,
+    diagnostics: Diagnostics,
+    log: &mut dyn FnMut(&LogEvent),
+) -> Result<(), DriverError> {
+    let mut relay = |event: &LogEvent| log(event);
+    solve_with_sigma_diagnostics(approx, ctx, g0, sigma, diagnostics, &mut relay)
 }
 
 /// Runs the effective configuration `config`: the model table, the grid

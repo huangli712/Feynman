@@ -349,7 +349,7 @@ mod tests {
             lattice.nk(),
         );
         for k in 0..lattice.nk() {
-            let hb = one_particle_block(lattice, k, MATSUBARA, H, 0.0);
+            let hb = one_particle_block(lattice, k, 0, MATSUBARA, H, 0.0);
             for spin in 0..SPIN {
                 from_ham(g.get_mut(KPointIdx(k), spin), mu, &hb, 5.0, H);
             }
@@ -491,7 +491,7 @@ mod tests {
     /// is the interband transition `amp sin (Delta tau)` with
     /// `amp = -4 |v~_01|^2 (n_1 - n_0)`.
     fn dimer_form(lattice: &Lattice) -> DimerForm {
-        let hb = one_particle_block(lattice, 0, MATSUBARA, H, 0.0);
+        let hb = one_particle_block(lattice, 0, 0, MATSUBARA, H, 0.0);
         let v = lattice.velocity(&[0.0], 0.0, Coupling::initial);
         let c = lattice.curvature(&[0.0], 0.0, Coupling::initial);
         let (e0, e1, t01) = (hb.get(0, 0).re, hb.get(1, 1).re, hb.get(0, 1).re);
