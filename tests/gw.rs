@@ -236,7 +236,7 @@ fn weak_coupling_correction_is_the_born_one() {
     let mu = Coupling::constant(1.3);
     let mut coefficients = Vec::new();
     for u in [0.05, 0.1] {
-        let cluster = hubbard_dimer(Coupling::constant(u), mu);
+        let cluster = hubbard_dimer(Coupling::constant(u), mu.clone());
         let run = Run::new(&cluster, 2, 0.5);
         let (g, sigma, gw) = solve_gw_on(&run, &cluster);
         let n_gw = gw_series(&run, &g, &sigma, &gw).n_m;

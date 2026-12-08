@@ -234,7 +234,11 @@ fn hubbard_atom_quench_density_constant() {
 fn mu_shift_is_diagonal_and_physical() {
     let free = Coupling::constant(0.0);
     // (i) mu(t) ramp under Hartree-Fock
-    let cluster = dimer(free, free, Coupling::driven(0.1, 0.4, Drive::step(0.0)));
+    let cluster = dimer(
+        free.clone(),
+        free.clone(),
+        Coupling::driven(0.1, 0.4, Drive::step(0.0)),
+    );
     // (ii) the same shift moved into the on-site energies, fixed mu,
     // vanishing self-energy: the same discrete equation
     let shifted = Cluster::new(
@@ -242,13 +246,13 @@ fn mu_shift_is_diagonal_and_physical() {
         1,
         vec![Coupling::driven(0.0, -0.3, Drive::step(0.0)); 2],
         vec![(0, 1, Coupling::constant(1.0))],
-        vec![free; 2],
+        vec![free.clone(); 2],
         vec![],
         Coupling::constant(0.1),
     )
     .unwrap();
     // (iii) no mu drive: the density matrices agree with (i)
-    let plain = dimer(free, free, Coupling::constant(0.1));
+    let plain = dimer(free.clone(), free, Coupling::constant(0.1));
     for order in [2, 4] {
         let run = Run::new(&cluster, order, 1.0);
         let run2 = Run::new(&shifted, order, 1.0);
@@ -351,6 +355,28 @@ fn energy_conserved_after_drive() {
     }
 }
 
+/// Case B'' (V8 of the v4 plan): a table drive conserves like the ramps
+/// with a kink. The samples `[0, 0.5, 0.5, 1]` of the ramp of `V` on
+/// `[0, 0.5]` are a ramp, a plateau and a ramp; the particle number is
+/// conserved over the run and the energy after the drive (cases B and C).
+#[test]
+fn table_drive_conserves() {
+    let cluster = quench_dimer(DriveShape::table(vec![0.0, 0.5, 0.5, 1.0]), false);
+    for order in [2, 4] {
+        let run = Run::new(&cluster, order, 1.0);
+        let (dn, de) = run.conservation(&cluster, 0.5);
+        eprintln!("B'' order {order}: |dN|/N = {dn:.3e}, |dE|/N = {de:.3e}");
+        assert!(
+            dn <= number_drift_tol(order),
+            "order {order}: |dN|/N = {dn:.3e}"
+        );
+        assert!(
+            de <= energy_drift_tol(order),
+            "order {order}: |dE|/N = {de:.3e}"
+        );
+    }
+}
+
 /// Case B': the conservation drifts are truncation errors: halving the
 /// step reduces each of them by at least 6. With the smooth `sin^2` ramp
 /// of `V` the drifts converge with the order of the solver (third at
@@ -366,7 +392,7 @@ fn conservation_drifts_refine() {
     };
     for shape in [DriveShape::Linear, DriveShape::Sin2] {
         for order in [2, 4] {
-            let cluster = quench_dimer(shape, false);
+            let cluster = quench_dimer(shape.clone(), false);
             let (mut last_n, mut last_e) = (f64::INFINITY, f64::INFINITY);
             for &h in levels {
                 let run = Run::refined(&cluster, order, 1.0, h);

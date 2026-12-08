@@ -238,7 +238,7 @@ fn weak_coupling_density_correction_scales_as_u_squared() {
     let mu = Coupling::constant(1.3);
     let mut correction = Vec::new();
     for u in [0.05, 0.1] {
-        let cluster = hubbard_dimer(Coupling::constant(u), mu);
+        let cluster = hubbard_dimer(Coupling::constant(u), mu.clone());
         let run = Run::new(&cluster, 2, 0.5);
         let (g, sigma, born) = solve_born_on(&run, &cluster);
         let n_born = born_series(&run, &g, &sigma, &born).n_m;

@@ -8,7 +8,8 @@
 //! The acceptance cases of the third-order approximations of the
 //! antisymmetrized Kanamori vertex (`docs/theory/kanamori-third-order.md`):
 //! `KanamoriToa` and `KanamoriFlex`, the keys `toa` and `flex` of
-//! `[kanamori]`. The model is the two-orbital atom with the hopping `T`
+//! `[kanamori]`, and the particle-hole ladder of the full kernel, the key
+//! `tph-full` (V10a of the v4 plan). The model is the two-orbital atom with the hopping `T`
 //! between the orbitals, away from half filling (`mu = MU`, about `2.1`
 //! electrons of four spin-orbitals), and the reference is its exact
 //! thermal state (`ED`), at the coupling scales `l0, l0 / 2, l0 / 4,
@@ -21,7 +22,10 @@
 //! approximations against ED on three sets of couplings (the Kanamori
 //! ratios, the density-density vertex at `J = 0` and the on-site `U`
 //! alone); case T2 the reduction to the Hubbard approximations at
-//! `U' = J = 0`; case C the conservation after a quench of `U`.
+//! `U' = J = 0`; case C the conservation after a quench of `U`; case K2
+//! the full particle-hole ladder against the Hubbard TPH at `U' = J = 0`
+//! in the ratio form of K1: the ladder plus the second Born (V10a); case
+//! G its golden standard.
 //!
 //! *Remarks* : *Cost*
 //!
@@ -36,6 +40,9 @@
 
 mod util;
 
+use std::fs;
+use std::path::Path;
+
 use kadanoffbaym::linalg::DenseMat;
 use kadanoffbaym::types::MATSUBARA;
 
@@ -45,12 +52,16 @@ use kadanoffbaym::observables::density_matrix;
 
 use feynman::model::{Cluster, Coupling, Drive};
 use feynman::sigma::{
-    Chain, Flex, KanamoriFlex, KanamoriHartreeFock, KanamoriSecondBorn, KanamoriTPHFull,
-    KanamoriTPP, KanamoriToa, KanamoriTruncated, SecondBorn, SelfEnergy, Toa,
+    Chain, Flex, HartreeFock, KanamoriFlex, KanamoriHartreeFock, KanamoriSecondBorn,
+    KanamoriTPHFull, KanamoriTPP, KanamoriToa, KanamoriTruncated, SecondBorn, SelfEnergy,
+    TMatrixPH, Toa,
 };
+
+use feynman::output::write_table;
 
 use util::{HSTEP, K, Run, Solved};
 
+use util::golden_path;
 use util::is_release;
 
 /// The hopping between the two orbitals of the atom.
@@ -633,7 +644,8 @@ where
 
 /// Case C: after a quench of `U` from `0.5` to `1` at `t = 0`, with `U'`
 /// and `J` of the Kanamori ratios constant, the particle number and the
-/// total energy of the atom are conserved by TOA and FLEX.
+/// total energy of the atom are conserved by the second Born, the full
+/// particle-hole ladder (`tph-full`) and the two combinations TOA and FLEX.
 #[test]
 fn c_quench_conserves() {
     let cluster = atom(
@@ -648,10 +660,15 @@ fn c_quench_conserves() {
         let mut born = KanamoriSecondBorn::new(&cluster, nt, dt);
         let mut toa = KanamoriToa::new(&cluster, nt, dt);
         let mut flex = KanamoriFlex::new(&cluster, nt, dt);
+        let mut tph_full = KanamoriTPHFull::new(&cluster, nt, dt);
         for (name, (dn, de)) in [
             (
                 "2B",
                 drifts(&run, &mut born, |x, t| x.sigma_hartree_at(t).clone()),
+            ),
+            (
+                "TPHf",
+                drifts(&run, &mut tph_full, |x, t| x.sigma_hartree_at(t).clone()),
             ),
             (
                 "TOA",
@@ -669,4 +686,217 @@ fn c_quench_conserves() {
             );
         }
     }
+}
+
+/// The tables at `U' = J = 0` on the model `model` at the four points
+/// `l0 / 2^i` of the base `l0`: the Hartree-Fock theory, the second Born,
+/// the Hubbard TPH and the particle-hole ladder of the full kernel; the
+/// Matsubara elements `list` of the block of width `d`.
+fn tph_tables(
+    model: &dyn Fn(f64) -> Cluster,
+    d: usize,
+    list: &[(usize, usize)],
+    l0: f64,
+) -> [Vec<Vec<f64>>; 4] {
+    let mut tab: [Vec<Vec<f64>>; 4] = std::array::from_fn(|_| Vec::new());
+    for i in 0..4 {
+        let u = l0 * U0 / 2f64.powi(i);
+        let cluster = model(u);
+        let run = weak_run(&cluster);
+        let (nt, dt) = (run.contour.nt, run.contour.dt());
+        let mut hartree = HartreeFock::new(&cluster, nt);
+        let (g_h, _) = run.solve(&mut hartree);
+        let (g_b, _) = run.solve(&mut SecondBorn::new(&cluster, nt, dt));
+        let (g_t, _) = run.solve(&mut TMatrixPH::new(&cluster, nt, dt));
+        let (g_f, _) = run.solve(&mut KanamoriTPHFull::new(&cluster, nt, dt));
+        tab[0].push(block_elements(d, list, &g_h));
+        tab[1].push(block_elements(d, list, &g_b));
+        tab[2].push(block_elements(d, list, &g_t));
+        tab[3].push(block_elements(d, list, &g_f));
+    }
+    tab
+}
+
+/// Case K2 (V10a of the v4 plan): the particle-hole ladder of the full
+/// antisymmetrized kernel (the key `tph-full`) at `U' = J = 0` against
+/// the Hubbard TPH (`TMatrixPH`, the key `tph` of `[cluster]`), in the
+/// ratio form of case K1. The antisymmetrized kernel carries the
+/// second-order skeleton twice (both pairings of the two opposite-spin
+/// lines are in the tuple list) and the density rung of `tph.rs` once:
+/// the excess over the second Born is `1` for `tph-full` and `0` for the
+/// Hubbard TPH, so `tph-full` is the Hubbard TPH plus the second Born,
+/// on the Hubbard dimer (one orbital per site) as on the two-orbital
+/// atom: measured at `l0 = 1` and `l0 / 2`, the difference is `+1.0065`
+/// and `+1.0014` on the dimer, `+1.0212` and `+1.0076` on the atom. The
+/// third order agrees within the remainder of the four-point formula:
+/// the third-order coefficient of the difference minus the second Born
+/// is a small fraction of the third-order coefficient of the ladder over
+/// the second Born (`2.3e-2` and `6.2e-3` on the dimer, `2.7e-2` and
+/// `9.8e-3` on the atom, at the two bases) and shrinks with the base.
+/// The relation is the one behind case T2: the Kanamori combinations
+/// take the weight `- 2` of the second Born where the Hubbard ones take
+/// `- 1`.
+#[test]
+fn k2_tph_full_is_the_hubbard_tph_plus_the_second_born() {
+    let dimer_model = |u: f64| dimer(u);
+    let atom_model = |u: f64| {
+        atom(
+            Coupling::constant(u),
+            Coupling::constant(0.0),
+            Coupling::constant(0.0),
+        )
+    };
+    // one model of the case: its name, the builder, the width of its block
+    // and the compared elements
+    type Case<'a> = (
+        &'a str,
+        &'a dyn Fn(f64) -> Cluster,
+        usize,
+        &'a [(usize, usize)],
+    );
+
+    let cases: [Case; 2] = [
+        ("the dimer", &dimer_model, 2, &ELEMENTS_D),
+        ("the atom", &atom_model, 4, &ELEMENTS),
+    ];
+    for (name, model, d, list) in cases {
+        let mut previous = f64::INFINITY;
+        for l0 in [1.0, 0.5] {
+            let t = tph_tables(model, d, list, l0);
+            // the second order at the three points l0 / 4, l0 / 2, l0
+            let born = second_order(&t[1], &t[0]);
+            let r_tph = ratio(&second_order(&t[2], &t[1]), &born);
+            let r_full = ratio(&second_order(&t[3], &t[1]), &born);
+            let r_diff = ratio(&second_order(&t[3], &t[2]), &born);
+            // the third order at the four points: the ladder over the
+            // second Born, and the difference over the second Born
+            let zeros = vec![0.0; t[0][0].len()];
+            let signal = third_order(
+                &(0..4)
+                    .map(|i| difference(&t[3][i], &t[1][i]))
+                    .collect::<Vec<_>>(),
+                &zeros,
+            );
+            let excess: Vec<Vec<f64>> = (0..4)
+                .map(|i| {
+                    difference(
+                        &difference(&t[3][i], &t[2][i]),
+                        &difference(&t[1][i], &t[0][i]),
+                    )
+                })
+                .collect();
+            let residual = norm(&third_order(&excess, &zeros)) / norm(&signal);
+            eprintln!(
+                "K2: {name}, l0 {l0}: TPH {r_tph:+.4}, TPHf {r_full:+.4}, TPHf - TPH {r_diff:+.4}; third order |TPHf - TPH - 2B| / |TPHf - 2B| {residual:.3e}"
+            );
+            assert!(
+                r_tph.abs() <= 0.05,
+                "{name}, l0 {l0}: the Hubbard TPH over the second Born: {r_tph:.4}"
+            );
+            assert!(
+                (r_full - 1.0).abs() <= 0.05,
+                "{name}, l0 {l0}: tph-full over the second Born: {r_full:.4}"
+            );
+            assert!(
+                (r_diff - 1.0).abs() <= 0.05,
+                "{name}, l0 {l0}: tph-full over the Hubbard TPH: {r_diff:.4}"
+            );
+            assert!(
+                residual <= 0.05,
+                "{name}, l0 {l0}: the third order of the difference: {residual:.3e}"
+            );
+            assert!(
+                residual < previous,
+                "{name}, l0 {l0}: the third-order residual does not shrink with the base: {residual:.3e}"
+            );
+            previous = residual;
+        }
+    }
+}
+/// The golden rows of the quench of the atom under the ladder of the full
+/// kernel (`tph-full`, V10a of the v4 plan) on the grid of the active
+/// profile: `t`, `N`, `E_kin`, `E_pot`, `E_tot`, `Re G^R_00 (t, 0)` and
+/// `Im G^<_00 (t, t)`; the quench of case C at the solver order 4.
+fn golden_rows_tph_full() -> Vec<Vec<f64>> {
+    let cluster = atom(
+        Coupling::driven(0.5, 1.0, Drive::step(0.0)),
+        Coupling::constant(0.3),
+        Coupling::constant(0.15),
+    );
+    let run = Run::new(&cluster, 4, 0.5);
+    let mut tph_full = KanamoriTPHFull::new(&cluster, run.contour.nt, run.contour.dt());
+    let (g, sigma) = run.solve(&mut tph_full);
+    let s = Solved::new(&run, &g, &sigma, &|tstp| {
+        tph_full.sigma_hartree_at(tstp).clone()
+    });
+    let gb = g.get(K, 0);
+    (0..=run.contour.nt)
+        .map(|tstp| {
+            let gret = gb.ret.block(gb.ret.idx(tstp, 0))[0].re;
+            let gless = gb.less.block(gb.less.idx(tstp, tstp))[0].im;
+            let k = tstp as usize;
+            vec![
+                tstp as f64 * run.contour.dt(),
+                s.n[k],
+                s.ekin[k],
+                s.epot[k],
+                s.etot[k],
+                gret,
+                gless,
+            ]
+        })
+        .collect()
+}
+
+/// The largest absolute difference between the rows and the golden
+/// standard at `path`.
+fn golden_difference(path: &Path, rows: &[Vec<f64>]) -> f64 {
+    let text = fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("the golden standard {} is missing: {e}", path.display()));
+    let expected: Vec<Vec<f64>> = text
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+        .map(|line| {
+            line.split_whitespace()
+                .map(|x| x.parse::<f64>().unwrap())
+                .collect()
+        })
+        .collect();
+    assert_eq!(rows.len(), expected.len(), "{}", path.display());
+    let mut worst = 0.0f64;
+    for (x, y) in rows.iter().zip(&expected) {
+        assert_eq!(x.len(), y.len());
+        for (a, b) in x.iter().zip(y) {
+            worst = worst.max((a - b).abs());
+        }
+    }
+    worst
+}
+
+/// Case G (V10a of the v4 plan): the golden standard of the quench of the
+/// atom under `tph-full` is reproduced.
+#[test]
+fn g_golden_tph_full_atom_quench() {
+    let worst = golden_difference(
+        &golden_path("v4-kanamori-tph-full-atom-quench"),
+        &golden_rows_tph_full(),
+    );
+    eprintln!("G: golden standard of the tph-full atom quench reproduced to {worst:.3e}");
+    assert!(worst <= 1e-12, "golden standard: {worst:.3e}");
+}
+
+/// Writes the golden standard of the active test profile (ignored; the
+/// file is updated only with the consent of the user): `cargo test --test
+/// kanamori_third write_golden_tph_full_atom_quench -- --ignored`.
+#[test]
+#[ignore]
+fn write_golden_tph_full_atom_quench() {
+    let path = golden_path("v4-kanamori-tph-full-atom-quench");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    write_table(
+        &path,
+        &["t", "n", "ekin", "epot", "etot", "gret_00", "gless_00"],
+        &golden_rows_tph_full(),
+    )
+    .unwrap();
 }

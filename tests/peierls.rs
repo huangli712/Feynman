@@ -16,10 +16,10 @@
 mod util;
 
 use kadanoffbaym::complex::Complex;
-use kadanoffbaym::types::ContourGreen;
+use kadanoffbaym::types::{Contour, ContourGreen, MATSUBARA};
 
-use feynman::greens::GreenSet;
-use feynman::model::{Cluster, Coupling, Drive, Pulse};
+use feynman::greens::{GreenSet, KPointIdx};
+use feynman::model::{Cluster, Coupling, Drive, Lattice, Pulse, Term};
 use feynman::sigma::{HartreeFock, KPointHartreeFock, KPointSecondBorn, SecondBorn};
 
 use crate::util::{K, LatticeRun, Run, Solved};
@@ -39,8 +39,9 @@ fn ring_vectors(n: usize) -> Vec<Vec<f64>> {
     (0..n - 1).map(|_| vec![1.0]).chain([vec![-1.0]]).collect()
 }
 
-/// The free dimer of the hopping `1` and the key vector `1` on its bond.
-fn keyed_dimer() -> Cluster {
+/// The free dimer of the hopping `1` and the key vector `key` on its
+/// bond.
+fn dimer_along(key: Vec<f64>) -> Cluster {
     Cluster::new(
         2,
         1,
@@ -51,8 +52,57 @@ fn keyed_dimer() -> Cluster {
         Coupling::constant(0.0),
     )
     .unwrap()
-    .with_bond_vectors(vec![vec![1.0]])
+    .with_bond_vectors(vec![key])
     .unwrap()
+}
+
+/// The free dimer of the hopping `1` and the key vector `1` on its bond.
+fn keyed_dimer() -> Cluster {
+    dimer_along(vec![1.0])
+}
+
+/// The largest distance of the stored elements of two scalar blocks.
+fn block_distance(a: &ContourGreen, b: &ContourGreen) -> f64 {
+    a.mat
+        .raw()
+        .iter()
+        .chain(a.ret.raw())
+        .chain(a.lmix.raw())
+        .chain(a.less.raw())
+        .zip(
+            b.mat
+                .raw()
+                .iter()
+                .chain(b.ret.raw())
+                .chain(b.lmix.raw())
+                .chain(b.less.raw()),
+        )
+        .map(|(x, y)| (*x - *y).abs())
+        .fold(0.0, f64::max)
+}
+
+/// The square lattice of `nk` points per axis, one site at the origin,
+/// with the hopping `t` over the lattice vector `r`, under the field
+/// `pulse`.
+fn square(nk: usize, r: Vec<i64>, t: f64, u: Coupling, pulse: Pulse) -> Lattice {
+    Lattice::new(
+        vec![nk, nk],
+        vec![vec![1.0, 0.0], vec![0.0, 1.0]],
+        vec![vec![0.0, 0.0]],
+        1,
+        vec![Coupling::constant(0.0)],
+        vec![Term {
+            a: 0,
+            b: 0,
+            r,
+            c: Coupling::constant(t),
+        }],
+        vec![u],
+        vec![],
+        Coupling::constant(1.0),
+    )
+    .unwrap()
+    .with_pulse(pulse)
 }
 
 /// The one-particle propagator `u (t, 0)` of the free dimer in the field
@@ -109,17 +159,12 @@ fn propagator(pulse: &Pulse, hstep: f64, tmax: f64, sub: usize) -> Vec<[Complex;
 /// on the hop of the key vector `D`.
 #[test]
 fn p1_the_cluster_field_matches_the_lattice_field() {
-    let pulse = Pulse {
-        e0: 1.0,
-        omega: 20.0,
-        t0: 0.1,
-        width: 0.05,
-    };
+    let pulse = Pulse::new(1.0, 20.0, 0.1, 0.05);
     let (nt, ntau, beta, hstep) = (6, 8, 5.0, 0.05);
     for n in [3, 4] {
         let u = Coupling::driven(0.0, 2.0, Drive::step(0.0));
-        let lattice = ring(n, -1.0, u, 1.0).with_pulse(pulse.clone());
-        let cluster = ring_cluster(n, -1.0, u, 1.0)
+        let lattice = ring(n, -1.0, u.clone(), 1.0).with_pulse(pulse.clone());
+        let cluster = ring_cluster(n, -1.0, u.clone(), 1.0)
             .with_bond_vectors(ring_vectors(n))
             .unwrap()
             .with_field(pulse.clone());
@@ -151,12 +196,7 @@ fn p1_the_cluster_field_matches_the_lattice_field() {
 /// times is the free one (the symmetric pulse has no net area).
 #[test]
 fn p2_the_phase_accumulates_over_the_pulse() {
-    let pulse = Pulse {
-        e0: 2.0,
-        omega: 6.0,
-        t0: 0.5,
-        width: 0.25,
-    };
+    let pulse = Pulse::new(2.0, 6.0, 0.5, 0.25);
     let cluster = keyed_dimer().with_field(pulse.clone());
     let (nt, hstep) = (60, 0.05);
     let run = Run::with_grid(&cluster, 2, 0.5, nt, 32, 5.0, hstep);
@@ -198,12 +238,7 @@ fn p2_the_phase_accumulates_over_the_pulse() {
 /// with the drift of the same ring without the pulse.
 #[test]
 fn p3_energy_is_conserved_after_the_pulse() {
-    let pulse = Pulse {
-        e0: 1.0,
-        omega: 6.0,
-        t0: 0.4,
-        width: 0.15,
-    };
+    let pulse = Pulse::new(1.0, 6.0, 0.4, 0.15);
     let (nt, hstep) = (60, 0.05);
     let t_end = 1.5;
     let mut runs = Vec::new();
@@ -245,4 +280,116 @@ fn p3_energy_is_conserved_after_the_pulse() {
     // of the field-free ring (measured 1.5e-4)
     let gap = (change - change0).abs();
     assert!(gap >= 1e-5, "{gap:.3e}");
+}
+
+/// Case P4 (V8 of the v4 plan): on the square lattice the field along the
+/// second axis is the field along the first axis of the lattice with `x`
+/// and `y` exchanged. The `3 x 3` lattice with the hopping over `(1, 0)`
+/// under the field along `x`, and the one with the hopping over `(0, 1)`
+/// under the field along `y` (2B, the quench `U: 0 -> 2`): `G` of the k
+/// point `(kx, ky)` of the first against `(ky, kx)` of the second. The
+/// field along `x` on the second lattice does not act (the hopping has no
+/// component along the field).
+#[test]
+fn p4_the_second_axis_is_the_first_axis_after_the_swap() {
+    let pulse = Pulse::new(1.0, 6.0, 0.5, 0.25);
+    let (nt, ntau, beta, hstep) = (6, 8, 5.0, 0.05);
+    let quench = |u1: f64| Coupling::driven(0.0, u1, Drive::step(0.0));
+    let x = square(3, vec![1, 0], -1.0, quench(2.0), pulse.clone());
+    let y = square(
+        3,
+        vec![0, 1],
+        -1.0,
+        quench(2.0),
+        pulse.clone().along(vec![0.0, 1.0]),
+    );
+    let unacted = square(3, vec![0, 1], -1.0, quench(2.0), pulse);
+    let run_x = LatticeRun::with_grid(&x, 2, 0.5, nt, ntau, beta, hstep);
+    let run_y = LatticeRun::with_grid(&y, 2, 0.5, nt, ntau, beta, hstep);
+    let run_u = LatticeRun::with_grid(&unacted, 2, 0.5, nt, ntau, beta, hstep);
+    let (gx, _) = run_x.solve(&mut KPointSecondBorn::new(&x, nt, hstep));
+    let (gy, _) = run_y.solve(&mut KPointSecondBorn::new(&y, nt, hstep));
+    let (gu, _) = run_u.solve(&mut KPointSecondBorn::new(&unacted, nt, hstep));
+    let (mut swapped, mut separate) = (0.0f64, 0.0f64);
+    for k in 0..x.nk() {
+        let m = x.grid().multi(KPointIdx(k));
+        let k_y = y.grid().index(&[m[1], m[0]]);
+        let bx = gx.get(KPointIdx(k), 0);
+        swapped = swapped.max(block_distance(bx, gy.get(k_y, 0)));
+        separate = separate.max(block_distance(bx, gu.get(k_y, 0)));
+    }
+    eprintln!("P4: the swapped k points {swapped:.3e}; the unacted field {separate:.3e}");
+    assert!(swapped <= 1e-12, "{swapped:.3e}");
+    assert!(separate >= 1e-3, "{separate:.3e}");
+}
+
+/// Case P5: a cluster whose key vector points along `y` under the field
+/// along `y` is the cluster with the key vector along `x` under the field
+/// along `x`: the Hamiltonian of the free dimer in the field of the pulse
+/// `E0 = 2`, `omega = 6`, `t0 = 0.5`, `w = 0.25`, block by block.
+#[test]
+fn p5_a_key_vector_along_y_equals_one_along_x() {
+    let pulse = Pulse::new(2.0, 6.0, 0.5, 0.25);
+    let along_x = dimer_along(vec![1.0, 0.0]).with_field(pulse.clone());
+    let along_y = dimer_along(vec![0.0, 1.0]).with_field(pulse.along(vec![0.0, 1.0]));
+    let (nt, h) = (6, 0.05);
+    let contour = Contour::new(nt, 8, 2, 2, nt as f64 * h, 5.0);
+    let a_x = along_x.vector_potential(2, nt, h);
+    let a_y = along_y.vector_potential(2, nt, h);
+    assert_eq!(a_x, a_y);
+    let hx = along_x.hamiltonian_in_field(&contour, 0.0, &a_x);
+    let hy = along_y.hamiltonian_in_field(&contour, 0.0, &a_y);
+    let mut worst = 0.0f64;
+    for tstp in MATSUBARA..=nt {
+        for (x, y) in hx.block(tstp).iter().zip(hy.block(tstp)) {
+            worst = worst.max((*x - *y).abs());
+        }
+    }
+    eprintln!("P5: the Hamiltonian along y against the one along x {worst:.3e}");
+    assert!(worst <= 1e-15, "{worst:.3e}");
+}
+
+/// Case P6 (V8 of the v4 plan): a table sampled from the Gaussian pulse
+/// `E0 = 2`, `omega = 6`, `t0 = 0.5`, `w = 0.25` against the pulse: the
+/// error of the linear interpolation at the midpoints of the samples is
+/// of the second order in the spacing of the samples; the table carries
+/// the samples themselves and vanishes outside them.
+#[test]
+fn p6_a_sampled_pulse_converges_with_the_second_order() {
+    let pulse = Pulse::new(2.0, 6.0, 0.5, 0.25);
+    let (t_lo, t_hi) = (0.0, 1.5);
+    let midpoint_error = |samples: usize| {
+        let dt = (t_hi - t_lo) / samples as f64;
+        let time = |j: usize| t_lo + j as f64 * dt;
+        let table = Pulse::sampled(
+            (0..=samples)
+                .map(|j| (time(j), pulse.field(time(j))))
+                .collect(),
+        );
+        (0..samples)
+            .map(|j| {
+                let t = time(j) + 0.5 * dt;
+                (table.field(t) - pulse.field(t)).abs()
+            })
+            .fold(0.0, f64::max)
+    };
+    let (e1, e2, e3) = (midpoint_error(10), midpoint_error(20), midpoint_error(40));
+    eprintln!("P6: the midpoint error {e1:.3e} / {e2:.3e} / {e3:.3e} at 10 / 20 / 40 samples");
+    assert!(e1 / e2 > 3.5 && e2 / e3 > 3.5, "{e1:.3e} {e2:.3e} {e3:.3e}");
+    let dt = (t_hi - t_lo) / 20.0;
+    let table = Pulse::sampled(
+        (0..=20)
+            .map(|j| {
+                let t = t_lo + j as f64 * dt;
+                (t, pulse.field(t))
+            })
+            .collect(),
+    );
+    assert!(table.is_table());
+    for j in 0..=20 {
+        let t = t_lo + j as f64 * dt;
+        assert_eq!(table.field(t), pulse.field(t), "{j}");
+    }
+    assert_eq!(table.field(t_lo - 0.1), 0.0);
+    assert_eq!(table.field(t_hi + 0.1), 0.0);
 }

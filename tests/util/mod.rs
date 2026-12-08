@@ -47,7 +47,7 @@ pub use input::{
 #[allow(unused_imports)]
 pub use lattice::{
     cluster_run, dense_difference, energy_series, fixed, fourier_to_cluster,
-    fourier_to_cluster_general, two_site_cell,
+    fourier_to_cluster_general, fourier_to_cluster_orbitals, two_site_cell,
 };
 #[allow(unused_imports)]
 pub use tables::{golden_path, read_table, scratch};

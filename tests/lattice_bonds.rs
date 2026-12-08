@@ -14,7 +14,7 @@
 //! against their cluster (B4), the conservation after a quench of
 //! `V` (B5), two bonds of a different time dependence against the
 //! cluster (B6) and the two-site cell against its cluster: HF (B7),
-//! 2B and GW (B8), the ladders (B9).
+//! 2B and GW (B8), the ladders (B9) and GW in a Zeeman field (B10).
 
 // the shared helpers of `util` are used in full by the other test binaries
 #![allow(dead_code, unused_imports)]
@@ -59,14 +59,14 @@ fn b1_fixed_free_input_matches_the_cluster() {
     let (u, v) = (Coupling::constant(2.0), Coupling::constant(0.5));
     let zero = Coupling::constant(0.0);
     for n in [3, 4] {
-        let free = ring(n, -1.0, zero, 1.0);
-        let free_cluster = ring_cluster(n, -1.0, zero, 1.0);
+        let free = ring(n, -1.0, zero.clone(), 1.0);
+        let free_cluster = ring_cluster(n, -1.0, zero.clone(), 1.0);
         let run = LatticeRun::with_grid(&free, 2, 0.5, nt, ntau, beta, hstep);
         let crun = cluster_run(&run, &free_cluster, 0.5);
         let (g, _) = run.solve(&mut KPointHartreeFock::new(&free, nt));
         let (gc, _) = crun.solve(&mut HartreeFock::new(&free_cluster, nt));
-        let lattice = ring_with_bonds(n, -1.0, u, v, 1.0);
-        let cluster = ring_bonds_cluster(n, -1.0, u, v, 1.0);
+        let lattice = ring_with_bonds(n, -1.0, u.clone(), v.clone(), 1.0);
+        let cluster = ring_bonds_cluster(n, -1.0, u.clone(), v.clone(), 1.0);
         let (ctx, cctx) = (run.ctx(), crun.ctx());
         let s2 = fixed(&ctx, &mut KPointSecondBorn::new(&lattice, nt, hstep), &g);
         let c2 = fixed(&cctx, &mut SecondBorn::new(&cluster, nt, hstep), &gc);
@@ -94,8 +94,8 @@ fn b2_rings_with_bonds_match_the_cluster() {
         Coupling::driven(0.0, 0.5, Drive::step(0.0)),
     );
     for n in [3, 4] {
-        let lattice = ring_with_bonds(n, -1.0, u, v, 1.0);
-        let cluster = ring_bonds_cluster(n, -1.0, u, v, 1.0);
+        let lattice = ring_with_bonds(n, -1.0, u.clone(), v.clone(), 1.0);
+        let cluster = ring_bonds_cluster(n, -1.0, u.clone(), v.clone(), 1.0);
         let run = LatticeRun::with_grid(&lattice, 2, 0.5, nt, ntau, beta, hstep);
         let crun = cluster_run(&run, &cluster, 0.5);
         let (gh, sh) = run.solve(&mut KPointHartreeFock::new(&lattice, nt));
@@ -131,7 +131,7 @@ fn b2_rings_with_bonds_match_the_cluster() {
 fn b3_zero_bond_is_the_onsite_channel() {
     let (nt, ntau, beta, hstep) = (5, 8, 5.0, 0.05);
     let u = Coupling::driven(0.0, 2.0, Drive::step(0.0));
-    let plain = ring(4, -1.0, u, 1.0);
+    let plain = ring(4, -1.0, u.clone(), 1.0);
     let bonded = ring_with_bonds(4, -1.0, u, Coupling::constant(0.0), 1.0);
     let run = LatticeRun::with_grid(&plain, 2, 0.5, nt, ntau, beta, hstep);
     let compare = |name: &str, gp: &GreenSet, sp: &GreenSet, gb: &GreenSet, sb: &GreenSet| {
@@ -201,7 +201,7 @@ fn b4_two_site_orbitals_match_the_cluster() {
                 c: c(-0.6),
             },
         ],
-        vec![u; 2],
+        vec![u.clone(); 2],
         vec![
             Term {
                 a: 0,
@@ -232,7 +232,7 @@ fn b4_two_site_orbitals_match_the_cluster() {
             (1, 2, c(-0.6)),
             (0, 3, c(-0.6)),
         ],
-        vec![u; 4],
+        vec![u.clone(); 4],
         vec![
             (0, 1, quench(0.0, 1.0)),
             (2, 3, quench(0.0, 1.0)),
@@ -327,13 +327,13 @@ fn b6_two_bonds_of_different_drives_match_the_cluster() {
     let (u, v, w) = (ramp(1.0, 2.0), ramp(0.2, 0.6), Coupling::constant(0.3));
     let zero = Coupling::constant(0.0);
     let n = 5;
-    let free = ring(n, -1.0, zero, 1.0);
-    let free_cluster = ring_cluster(n, -1.0, zero, 1.0);
+    let free = ring(n, -1.0, zero.clone(), 1.0);
+    let free_cluster = ring_cluster(n, -1.0, zero.clone(), 1.0);
     let run = LatticeRun::with_grid(&free, 2, 0.5, nt, ntau, beta, hstep);
     let crun = cluster_run(&run, &free_cluster, 0.5);
     let (g, _) = run.solve(&mut KPointHartreeFock::new(&free, nt));
     let (gc, _) = crun.solve(&mut HartreeFock::new(&free_cluster, nt));
-    let lattice = ring_with_two_bonds(n, -1.0, u, v, w, 1.0);
+    let lattice = ring_with_two_bonds(n, -1.0, u.clone(), v.clone(), w.clone(), 1.0);
     let cluster = ring_two_bonds_cluster(n, -1.0, u, v, w, 1.0);
     let (ctx, cctx) = (run.ctx(), crun.ctx());
     let s2 = fixed(&ctx, &mut KPointSecondBorn::new(&lattice, nt, hstep), &g);
@@ -341,6 +341,55 @@ fn b6_two_bonds_of_different_drives_match_the_cluster() {
     let ds = dense_difference(&fourier_to_cluster(&run, &s2), single(&c2));
     eprintln!("B6: N = {n} 2b: Sigma {ds:.3e}");
     assert!(ds <= 1e-10, "N = {n} 2b: Sigma {ds:.3e}");
+}
+
+/// Case B10: the two-site cell of B7 on `N = 2, 4` cells and both basis
+/// positions in a Zeeman field `(0.4, -0.2)` on its two sites, the same
+/// on every cell: `G` and `Sigma` of GW against the cluster. The
+/// momentum-space GW solves the susceptibility of the four spin blocks
+/// (`src/sigma/kpoint_gw.rs`): with `n_up != n_down` the two spin
+/// channels of the spin-symmetric form no longer represent it. The
+/// cluster in the field differs from the cluster without it, so the
+/// comparison is not the spin-symmetric one of B8 in disguise.
+#[test]
+fn b10_two_site_cell_gw_with_a_zeeman_field_matches_the_cluster() {
+    let (nt, ntau, beta, hstep) = (6, 16, 5.0, 0.05);
+    let field = [0.4, -0.2];
+    for n in [2, 4] {
+        for split in [0.0, 0.5] {
+            let (lattice, cluster) = two_site_cell(n, split, true);
+            let zeeman = |h: f64| Coupling::constant(h);
+            let lattice = lattice
+                .with_zeeman(vec![zeeman(field[0]), zeeman(field[1])])
+                .unwrap();
+            let cluster = cluster
+                .with_zeeman(
+                    (0..n)
+                        .flat_map(|_| field.iter().map(|h| zeeman(*h)))
+                        .collect(),
+                )
+                .unwrap();
+            let run = LatticeRun::with_grid(&lattice, 2, 0.5, nt, ntau, beta, hstep);
+            let crun = cluster_run(&run, &cluster, 0.5);
+            let (gw, sgw) = run.solve(&mut KPointGW::new(&lattice, nt, hstep));
+            let (cgw, csgw) = crun.solve(&mut GW::new(&cluster, nt, hstep));
+            let (dg, ds) = cell_difference(&run, &gw, &sgw, &cgw, &csgw);
+            eprintln!("B10: N = {n}, split {split}: zeeman: gw: G {dg:.3e}, Sigma {ds:.3e}");
+            assert!(
+                dg <= 1e-10 && ds <= 1e-10,
+                "N = {n}, split {split}: zeeman: gw: G {dg:.3e}, Sigma {ds:.3e}"
+            );
+            // the field acts: the cluster with it is not the cluster without it
+            let (_, cluster0) = two_site_cell(n, split, true);
+            let (_, cgw0) = crun.solve(&mut GW::new(&cluster0, nt, hstep));
+            let d0 = dense_difference(single(&cgw), single(&cgw0));
+            eprintln!("B10: N = {n}, split {split}: the field moves the cluster G by {d0:.3e}");
+            assert!(
+                d0 > 1e-3,
+                "N = {n}, split {split}: the field does not act: {d0:.3e}"
+            );
+        }
+    }
 }
 
 /// The differences `G` and `Sigma` of a lattice with a basis against its

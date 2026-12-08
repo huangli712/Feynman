@@ -116,7 +116,7 @@ struct Example {
 /// 2.4e-6 / 4.2e-6, cluster-tpp 5.2e-6 / 7.5e-6, cluster-tph 4.9e-6 /
 /// 5.9e-6, cluster-flex 6.4e-6 / 8.0e-6, cluster-toa 8.3e-7 / 3.4e-6, kanamori-hf 5e-15 /
 /// 7e-15, kanamori-2b 6.4e-6 / 4.0e-4,
-/// kanamori-tpp 3.7e-5 / 2.2e-4, kanamori-toa 3.6e-9 / 3.6e-9, lattice-hf 3.8e-6 / 1.1e-5, lattice-2b 3.2e-5 / 6.1e-5, lattice-gw
+/// kanamori-tpp 3.7e-5 / 2.2e-4, kanamori-toa 3.6e-9 / 3.6e-9, kanamori-tph-full 1.0e-8 / 5.3e-8 (2026-12-08), lattice-hf 3.8e-6 / 1.1e-5, lattice-2b 3.2e-5 / 6.1e-5, lattice-gw
 /// 3.4e-5 / 5.9e-5, lattice-gw-pulse 9.0e-6 / 1.0e-2 (the energy changes
 /// by the work of the field), lattice-tpp 6.1e-5 / 6.3e-5, lattice-tph 6.1e-5 /
 /// 6.3e-5, lattice-toa 3.2e-5 / 6.1e-5, lattice-flex 3.8e-5 / 6.9e-5,
@@ -257,6 +257,17 @@ fn examples() -> Vec<Example> {
             CLUSTER.to_vec(),
             11,
             2.0086249338,
+            1e-7,
+            1e-7,
+        ),
+        e(
+            "kanamori",
+            "kanamori-tph-full",
+            "tph-full",
+            "self-consistent",
+            CLUSTER.to_vec(),
+            11,
+            2.0237663821,
             1e-7,
             1e-7,
         ),

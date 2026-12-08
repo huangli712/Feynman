@@ -401,11 +401,12 @@ fn t5_pair_basis_blocks_have_no_spin() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Case T6: the channels of GW and of FLEX in momentum space. GW keeps
-/// the spin-summed (`charge`, the code `3`) and the spin-difference
-/// (`spin`, the code `4`) susceptibility and the synthesized screened
-/// interaction (`gw`, `0`), one block per q point without a spin
-/// dependence; FLEX adds the two ladders (`pp`, `ph`), per `(q, spin)`.
+/// Case T6: the channels of GW and of FLEX in momentum space. GW keeps,
+/// per q point and spin, `chi^{sigma sigma}` (`charge`, the code `3`),
+/// `chi^{sigma -sigma}` (`spin`, the code `4`) and the screened
+/// interaction `W^{sigma sigma}` of the channel (`gw`, the code `0`);
+/// in a spin-independent state the two spins carry the same blocks. FLEX
+/// adds the two ladders (`pp`, `ph`), per `(q, spin)`.
 #[test]
 fn t6_k_space_gw_and_flex_channels() {
     let channels = "[\"charge\", \"spin\", \"gw\"]";
@@ -415,24 +416,44 @@ fn t6_k_space_gw_and_flex_channels() {
     );
     let dir = run(Model::Lattice, &text, "tp-gw-ring");
     let rows = read_table(&dir.join("two_particle.txt"));
-    // per q point: `chi` of charge, `chi` of spin, `screened` of gw
-    assert_eq!(rows.len(), 6 * 512);
-    assert!(rows.iter().all(|r| r.len() == 10 && r[4] == -1.0));
-    let blocks: Vec<(f64, f64, f64)> = rows
+    // per q point and spin: `chi` of charge, `chi` of spin, `screened` of gw
+    assert_eq!(rows.len(), 12 * 512);
+    assert!(
+        rows.iter()
+            .all(|r| r.len() == 10 && (r[4] == 0.0 || r[4] == 1.0))
+    );
+    let blocks: Vec<(f64, f64, f64, f64)> = rows
         .chunks(512)
-        .map(|chunk| (chunk[0][1], chunk[0][2], chunk[0][3]))
+        .map(|chunk| (chunk[0][1], chunk[0][2], chunk[0][3], chunk[0][4]))
         .collect();
     assert_eq!(
         blocks,
         [
-            (0.0, 3.0, 0.0),
-            (0.0, 4.0, 0.0),
-            (1.0, 0.0, 0.0),
-            (0.0, 3.0, 1.0),
-            (0.0, 4.0, 1.0),
-            (1.0, 0.0, 1.0),
+            (0.0, 3.0, 0.0, 0.0),
+            (0.0, 4.0, 0.0, 0.0),
+            (1.0, 0.0, 0.0, 0.0),
+            (0.0, 3.0, 0.0, 1.0),
+            (0.0, 4.0, 0.0, 1.0),
+            (1.0, 0.0, 0.0, 1.0),
+            (0.0, 3.0, 1.0, 0.0),
+            (0.0, 4.0, 1.0, 0.0),
+            (1.0, 0.0, 1.0, 0.0),
+            (0.0, 3.0, 1.0, 1.0),
+            (0.0, 4.0, 1.0, 1.0),
+            (1.0, 0.0, 1.0, 1.0),
         ]
     );
+    // the spin-independent state of the ring: the blocks of the two
+    // spins coincide, for the susceptibilities and the screened interaction
+    let chunks: Vec<&[Vec<f64>]> = rows.chunks(512).collect();
+    for (a, b) in [(0, 3), (1, 4), (2, 5), (6, 9), (7, 10), (8, 11)] {
+        for (x, y) in chunks[a].iter().zip(chunks[b]) {
+            assert!(
+                (x[8] - y[8]).abs() < 1e-12 && (x[9] - y[9]).abs() < 1e-12,
+                "the blocks {a} and {b} differ: {x:?} {y:?}"
+            );
+        }
+    }
     let _ = fs::remove_dir_all(&dir);
 
     let channels = "[\"charge\", \"spin\", \"gw\", \"pp\", \"ph\"]";
@@ -442,10 +463,11 @@ fn t6_k_space_gw_and_flex_channels() {
     );
     let dir = run(Model::Lattice, &text, "tp-flex-ring");
     let rows = read_table(&dir.join("two_particle.txt"));
-    // `chi`: charge and spin of the two q points, pp and ph of the four
-    // `(q, spin)` blocks; `screened`: gw of the two q points and the two
-    // ladders of the four `(q, spin)` blocks
-    assert_eq!(rows.len(), (12 + 10) * 512);
+    // `chi`: charge and spin of the two q points and the two spins, pp and
+    // ph of the four `(q, spin)` blocks; `screened`: gw of the two q
+    // points and the two spins, and the two ladders of the four `(q, spin)`
+    // blocks
+    assert_eq!(rows.len(), (16 + 12) * 512);
     let of = |quantity: f64| -> Vec<f64> {
         let mut codes: Vec<f64> = rows
             .chunks(512)
@@ -457,13 +479,17 @@ fn t6_k_space_gw_and_flex_channels() {
     };
     assert_eq!(
         of(0.0),
-        [1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0]
+        [
+            1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 3.0, 4.0, 4.0, 4.0, 4.0
+        ]
     );
-    assert_eq!(of(1.0), [0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0]);
-    // the `gw`, `charge` and `spin` blocks have no spin; the ladders have
+    assert_eq!(
+        of(1.0),
+        [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0]
+    );
+    // every block belongs to a spin
     for chunk in rows.chunks(512) {
-        let spinless = [0.0, 3.0, 4.0].contains(&chunk[0][2]);
-        assert_eq!(chunk[0][4] == -1.0, spinless, "{:?}", chunk[0]);
+        assert!(chunk[0][4] == 0.0 || chunk[0][4] == 1.0, "{:?}", chunk[0]);
     }
     let _ = fs::remove_dir_all(&dir);
 }

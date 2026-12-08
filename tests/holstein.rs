@@ -104,7 +104,7 @@ fn matsubara_values(
 ) -> (f64, f64, f64, f64, f64) {
     let model = migdal.model();
     let weight = model.weight();
-    let omega: Vec<f64> = (0..model.nq()).map(|q| model.omega(q)).collect();
+    let omega: Vec<f64> = (0..model.nq()).map(|q| model.omega_initial(q)).collect();
     let mut scratch = phonon_scratch(run);
     let x2: Vec<f64> = (0..omega.len())
         .map(|q| migdal.fluctuation_at(MATSUBARA, q))
@@ -193,8 +193,20 @@ fn migdal_run(
 ) -> (LatticeRun, GreenSet, PhononSeries, KPointMigdal) {
     let lattice = ring(n, t, u, mu);
     let model = holstein(&lattice, g, omega);
-    let run = LatticeRun::with_grid(&lattice, order, 0.5, nt, ntau, beta, HSTEP);
-    let mut migdal = KPointMigdal::new(&model, nt, HSTEP);
+    migdal_run_of(&model, order, nt, ntau, beta)
+}
+
+/// The Migdal run of the Holstein `model` on a grid: the run, `G`, the
+/// series and the approximation.
+fn migdal_run_of(
+    model: &Holstein,
+    order: i64,
+    nt: i64,
+    ntau: i64,
+    beta: f64,
+) -> (LatticeRun, GreenSet, PhononSeries, KPointMigdal) {
+    let run = LatticeRun::with_grid(model.lattice(), order, 0.5, nt, ntau, beta, HSTEP);
+    let mut migdal = KPointMigdal::new(model, nt, HSTEP);
     let (g, _) = run.solve(&mut migdal);
     let s = phonon_series(&run, &g, &migdal);
     (run, g, s, migdal)
@@ -352,6 +364,79 @@ fn h4_undriven_run_is_stationary() {
     assert!(dp <= tol_p, "n_ph: {dp:.3e}");
     assert!(dep <= tol_e, "E_ep: {dep:.3e}");
     assert!(deph <= tol_e, "E_ph: {deph:.3e}");
+}
+
+/// Case H21 (V8 of the v4 plan): a frequency driven to its own value takes
+/// the time-dependent path (the phase-space free propagator, the
+/// full-source displacement, the second-moment energies) and reproduces
+/// the constant path of case H4 on the ring of `N = 4`, `g = 0.3`, `Omega
+/// = 1`: `n`, `x`, `n_ph`, `E_ep`, `E_ph` at every step and every
+/// component of `G` agree.
+#[test]
+fn h21_time_dependent_path_reproduces_the_constant_path() {
+    let lattice = ring(4, -1.0, Coupling::constant(0.0), 1.0);
+    let constant = holstein(&lattice, vec![Coupling::constant(0.3); 4], vec![1.0; 4]);
+    let driven = Holstein::new(
+        lattice,
+        vec![Coupling::constant(0.3); 4],
+        vec![Coupling::driven(1.0, 1.0, Drive::step(0.0)); 4],
+    )
+    .unwrap();
+    assert!(!constant.omega_driven() && driven.omega_driven());
+    let (_, ga, sa, _) = migdal_run_of(&constant, profile_order(), 20, profile_ntau(), 5.0);
+    let (_, gb, sb, _) = migdal_run_of(&driven, profile_order(), 20, profile_ntau(), 5.0);
+    let worst = |a: &[f64], b: &[f64]| {
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f64, f64::max)
+    };
+    let (dn, dx, dp, dep, deph) = (
+        worst(&sa.n, &sb.n),
+        worst(&sa.x, &sb.x),
+        worst(&sa.n_ph, &sb.n_ph),
+        worst(&sa.e_ep, &sb.e_ep),
+        worst(&sa.e_ph, &sb.e_ph),
+    );
+    let green = set_difference(&ga, &gb);
+    eprintln!(
+        "H21: the time-dependent path against the constant path: n {dn:.3e} x {dx:.3e} n_ph {dp:.3e} E_ep {dep:.3e} E_ph {deph:.3e}, G {green:.3e}"
+    );
+    let series = [dn, dx, dp, dep, deph].into_iter().fold(0.0f64, f64::max);
+    assert!(
+        series <= 1e-9 && green <= 1e-10,
+        "the series {series:.3e}, G {green:.3e}"
+    );
+}
+
+/// Case H22 (V8 of the v4 plan): conservation after the sin² ramp of the
+/// frequency `Omega: 1 -> 0.8` on `[0, 0.5]` of the ring of `N = 4` at
+/// `g = 0.3`, `mu = 1` (40 steps of `0.05`): `N` and `E_0 + E_ep + E_ph`
+/// per cell stay at their values at the end of the ramp.
+#[test]
+fn h22_conservation_after_the_frequency_ramp() {
+    let lattice = ring(4, -1.0, Coupling::constant(0.0), 1.0);
+    let omega = Coupling::driven(1.0, 0.8, Drive::ramp(DriveShape::Sin2, 0.0, 0.5));
+    let model = Holstein::new(lattice, vec![Coupling::constant(0.3); 4], vec![omega; 4]).unwrap();
+    let (_, _, s, _) = migdal_run_of(&model, profile_order(), 40, profile_ntau(), 5.0);
+    let etot: Vec<f64> = (0..s.n.len())
+        .map(|k| s.e0[k] + s.e_ep[k] + s.e_ph[k])
+        .collect();
+    let (base, norm) = (10, s.n[10]);
+    let (dn, de) = (drift(&s.n, base, norm), drift(&etot, base, norm));
+    eprintln!(
+        "H22: |dN|/N {dn:.3e}, |dE|/N {de:.3e}; n_ph {:.9} -> {:.9} -> {:.9}, x {:.9} -> {:.9} -> {:.9}",
+        s.n_ph[0], s.n_ph[10], s.n_ph[40], s.x[0], s.x[10], s.x[40]
+    );
+    // measured: quick 3.978e-3 / 8.995e-3 (the solver order 2), release
+    // 6.402e-5 / 1.493e-4 (the order 4)
+    let (tol_n, tol_e) = if is_release() {
+        (1.5e-4, 3.0e-4)
+    } else {
+        (8.0e-3, 2.0e-2)
+    };
+    assert!(dn <= tol_n, "|dN|/N {dn:.3e}");
+    assert!(de <= tol_e, "|dE|/N {de:.3e}");
 }
 
 /// The directory of the approximation-error tables.
@@ -542,7 +627,7 @@ fn h6_hubbard_holstein_limits_and_conservation() {
     // U = 0: the Migdal run
     let free = ring(4, -1.0, Coupling::constant(0.0), 1.0);
     let run = LatticeRun::with_grid(&free, 2, 0.5, nt, ntau, beta, hstep);
-    let model = holstein(&free, vec![gc; 4], vec![1.0; 4]);
+    let model = holstein(&free, vec![gc.clone(); 4], vec![1.0; 4]);
     let (gm, sm) = run.solve(&mut KPointMigdal::new(&model, nt, hstep));
     let (gh, sh) = run.solve(&mut KPointHubbardHolstein::new(&model, nt, hstep));
     let (dgm, dsm) = (set_difference(&gh, &gm), set_difference(&sh, &sm));
@@ -569,7 +654,7 @@ fn h6_hubbard_holstein_limits_and_conservation() {
     );
     // the conservation after the quench
     let lattice = born_lattice;
-    let model = holstein(&lattice, vec![gc; 4], vec![1.0; 4]);
+    let model = holstein(&lattice, vec![gc.clone(); 4], vec![1.0; 4]);
     let run = LatticeRun::with_grid(
         &lattice,
         profile_order(),
@@ -1658,12 +1743,7 @@ fn opposite(lattice: &Lattice, q: usize) -> usize {
 /// are not symmetric in the site-orbitals; the cases H19 and H20 need
 /// both.
 fn pulsed_ring(u: Coupling) -> (Holstein, LatticeRun) {
-    let pulse = Pulse {
-        e0: 3.0,
-        omega: 8.0,
-        t0: 0.15,
-        width: 0.07,
-    };
+    let pulse = Pulse::new(3.0, 8.0, 0.15, 0.07);
     let lattice = coincident_cells(3, u, 1.0).with_pulse(pulse);
     let nk = lattice.nk();
     let model = holstein(&lattice, vec![Coupling::constant(0.4); nk], vec![1.0; nk]);

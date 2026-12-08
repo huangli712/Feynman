@@ -471,10 +471,10 @@ fn ed_model(sites: usize, t: f64, u: f64, up: f64, j: f64, mu: f64) -> KanamoriM
     )
 }
 
-/// `N` and the interaction energy per site of the exact dimer at `beta`.
-fn ed_dimer(u: f64, up: f64, j: f64, mu: f64, beta: f64) -> (f64, f64) {
-    let model = ed_model(2, 1.0, u, up, j, mu);
-    let state = ThermalState::new(&model, beta);
+/// `N` and the interaction energy per site of the exact model of the
+/// dimer at `beta`.
+fn ed_dimer_of(model: &KanamoriModel, beta: f64) -> (f64, f64) {
+    let state = ThermalState::new(model, beta);
     let e_int: f64 = (0..=model.n_spin_orbitals())
         .map(|p| {
             let sector = &model.sectors()[p];
@@ -482,8 +482,63 @@ fn ed_dimer(u: f64, up: f64, j: f64, mu: f64, beta: f64) -> (f64, f64) {
         })
         .sum();
     let n = model.n_spin_orbitals();
-    let rho = state.density_matrix(&model);
+    let rho = state.density_matrix(model);
     ((0..n).map(|a| rho[a * n + a]).sum(), e_int / 2.0)
+}
+
+/// `N` and the interaction energy per site of the exact dimer at `beta`.
+fn ed_dimer(u: f64, up: f64, j: f64, mu: f64, beta: f64) -> (f64, f64) {
+    ed_dimer_of(&ed_model(2, 1.0, u, up, j, mu), beta)
+}
+
+/// The second-order coefficients of case K3 of the dimer `cluster` at the
+/// coupling scale `x`, against the exact model `ed` at `beta`: the
+/// corrections of `N` and of the interaction energy per site beyond
+/// Hartree-Fock, divided by `x^2`, of the second Born and of the exact
+/// state, and the violation of the Hartree field of the couplings
+/// `(u, up, j)` on the Hartree-Fock block.
+fn second_order_coefficients(
+    x: f64,
+    cluster: &Cluster,
+    ed: &KanamoriModel,
+    couplings: (f64, f64, f64),
+    beta: f64,
+) -> (f64, f64, f64, f64, f64) {
+    let (u, up, j) = couplings;
+    let run = short_run(cluster, 2, 0.5, 3);
+    let (g_hf, s_hf, hf) = run_khf(&run, cluster);
+    let field = hartree_field(u, up, j, &density_matrix(g_hf.get(K, 0), MATSUBARA));
+    let field_diff = hartree_check(hf.sigma_hartree_at(MATSUBARA), &field);
+    let (g, sigma, born) = solve_k2b(&run, cluster);
+    let s_2b = series_k2b(&run, &g, &sigma, &born);
+    let (n_ed, e_ed) = ed_dimer_of(ed, beta);
+    let (e_hf, e_2b) = (s_hf.epot[0] / 2.0, s_2b.epot[0] / 2.0);
+    (
+        (s_2b.n_m - s_hf.n_m) / (x * x),
+        (n_ed - s_hf.n_m) / (x * x),
+        (e_2b - e_hf) / (x * x),
+        (e_ed - e_hf) / (x * x),
+        field_diff,
+    )
+}
+
+/// The coefficients of `second_order_coefficients` under the thresholds
+/// of case K3: the Hartree field holds and the second Born agrees with the
+/// exact second order (both are correct to second order, the difference
+/// is of higher order).
+fn assert_second_order(name: &str, c: (f64, f64, f64, f64, f64)) {
+    let (dn_2b, dn_ed, de_2b, de_ed, field_diff) = c;
+    assert!(
+        field_diff <= 1e-12,
+        "{name}: the Hartree-Fock block is not the Hartree field: {field_diff:.3e}"
+    );
+    assert!(
+        (dn_2b - dn_ed).abs() <= 0.1 * dn_ed.abs() + 1e-3
+            && (de_2b - de_ed).abs() <= 0.1 * de_ed.abs() + 1e-3,
+        "{name}: dN/x^2 differs by {:.5} (ED {dn_ed:+.5}), dE_int/x^2 by {:.5} (ED {de_ed:+.5})",
+        (dn_2b - dn_ed).abs(),
+        (de_2b - de_ed).abs()
+    );
 }
 
 /// The observables of case E from the exact thermal state, as
@@ -694,42 +749,108 @@ fn k3_weak_coupling_coefficients_against_the_exact_diagonalization() {
                 Coupling::constant(j),
                 mu,
             );
-            let run = short_run(&cluster, 2, 0.5, 3);
-            let (g_hf, s_hf, hf) = run_khf(&run, &cluster);
-            let field = hartree_field(u, up, j, &density_matrix(g_hf.get(K, 0), MATSUBARA));
-            let field_diff = hartree_check(hf.sigma_hartree_at(MATSUBARA), &field);
-            let (g, sigma, born) = solve_k2b(&run, &cluster);
-            let s_2b = series_k2b(&run, &g, &sigma, &born);
-            let (n_ed, e_ed) = ed_dimer(u, up, j, mu, beta);
-            let (e_hf, e_2b) = (s_hf.epot[0] / 2.0, s_2b.epot[0] / 2.0);
-            let dn_2b = (s_2b.n_m - s_hf.n_m) / (x * x);
-            let dn_ed = (n_ed - s_hf.n_m) / (x * x);
-            let de_2b = (e_2b - e_hf) / (x * x);
-            let de_ed = (e_ed - e_hf) / (x * x);
+            let ed = ed_model(2, 1.0, u, up, j, mu);
+            let c = second_order_coefficients(x, &cluster, &ed, (u, up, j), beta);
+            let (dn_2b, dn_ed, de_2b, de_ed, field_diff) = c;
             eprintln!(
                 "K3: {name} at x = {x}: dN/x^2: 2B {dn_2b:+.5} ED {dn_ed:+.5} | dE_int/site/x^2: 2B {de_2b:+.5} ED {de_ed:+.5} | Hartree field {field_diff:.3e}"
             );
-            assert!(
-                field_diff <= 1e-12,
-                "{name} at x = {x}: the Hartree-Fock block is not the Hartree field: {field_diff:.3e}"
-            );
             if x == 0.025 {
-                smallest.push((
-                    name,
-                    (dn_2b - dn_ed).abs(),
-                    dn_ed,
-                    (de_2b - de_ed).abs(),
-                    de_ed,
-                ));
+                smallest.push((name, c));
             }
         }
     }
-    for (name, dn, dn_ed, de, de_ed) in smallest {
-        assert!(
-            dn <= 0.1 * dn_ed.abs() + 1e-3 && de <= 0.1 * de_ed.abs() + 1e-3,
-            "{name}: dN/x^2 differs by {dn:.5} (ED {dn_ed:+.5}), dE_int/x^2 by {de:.5} (ED {de_ed:+.5})"
-        );
+    for (name, c) in smallest {
+        assert_second_order(name, c);
     }
+}
+
+/// Case K5 (V8 of the v4 plan): a listed pair of orbitals equal to the
+/// average changes nothing, and zero couplings are the free solution. The
+/// dimer with the pair of orbitals of every site listed at `(U', J)` and
+/// the per-orbital lists at zero equals, under the second Born on a short
+/// grid and in the exact thermal state, the dimer with the per-orbital
+/// lists at `(U', J)`; with every coupling at zero and the pairs listed
+/// the second Born is the free propagation.
+#[test]
+fn k5_listed_pairs_equal_the_lists_and_zero_is_free() {
+    let (u, up, j, mu) = (2.0, 1.2, 0.3, 1.0);
+    let zero = Coupling::constant(0.0);
+    let pairs = |up: f64, j: f64| (vec![(0, 1, up), (2, 3, up)], vec![(0, 1, j), (2, 3, j)]);
+    let reference = kanamori_dimer(
+        1.0,
+        Coupling::constant(u),
+        Coupling::constant(up),
+        Coupling::constant(j),
+        mu,
+    );
+    let listed = kanamori_dimer(1.0, Coupling::constant(u), zero.clone(), zero.clone(), mu)
+        .with_kanamori_pairs(pairs(up, j).0, pairs(up, j).1)
+        .unwrap();
+    let run = short_run(&reference, 2, 0.5, 5);
+    let (ga, _, _) = solve_k2b(&run, &reference);
+    let (gb, _, _) = solve_k2b(&run, &listed);
+    let diff = components_difference(&run, &ga, &gb);
+    let ed_listed = ed_model(2, 1.0, u, 0.0, 0.0, mu).with_pairs(pairs(up, j).0, pairs(up, j).1);
+    let (ra, rb) = (ed_dimer(u, up, j, mu, 5.0), ed_dimer_of(&ed_listed, 5.0));
+    let ed_diff = (ra.0 - rb.0).abs().max((ra.1 - rb.1).abs());
+    let free = kanamori_dimer(1.0, zero.clone(), zero.clone(), zero.clone(), mu)
+        .with_kanamori_pairs(pairs(0.0, 0.0).0, pairs(0.0, 0.0).1)
+        .unwrap();
+    assert!(free.has_kanamori());
+    let run = short_run(&free, 2, 0.5, 5);
+    let (g0, _) = run.solve(&mut ZeroSelfEnergy);
+    let (g, _, _) = solve_k2b(&run, &free);
+    let diff_free = components_difference(&run, &g, &g0);
+    eprintln!(
+        "K5: a listed pair against the per-orbital lists: G {diff:.3e}, exact state {ed_diff:.3e}; zero couplings against the free propagation: {diff_free:.3e}"
+    );
+    assert!(
+        diff <= 1e-12 && ed_diff <= 1e-12 && diff_free <= 1e-13,
+        "the listed pair is not the average of the lists"
+    );
+}
+
+/// Case K6 (V8 of the v4 plan): the second-order coefficients with a
+/// listed pair, as case K3 for the set `all` at the smaller scale: the
+/// dimer with the pair of every site listed at `(U', J)` and the
+/// per-orbital lists at zero, the exact reference built the same way,
+/// passes the thresholds of case K3, and its coefficients equal those of
+/// the per-orbital lists to the rounding.
+#[test]
+fn k6_weak_coupling_with_a_listed_pair() {
+    let (beta, mu) = (5.0, 1.0);
+    let (scale, x) = ((2.0, 1.2, 0.3), 0.025);
+    let (u, up, j) = (scale.0 * x, scale.1 * x, scale.2 * x);
+    let zero = Coupling::constant(0.0);
+    let pairs = |up: f64, j: f64| (vec![(0, 1, up), (2, 3, up)], vec![(0, 1, j), (2, 3, j)]);
+    let listed = kanamori_dimer(1.0, Coupling::constant(u), zero.clone(), zero.clone(), mu)
+        .with_kanamori_pairs(pairs(up, j).0, pairs(up, j).1)
+        .unwrap();
+    let ed_listed = ed_model(2, 1.0, u, 0.0, 0.0, mu).with_pairs(pairs(up, j).0, pairs(up, j).1);
+    let averaged = kanamori_dimer(
+        1.0,
+        Coupling::constant(u),
+        Coupling::constant(up),
+        Coupling::constant(j),
+        mu,
+    );
+    let ed_averaged = ed_model(2, 1.0, u, up, j, mu);
+    let a = second_order_coefficients(x, &listed, &ed_listed, (u, up, j), beta);
+    let b = second_order_coefficients(x, &averaged, &ed_averaged, (u, up, j), beta);
+    let (dn_2b, dn_ed, de_2b, de_ed, field_diff) = a;
+    let worst = [a.0 - b.0, a.1 - b.1, a.2 - b.2, a.3 - b.3]
+        .iter()
+        .map(|d| d.abs())
+        .fold(0.0f64, f64::max);
+    eprintln!(
+        "K6: listed pair at x = {x}: dN/x^2: 2B {dn_2b:+.5} ED {dn_ed:+.5} | dE_int/site/x^2: 2B {de_2b:+.5} ED {de_ed:+.5} | Hartree field {field_diff:.3e} | against the per-orbital lists {worst:.3e}"
+    );
+    assert_second_order("listed pair", a);
+    assert!(
+        worst <= 1e-9,
+        "the listed pair is not the average of the lists: {worst:.3e}"
+    );
 }
 
 /// Case K4: the Kanamori interaction is particle-hole symmetric about

@@ -1893,10 +1893,11 @@ fn w3_2_dimer_dos_t_peaks_at_the_poles() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Case W3-3: `quasiparticle.txt` of the cluster is `# t site eps height
-/// Z ReSigma ImSigma`, one row per site-orbital at the probe step; the
-/// free dimer has `Z = 1`, no self-energy, and the peak of its local
-/// spectrum at a pole `+- t`.
+/// Case W3-3: `quasiparticle.txt` of the cluster is `# t site spin eps
+/// height Z ReSigma ImSigma`, one row per site-orbital and spin at the
+/// probe step (the spin column since V9h); the free dimer has `Z = 1`,
+/// no self-energy, and the peak of the local spectrum of each spin at a
+/// pole `+- t`.
 #[test]
 fn w3_3_dimer_quasiparticle_rows() {
     let dir = scratch("w3-quasiparticle");
@@ -1904,26 +1905,28 @@ fn w3_3_dimer_quasiparticle_rows() {
     let text = fs::read_to_string(dir.join("quasiparticle.txt")).unwrap();
     assert_eq!(
         text.lines().next(),
-        Some("# t site eps height Z ReSigma ImSigma")
+        Some("# t site spin eps height Z ReSigma ImSigma")
     );
     let rows = read_table(&dir.join("quasiparticle.txt"));
-    assert_eq!(rows.len(), 2);
-    for (i, row) in rows.iter().enumerate() {
-        assert_eq!(row.len(), 7);
+    assert_eq!(rows.len(), 4);
+    for (n, row) in rows.iter().enumerate() {
+        // the site-orbital, then the spin
+        let (i, spin) = (n / 2, n % 2);
+        assert_eq!(row.len(), 8);
         assert_eq!(row[0], 2.5);
-        assert_eq!(row[1], i as f64);
+        assert_eq!((row[1], row[2]), (i as f64, spin as f64));
         eprintln!(
-            "W3-3: site {i}: eps {}, height {}, Z {}, ReSigma {}, ImSigma {}",
-            row[2], row[3], row[4], row[5], row[6]
+            "W3-3: site {i}, spin {spin}: eps {}, height {}, Z {}, ReSigma {}, ImSigma {}",
+            row[3], row[4], row[5], row[6], row[7]
         );
-        assert!((row[2].abs() - 2.0).abs() <= DOMEGA, "{}", row[2]);
-        assert!(row[3] > 0.0);
-        assert!((row[4] - 1.0).abs() <= 1e-15, "{}", row[4]);
+        assert!((row[3].abs() - 2.0).abs() <= DOMEGA, "{}", row[3]);
+        assert!(row[4] > 0.0);
+        assert!((row[5] - 1.0).abs() <= 1e-15, "{}", row[5]);
         assert!(
-            row[5].abs() <= 1e-15 && row[6].abs() <= 1e-15,
+            row[6].abs() <= 1e-15 && row[7].abs() <= 1e-15,
             "{} {}",
-            row[5],
-            row[6]
+            row[6],
+            row[7]
         );
     }
     let _ = fs::remove_dir_all(&dir);
@@ -2315,7 +2318,7 @@ fn s3_5_several_probe_steps_and_windows() {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    // the dimer: one row per site-orbital and probe step
+    // the dimer: one row per site-orbital, spin and probe step
     let dir = scratch("quasiparticle-steps");
     let base = DIMER.split("[observables]").next().unwrap();
     let observables = "[observables]\nlist = [\"quasiparticle\"]\n\
@@ -2329,14 +2332,19 @@ fn s3_5_several_probe_steps_and_windows() {
     .unwrap();
     execute(&config, &mut |_| {}).unwrap();
     let rows = read_table(&dir.join("quasiparticle.txt"));
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.len(), 8);
     for (n, row) in rows.iter().enumerate() {
-        assert_eq!(row.len(), 7);
+        assert_eq!(row.len(), 8);
         assert!(
-            (row[0] - if n < 2 { 2.5 } else { 3.0 }).abs() <= 1e-12,
+            (row[0] - if n < 4 { 2.5 } else { 3.0 }).abs() <= 1e-12,
             "{row:?}"
         );
-        assert_eq!(row[1], (n % 2) as f64, "{row:?}");
+        // the site-orbital, then the spin, twice
+        assert_eq!(
+            (row[1], row[2]),
+            ((n / 2 % 2) as f64, (n % 2) as f64),
+            "{row:?}"
+        );
     }
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&single);
@@ -2402,32 +2410,34 @@ const DIMER_PADE: &str = "[cluster]\nsites = 2\norbitals = 1\nonsite = [0.0, 0.0
                          [observables.matsubara_spectrum]\nomega_max = 8\n";
 
 /// Case W3-5: `matsubara_spectrum.txt` of the free dimer is `# site orb
-/// omega A`, one row per site-orbital and frequency; each site has the
-/// poles `- t` and `t` within an output spacing, of the weight `1 / 2`
-/// each (the trapezoid and the analytic tails).
+/// spin omega A`, one row per site-orbital, spin and frequency; each
+/// site and spin has the poles `- t` and `t` within an output spacing,
+/// of the weight `1 / 2` each (the trapezoid and the analytic tails).
 #[test]
 fn w3_5_free_dimer_pade_spectrum() {
     let dir = scratch("w3-pade-dimer");
     execute(&cluster_config(DIMER_PADE, &dir).unwrap(), &mut |_| {}).unwrap();
     let text = fs::read_to_string(dir.join("matsubara_spectrum.txt")).unwrap();
-    assert_eq!(text.lines().next(), Some("# site orb omega A"));
+    assert_eq!(text.lines().next(), Some("# site orb spin omega A"));
     let rows = read_table(&dir.join("matsubara_spectrum.txt"));
-    assert_eq!(rows.len(), 800);
+    assert_eq!(rows.len(), 1600);
     assert!(rows.iter().all(|r| r[1] == 0.0));
     let poles = [(-2.0, 0.5), (2.0, 0.5)];
     for site in 0..2 {
-        let of_site: Vec<Vec<f64>> = rows
-            .iter()
-            .filter(|r| r[0] == site as f64)
-            .cloned()
-            .collect();
-        assert_eq!(of_site.len(), 400);
-        let (minus, plus) = (pade_peak(&of_site, 2, -2.0), pade_peak(&of_site, 2, 2.0));
-        let weight = pade_weight(&of_site, 2, &poles, 8.0, PADE_ETA);
-        eprintln!("W3-5: site {site}: peaks {minus} / {plus}, weight {weight:.9}");
-        assert!((minus + 2.0).abs() <= PADE_STEP, "{minus}");
-        assert!((plus - 2.0).abs() <= PADE_STEP, "{plus}");
-        assert!((weight - 1.0).abs() <= 1e-6, "{weight:.9}");
+        for spin in 0..2 {
+            let of_spin: Vec<Vec<f64>> = rows
+                .iter()
+                .filter(|r| r[0] == site as f64 && r[2] == spin as f64)
+                .cloned()
+                .collect();
+            assert_eq!(of_spin.len(), 400);
+            let (minus, plus) = (pade_peak(&of_spin, 3, -2.0), pade_peak(&of_spin, 3, 2.0));
+            let weight = pade_weight(&of_spin, 3, &poles, 8.0, PADE_ETA);
+            eprintln!("W3-5: site {site}, spin {spin}: peaks {minus} / {plus}, weight {weight:.9}");
+            assert!((minus + 2.0).abs() <= PADE_STEP, "{minus}");
+            assert!((plus - 2.0).abs() <= PADE_STEP, "{plus}");
+            assert!((weight - 1.0).abs() <= 1e-6, "{weight:.9}");
+        }
     }
     let _ = fs::remove_dir_all(&dir);
 }
@@ -2440,19 +2450,19 @@ const ATOM_PADE: &str = "[cluster]\nsites = 1\norbitals = 1\nonsite = [0.3]\nu =
 
 /// Case W3-6: the Pade spectrum of the Hubbard atom at `U = 0` carries
 /// the Lehmann poles of the exact diagonalization: the poles of the two
-/// sectors, both at `eps - mu`, of the unit total weight.
+/// sectors, both at `eps - mu`, of the unit total weight, per spin.
 #[test]
 fn w3_6_atom_pade_spectrum_matches_the_ed_poles() {
     let dir = scratch("w3-pade-atom");
     execute(&cluster_config(ATOM_PADE, &dir).unwrap(), &mut |_| {}).unwrap();
     let rows = read_table(&dir.join("matsubara_spectrum.txt"));
-    assert_eq!(rows.len(), 400);
+    assert_eq!(rows.len(), 800);
     assert_eq!(
         fs::read_to_string(dir.join("matsubara_spectrum.txt"))
             .unwrap()
             .lines()
             .next(),
-        Some("# site orb omega A")
+        Some("# site orb spin omega A")
     );
     let model = HubbardModel::new(1, vec![0.3], vec![], vec![0.0], 0.7);
     let evolution = RealTimeEvolution::new(&model, &model, 5.0);
@@ -2465,11 +2475,92 @@ fn w3_6_atom_pade_spectrum_matches_the_ed_poles() {
     );
     let ed_weight: f64 = poles.iter().map(|p| p.1).sum();
     assert!((ed_weight - 1.0).abs() <= 1e-12, "{ed_weight}");
-    let peak = pade_peak(&rows, 2, -0.4);
-    let weight = pade_weight(&rows, 2, &[(-0.4, 1.0)], 8.0, PADE_ETA);
-    eprintln!("W3-6: Pade peak {peak}, ED poles {poles:?}, weight {weight:.9}");
-    assert!((peak + 0.4).abs() <= PADE_STEP, "{peak}");
-    assert!((weight - 1.0).abs() <= 1e-6, "{weight:.9}");
+    for spin in 0..2 {
+        let of_spin: Vec<Vec<f64>> = rows
+            .iter()
+            .filter(|r| r[2] == spin as f64)
+            .cloned()
+            .collect();
+        assert_eq!(of_spin.len(), 400);
+        let peak = pade_peak(&of_spin, 3, -0.4);
+        let weight = pade_weight(&of_spin, 3, &[(-0.4, 1.0)], 8.0, PADE_ETA);
+        eprintln!("W3-6: spin {spin}: Pade peak {peak}, ED poles {poles:?}, weight {weight:.9}");
+        assert!((peak + 0.4).abs() <= PADE_STEP, "{peak}");
+        assert!((weight - 1.0).abs() <= 1e-6, "{weight:.9}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The dimer of distinct sites with the Pade spectrum alone: the
+/// on-site energies `0` and `1`, the hopping `1`, `mu = 0.5`; the levels
+/// `- / + sqrt(1.25)` relative to `mu` carry the weights `0.7236` and
+/// `0.2764` on site `0`, the reverse on site `1`.
+const SPLIT_DIMER_PADE: &str = "[cluster]\nsites = 2\norbitals = 1\nonsite = [0.0, 1.0]\n\n                                hopping = [{ i = 0, j = 1, t = 1.0 }]\nu = [0.0, 0.0]\nmu = 0.5\n\n                                [solver]\nnt = 20\nntau = 256\ntmax = 1.0\nbeta = 5.0\norder = 2\n\n                                threads = 2\n[observables]\nlist = [\"matsubara_spectrum\"]\n\n                                [observables.matsubara_spectrum]\nomega_max = 8\n";
+
+/// Case W3-10 (V9 of the v4 plan): the rows of a cluster carry the two
+/// spins of every site-orbital of the dense block, `a = 2 m + spin`. On
+/// the dimer of distinct sites the lower level is the stronger one on
+/// site `0` and the weaker one on site `1`, for both spins alike: the
+/// elements `(m, m)` of the dense block, read by the rows before V9,
+/// gave the spin `1` of site `0` out as site `1`.
+#[test]
+fn w3_10_split_dimer_pade_rows_are_per_site_and_spin() {
+    let dir = scratch("w3-pade-split-dimer");
+    execute(
+        &cluster_config(SPLIT_DIMER_PADE, &dir).unwrap(),
+        &mut |_| {},
+    )
+    .unwrap();
+    let rows = read_table(&dir.join("matsubara_spectrum.txt"));
+    assert_eq!(rows.len(), 1600);
+    // the levels relative to `mu`: `- / + sqrt(1.25)`
+    let (low, high) = (-1.25f64.sqrt(), 1.25f64.sqrt());
+    // the weights of the two levels on site 0
+    let w0 = (1.0 + 0.5 / 1.25f64.sqrt()) / 2.0;
+    // the heights of the broadened spectrum at the two levels: the
+    // Lorentzian of a level and the tail of the other one
+    let lorentz = |x: f64| PADE_ETA / PI / (x * x + PADE_ETA * PADE_ETA);
+    let (l0, ld) = (lorentz(0.0), lorentz(high - low));
+    let height = |of: &[Vec<f64>], target: f64| -> f64 {
+        of.iter()
+            .filter(|r| (r[3] - target).abs() <= 1.0)
+            .map(|r| r[4])
+            .fold(0.0, f64::max)
+    };
+    for spin in 0..2 {
+        for (site, poles, ratio) in [
+            (
+                0,
+                [(low, w0), (high, 1.0 - w0)],
+                (w0 * l0 + (1.0 - w0) * ld) / ((1.0 - w0) * l0 + w0 * ld),
+            ),
+            (
+                1,
+                [(low, 1.0 - w0), (high, w0)],
+                ((1.0 - w0) * l0 + w0 * ld) / (w0 * l0 + (1.0 - w0) * ld),
+            ),
+        ] {
+            let of: Vec<Vec<f64>> = rows
+                .iter()
+                .filter(|r| r[0] == site as f64 && r[2] == spin as f64)
+                .cloned()
+                .collect();
+            assert_eq!(of.len(), 400);
+            let (m, p) = (pade_peak(&of, 3, low), pade_peak(&of, 3, high));
+            let weight = pade_weight(&of, 3, &poles, 8.0, PADE_ETA);
+            let found = height(&of, low) / height(&of, high);
+            eprintln!(
+                "W3-10: site {site}, spin {spin}: peaks {m} / {p}, weight {weight:.9}, height ratio {found:.4} ({ratio:.4})"
+            );
+            assert!((m - low).abs() <= PADE_STEP, "{m}");
+            assert!((p - high).abs() <= PADE_STEP, "{p}");
+            assert!((weight - 1.0).abs() <= 1e-6, "{weight:.9}");
+            assert!(
+                (found / ratio - 1.0).abs() <= 2e-3,
+                "{found:.4} vs {ratio:.4}"
+            );
+        }
+    }
     let _ = fs::remove_dir_all(&dir);
 }
 

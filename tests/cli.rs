@@ -120,6 +120,7 @@ fn expected_summary_with(
          solver.nt = 200\nsolver.ntau = 200\n\
          solver.tmax = 5\nsolver.beta = 10\nsolver.order = 5\nsolver.threads = {threads}\n\
          solver.mode = self-consistent\n\
+         solver.base = free\n\
          solver.method = fixpoint\nsolver.mats_tol = 1e-10\nsolver.mats_max_iter = 200\n\
          solver.mix = 0.5\nsolver.anderson = 5\nsolver.start_tol = 1e-10\n\
          solver.start_max_iter = 100\nsolver.step_tol = 1e-10\nsolver.step_max_iter = 100\n\
@@ -346,8 +347,7 @@ fn approximation_and_selection_errors() {
 
 /// An approximation that takes the on-site `U` alone with a non-local
 /// `V` bond is a configuration error with the key path and the line (its
-/// constructor would panic), and so are a non-zero `u` of `[holstein]`
-/// and several orbitals per site with FLEX or TOA.
+/// constructor would panic), and so is a non-zero `u` of `[holstein]`.
 #[test]
 fn unsupported_combinations_are_configuration_errors() {
     let path = scratch(
@@ -385,6 +385,13 @@ fn unsupported_combinations_are_configuration_errors() {
         &out,
         &["holstein.u (line 3): approximation \"migdal\" ignores the on-site U"],
     );
+}
+
+/// Several orbitals per site with FLEX or TOA and the intra-orbital `U`
+/// alone resolve (V10b): the dry run succeeds and echoes the
+/// approximation, on the cluster and on the lattice.
+#[test]
+fn several_orbitals_per_site_resolve_with_flex_and_toa() {
     let path = scratch(
         "cluster-orbitals",
         &format!(
@@ -392,11 +399,11 @@ fn unsupported_combinations_are_configuration_errors() {
         ),
     );
     let out = dry(&["cluster", path.as_str()]);
-    assert_config_error(
-        &out,
-        &[
-            "cluster.approximation (line 2): approximation \"flex\" is defined for single-orbital sites alone: the cluster has 2 orbitals per site",
-        ],
+    assert_eq!(exit_code(&out), 0, "{}", text(&out));
+    assert!(
+        stdout(&out).contains("approximation = flex\n"),
+        "{}",
+        stdout(&out)
     );
     let path = scratch(
         "lattice-orbitals",
@@ -405,11 +412,11 @@ fn unsupported_combinations_are_configuration_errors() {
         ),
     );
     let out = dry(&["lattice", path.as_str()]);
-    assert_config_error(
-        &out,
-        &[
-            "lattice.approximation (line 2): approximation \"toa\" is defined for single-orbital sites alone: the lattice has 2 orbitals per site",
-        ],
+    assert_eq!(exit_code(&out), 0, "{}", text(&out));
+    assert!(
+        stdout(&out).contains("approximation = toa\n"),
+        "{}",
+        stdout(&out)
     );
 }
 
@@ -462,6 +469,268 @@ fn unknown_mode_name() {
     assert_config_error(
         &out,
         &["solver.mode (line 8): expected one of self-consistent, one-shot, found \"linear\""],
+    );
+}
+
+// --- v4 V7: the base point of the one-shot mode ---
+
+/// V7: `solver.base` is validated: the key belongs to the one-shot mode
+/// alone, and its value is `"free"` or an approximation of the model table
+/// that the run layer can schedule. Every error names `solver.base` and
+/// the line of the key (exit code 1); a valid base is printed after
+/// `solver.mode`.
+#[test]
+fn base_is_validated() {
+    // the key outside the one-shot mode
+    let path = scratch("base-mode", &format!("[cluster]{SOLVER}base = \"gw\"\n"));
+    let out = dry(&["cluster", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "solver.base (line 8): the base point is selected in the one-shot mode alone (solver.mode = \"one-shot\")",
+        ],
+    );
+    // an unknown name
+    let path = scratch(
+        "base-name",
+        &format!("[cluster]{SOLVER}mode = \"one-shot\"\nbase = \"linear\"\n"),
+    );
+    let out = dry(&["cluster", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "solver.base (line 9): expected \"free\" or one of hf, 2b, gw, tpp, tph, flex, toa, found \"linear\"",
+        ],
+    );
+    // a name of another table: `hf` on Holstein (R15)
+    let path = scratch(
+        "base-holstein",
+        &format!(
+            "[holstein]\nnk = [2]\ng = 0.3\nomega = 1.0\n{SOLVER}mode = \"one-shot\"\nbase = \"hf\"\n"
+        ),
+    );
+    let out = dry(&["holstein", path.as_str()]);
+    assert_config_error(
+        &out,
+        &["solver.base (line 13): expected \"free\" or one of migdal, found \"hf\""],
+    );
+    // a base the run layer cannot schedule: TOA on a lattice with a bond
+    let path = scratch(
+        "base-lattice",
+        &format!(
+            "[lattice]\napproximation = \"2b\"\nnk = [4]\nu = [1.0]\n\
+             v = [{{ oi = 0, oj = 0, r = [1], v = 0.5 }}]\n{SOLVER}mode = \"one-shot\"\n\
+             base = \"toa\"\n"
+        ),
+    );
+    let out = dry(&["lattice", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "solver.base (line 14): approximation \"toa\" takes the on-site U alone: the lattice has a non-local V term (hf, gw, 2b, tpp and tph take it)",
+        ],
+    );
+    // a valid base is printed after `solver.mode`
+    let path = scratch(
+        "base-ok",
+        &format!("[cluster]{SOLVER}mode = \"one-shot\"\nbase = \"gw\"\n"),
+    );
+    let out = dry(&["cluster", path.as_str(), "--threads", "2"]);
+    assert_eq!(exit_code(&out), 0, "{}", text(&out));
+    assert!(
+        stdout(&out).contains("solver.mode = one-shot\nsolver.base = gw\n"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+/// V7: the one-shot mode on a named base point: the GW dimer evaluated
+/// once on its own self-consistent solution reproduces the self-consistent
+/// run; the report and `summary.txt` name the base after the mode.
+#[test]
+fn one_shot_on_a_named_base() {
+    let cluster = format!("approximation = \"gw\"\n{STATIC}");
+    let sc = dimer_kept("base-sc", &cluster, SMALL_SOLVER, "", &[]);
+    let os = dimer_kept(
+        "base-os",
+        &cluster,
+        &format!("mode = \"one-shot\"\nbase = \"gw\"\n{SMALL_SOLVER}"),
+        "",
+        &[],
+    );
+    assert_eq!(exit_code(&sc.out), 0, "{}", text(&sc.out));
+    assert_eq!(exit_code(&os.out), 0, "{}", text(&os.out));
+    let report = stdout(&os.out);
+    assert!(
+        report.contains("solver.mode = one-shot\nsolver.base = gw\n"),
+        "{report}"
+    );
+    let summary = fs::read_to_string(os.dir.join("summary.txt")).unwrap();
+    assert!(
+        summary.contains("solver.mode = one-shot\nsolver.base = gw\n"),
+        "{summary}"
+    );
+    // the density of the evaluation on its own base point is that of the
+    // self-consistent run
+    let cells = |kept: &Kept| -> Vec<Vec<f64>> {
+        fs::read_to_string(kept.dir.join("density.txt"))
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| {
+                line.split_whitespace()
+                    .map(|cell| cell.parse::<f64>().unwrap())
+                    .collect()
+            })
+            .collect()
+    };
+    let (a, b) = (cells(&sc), cells(&os));
+    let d = a
+        .iter()
+        .flatten()
+        .zip(b.iter().flatten())
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f64::max);
+    let _ = fs::remove_dir_all(&sc.dir);
+    let _ = fs::remove_dir_all(&os.dir);
+    assert_eq!(a.len(), b.len());
+    assert!(d <= 1e-10, "{d:.3e}");
+}
+
+// --- V8 (b): the table drive ---
+
+/// V8 (b): a drive of the shape `table` runs through the binary and
+/// equals the ramp its samples come from (three samples of the linear
+/// ramp: the same density within `1e-12`); the diagnostics of the key
+/// name `table` of the drive and its line (exit code 1).
+#[test]
+fn table_drive() {
+    let drive = |shape: &str| {
+        format!(
+            "u = [0.0, 0.0]\n\n[[cluster.drive]]\ntarget = \"u.0\"\nv1 = 4.0\nt0 = 0.05\nt1 = 0.15\nshape = \"{shape}\"\n"
+        )
+    };
+    let linear = dimer_kept("table-linear", &drive("linear"), SMALL_SOLVER, "", &[]);
+    let table = dimer_kept(
+        "table-run",
+        &format!("{}table = [0.0, 0.5, 1.0]\n", drive("table")),
+        SMALL_SOLVER,
+        "",
+        &[],
+    );
+    assert_eq!(exit_code(&linear.out), 0, "{}", text(&linear.out));
+    assert_eq!(exit_code(&table.out), 0, "{}", text(&table.out));
+    let cells = |kept: &Kept| -> Vec<Vec<f64>> {
+        fs::read_to_string(kept.dir.join("density.txt"))
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| {
+                line.split_whitespace()
+                    .map(|cell| cell.parse::<f64>().unwrap())
+                    .collect()
+            })
+            .collect()
+    };
+    let (a, b) = (cells(&linear), cells(&table));
+    let d = a
+        .iter()
+        .flatten()
+        .zip(b.iter().flatten())
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f64::max);
+    let _ = fs::remove_dir_all(&linear.dir);
+    let _ = fs::remove_dir_all(&table.dir);
+    assert_eq!(a.len(), b.len());
+    assert!(d <= 1e-12, "{d:.3e}");
+    // the diagnostics
+    let bad = |tag: &str, keys: &str| {
+        let path = scratch(
+            tag,
+            &format!(
+                "[cluster]\nsites = 1\nu = [1.0]\n[[cluster.drive]]\ntarget = \"u.0\"\n\
+                 v1 = 0.0\nt0 = 0.0\nt1 = 1.0\n{keys}\n{SOLVER}"
+            ),
+        );
+        dry(&["cluster", path.as_str()])
+    };
+    assert_config_error(
+        &bad("table-missing", "shape = \"table\""),
+        &["cluster.drive.0.table: missing required key (shape = \"table\")"],
+    );
+    assert_config_error(
+        &bad("table-other", "shape = \"linear\"\ntable = [0, 1]"),
+        &["cluster.drive.0.table (line 10): the key belongs to shape = \"table\" alone"],
+    );
+    assert_config_error(
+        &bad("table-one", "shape = \"table\"\ntable = [0]"),
+        &[
+            "cluster.drive.0.table (line 10): expected at least two finite numbers, found 1 sample(s)",
+        ],
+    );
+    assert_config_error(
+        &bad("table-name", "shape = \"sin3\""),
+        &[
+            "cluster.drive.0.shape (line 9): expected one of step, linear, sin2, pulse, periodic, table, found \"sin3\"",
+        ],
+    );
+}
+
+// --- V8 (c): the direction and the table of the light field ---
+
+/// V8 (c): a lattice run with a field of a table along a named direction
+/// goes through the binary (exit code 0); the diagnostics of the keys
+/// `axis` and `table` of the field name the key and its line (exit code
+/// 1).
+#[test]
+fn field_table_and_axis() {
+    let lattice = "[lattice]\napproximation = \"hf\"\nnk = [2, 2]\n\
+                  hopping = [{ oi = 0, oj = 0, r = [1, 0], t = -1.0 }]\nu = [0.0]\n";
+    let path = scratch(
+        "field-run",
+        &format!(
+            "{lattice}[lattice.field]\naxis = [0.0, 1.0]\n\
+             table = [{{ t = 0.0, e = 0.0 }}, {{ t = 0.1, e = 1.0 }}, {{ t = 0.2, e = 0.0 }}]\n\
+             [solver]\n{SMALL_SOLVER}\n[output]\ndir = \"{}\"\n",
+            env::temp_dir()
+                .join(format!("feynman-cli-{}-field-run", id()))
+                .display()
+        ),
+    );
+    let out = run(&["lattice", path.as_str(), "--threads", "1"]);
+    assert_eq!(exit_code(&out), 0, "{}", text(&out));
+    let bad = |tag: &str, keys: &str| {
+        let path = scratch(tag, &format!("{lattice}[lattice.field]\n{keys}\n{SOLVER}"));
+        dry(&["lattice", path.as_str()])
+    };
+    assert_config_error(
+        &bad(
+            "field-axis",
+            "e0 = 1.0\nomega = 8.0\nt0 = 1.0\nwidth = 0.5\naxis = [1.0]",
+        ),
+        &[
+            "lattice.field.axis (line 11): expected 2 component(s), the dimension of the model, found 1",
+        ],
+    );
+    assert_config_error(
+        &bad(
+            "field-zero",
+            "e0 = 1.0\nomega = 8.0\nt0 = 1.0\nwidth = 0.5\naxis = [0.0, 0.0]",
+        ),
+        &["lattice.field.axis (line 11): expected a direction that is not zero"],
+    );
+    assert_config_error(
+        &bad("field-one", "table = [{ t = 0.0, e = 0.0 }]"),
+        &[
+            "lattice.field.table (line 7): expected at least two samples at increasing times, found 1",
+        ],
+    );
+    assert_config_error(
+        &bad(
+            "field-pulse",
+            "table = [{ t = 0.0, e = 0.0 }, { t = 1.0, e = 1.0 }]\ne0 = 1.0",
+        ),
+        &["lattice.field.e0: the key has no effect: the field is the table"],
     );
 }
 
@@ -803,7 +1072,7 @@ fn cluster_drive_errors() {
     assert_config_error(
         &out,
         &[
-            "cluster.drive.0.target (line 5): expected onsite.i | hopping.k | u.i | v.k | mu, found \"x.0\"",
+            "cluster.drive.0.target (line 5): expected onsite.i | hopping.k | u.i | v.k | zeeman.i | mu, found \"x.0\"",
         ],
     );
 
@@ -897,6 +1166,46 @@ fn kanamori_table_is_accepted() {
     assert_eq!(stdout(&out), expected_summary("kanamori", "base", 2, "out"));
 }
 
+/// The listed pairs of `[kanamori]` (V8 of the v4 plan): `up_pair` and
+/// `j_pair` run, and a pair that is not two site-orbitals `a < b` of one
+/// site or listed twice is a configuration error.
+#[test]
+fn kanamori_pairs() {
+    let path = scratch(
+        "kanamori-pairs",
+        &format!(
+            "[kanamori]\nsites = 1\norbitals = 2\nu = [2.0, 2.0]\n\
+             up_pair = [{{ a = 0, b = 1, up = 1.2 }}]\nj_pair = [{{ a = 0, b = 1, j = 0.3 }}]\n\
+             mu = 1.0\n{SOLVER}"
+        ),
+    );
+    let out = dry(&["kanamori", path.as_str(), "--threads", "2"]);
+    assert_eq!(exit_code(&out), 0, "{}", text(&out));
+    assert_eq!(stdout(&out), expected_summary("kanamori", "base", 2, "out"));
+    // the order of the two site-orbitals
+    let path = scratch(
+        "kanamori-pairs-order",
+        &format!(
+            "[kanamori]\nsites = 1\norbitals = 2\nj_pair = [{{ a = 1, b = 0, j = 0.3 }}]\n{SOLVER}"
+        ),
+    );
+    let out = dry(&["kanamori", path.as_str()]);
+    assert_config_error(
+        &out,
+        &["kanamori.j_pair.0: expected two site-orbitals a < b of one site, found 1, 0"],
+    );
+    // listed twice
+    let path = scratch(
+        "kanamori-pairs-twice",
+        &format!(
+            "[kanamori]\nsites = 1\norbitals = 2\nup_pair = [{{ a = 0, b = 1, up = 0.7 }}, \
+             {{ a = 0, b = 1, up = 0.9 }}]\n{SOLVER}"
+        ),
+    );
+    let out = dry(&["kanamori", path.as_str()]);
+    assert_config_error(&out, &["kanamori.up_pair.1: the pair 0, 1 is listed twice"]);
+}
+
 #[test]
 fn kanamori_table_errors() {
     // the [cluster] table does not know the Kanamori lists
@@ -918,7 +1227,7 @@ fn kanamori_table_errors() {
     assert_config_error(
         &out,
         &[
-            "cluster.drive.0.target (line 5): expected onsite.i | hopping.k | u.i | v.k | mu, found \"j.0\"",
+            "cluster.drive.0.target (line 5): expected onsite.i | hopping.k | u.i | v.k | zeeman.i | mu, found \"j.0\"",
         ],
     );
     // the length of up
@@ -1161,8 +1470,209 @@ fn holstein_table_errors() {
     assert_config_error(
         &out,
         &[
-            "cluster.drive.0.target (line 3): expected onsite.i | hopping.k | u.i | v.k | mu, found \"g\"",
+            "cluster.drive.0.target (line 3): expected onsite.i | hopping.k | u.i | v.k | zeeman.i | mu, found \"g\"",
         ],
+    );
+}
+
+/// The Zeeman field (V9 of the v4 plan): the five model tables take
+/// `zeeman`; `[cluster]` and `[kanamori]` take the list with the drive
+/// target `zeeman.i`, the lattice tables a constant field with the bare
+/// target `zeeman` or the list with `zeeman.i`; the lengths and the forms
+/// of the key against its drive are configuration errors.
+#[test]
+fn zeeman_tables() {
+    // the cluster tables: the list and its drive target
+    for table in ["cluster", "kanamori"] {
+        let path = scratch(
+            &format!("{table}-zeeman"),
+            &format!(
+                "[{table}]\nsites = 2\nu = [1.0, 1.0]\nzeeman = [0.3, -0.1]\n\
+                 [[{table}.drive]]\ntarget = \"zeeman.1\"\nv1 = 0.5\nt0 = 0.0\n{SOLVER}"
+            ),
+        );
+        let out = dry(&[table, path.as_str()]);
+        assert_eq!(exit_code(&out), 0, "{}", text(&out));
+    }
+    // the lattice tables: a constant field with the bare target
+    for table in ["lattice", "holstein", "hubbard-holstein"] {
+        let path = scratch(
+            &format!("{table}-zeeman"),
+            &format!(
+                "[{table}]\nnk = [4]\nzeeman = 0.3\n[[{table}.drive]]\ntarget = \"zeeman\"\n\
+                 v1 = 0.6\nt0 = 0.0\n{SOLVER}"
+            ),
+        );
+        let out = dry(&[table, path.as_str()]);
+        assert_eq!(exit_code(&out), 0, "{}", text(&out));
+    }
+    // the length against `sites * orbitals`, and the bare target of a cluster table
+    let path = scratch(
+        "cluster-zeeman-length",
+        &format!("[cluster]\nsites = 2\nu = [1.0, 1.0]\nzeeman = [0.1]\n{SOLVER}"),
+    );
+    let out = dry(&["cluster", path.as_str()]);
+    assert_config_error(
+        &out,
+        &["cluster.zeeman (line 4): expected 2 entries, found 1"],
+    );
+    let path = scratch(
+        "cluster-zeeman-bare",
+        &format!("[cluster]\n[[cluster.drive]]\ntarget = \"zeeman\"\nv1 = 0.6\nt0 = 0.0\n{SOLVER}"),
+    );
+    let out = dry(&["cluster", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "cluster.drive.0.target (line 3): expected onsite.i | hopping.k | u.i | v.k | zeeman.i | mu, found \"zeeman\"",
+        ],
+    );
+    // the form of the key against the drive, and the length (one entry is
+    // the constant form), on a lattice table
+    let two_sites = "[lattice]\nbasis = [[0.0], [0.5]]\n";
+    for (name, body, message) in [
+        (
+            "lattice-zeeman-bare",
+            "zeeman = [0.3, -0.1]\nonsite = [0.0, 0.0]\n[[lattice.drive]]\ntarget = \"zeeman\"\nv1 = 0.6\nt0 = 0.0\n",
+            "lattice.drive.0: drive of zeeman needs a constant zeeman; drive zeeman.i for one site-orbital",
+        ),
+        (
+            "lattice-zeeman-entry",
+            "[[lattice.drive]]\ntarget = \"zeeman.0\"\nv1 = 0.6\nt0 = 0.0\n",
+            "lattice.drive.0: drive of zeeman.i needs one zeeman per site-orbital",
+        ),
+    ] {
+        let path = scratch(name, &format!("{two_sites}{body}{SOLVER}"));
+        let out = dry(&["lattice", path.as_str()]);
+        assert_config_error(&out, &[message]);
+    }
+    let path = scratch(
+        "lattice-zeeman-length",
+        &format!("{two_sites}zeeman = [0.1, 0.2, 0.3]\nonsite = [0.0, 0.0]\n{SOLVER}"),
+    );
+    let out = dry(&["lattice", path.as_str()]);
+    assert_config_error(
+        &out,
+        &["lattice.zeeman (line 3): expected 1 or 2 entries, found 3"],
+    );
+}
+
+/// The driven frequency (V8 of the v4 plan): `omega` drives every q
+/// point, `omega.i` one q point together with `omega.j` of `-q`, a
+/// self-inverse q point alone; a q point without its opposite and a
+/// frequency that is not positive after the drive are configuration
+/// errors, and the form of `omega` against the drive is the one of `g`.
+#[test]
+fn holstein_frequency_drive() {
+    // the frequency of every q point
+    let path = scratch(
+        "holstein-omega",
+        &format!(
+            "[holstein]\nnk = [4]\ng = 0.3\nomega = 1.0\n[[holstein.drive]]\ntarget = \"omega\"\n\
+             v1 = 0.8\nt0 = 0.0\n{SOLVER}"
+        ),
+    );
+    let out = dry(&["holstein", path.as_str(), "--threads", "2"]);
+    assert_eq!(exit_code(&out), 0, "{}", text(&out));
+    assert_eq!(
+        stdout(&out),
+        expected_summary_with("holstein", "base", 2, "out", "migdal")
+    );
+    // a pair of opposed q points alike (their frequencies are equal from
+    // the initial state on), and a self-inverse q point alone
+    let path = scratch(
+        "holstein-omega-pair",
+        &format!(
+            "[holstein]\nnk = [4]\ng = [0.3, 0.3, 0.3, 0.3]\nomega = [1.0, 1.1, 1.2, 1.1]\n\
+             [[holstein.drive]]\ntarget = \"omega.1\"\nv1 = 1.5\nt0 = 0.0\n\
+             [[holstein.drive]]\ntarget = \"omega.3\"\nv1 = 1.5\nt0 = 0.0\n{SOLVER}"
+        ),
+    );
+    let out = dry(&["holstein", path.as_str()]);
+    assert_eq!(exit_code(&out), 0, "{}", text(&out));
+    let path = scratch(
+        "holstein-omega-self-inverse",
+        &format!(
+            "[holstein]\nnk = [2]\nomega = [1.0, 1.1]\n[[holstein.drive]]\ntarget = \"omega.1\"\n\
+             v1 = 1.5\nt0 = 0.0\n{SOLVER}"
+        ),
+    );
+    let out = dry(&["holstein", path.as_str()]);
+    assert_eq!(exit_code(&out), 0, "{}", text(&out));
+    // a q point without its opposite: driven alone, or unequal from the
+    // initial state on
+    let path = scratch(
+        "holstein-omega-lone",
+        &format!(
+            "[holstein]\nnk = [4]\nomega = [1.0, 1.1, 1.2, 1.1]\n[[holstein.drive]]\n\
+             target = \"omega.1\"\nv1 = 1.5\nt0 = 0.0\n{SOLVER}"
+        ),
+    );
+    let out = dry(&["holstein", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "holstein.omega (line 3): omega at the q point 1 differs from the omega at the q point 3 (-q); drive omega, or omega.1 and omega.3 alike",
+        ],
+    );
+    let path = scratch(
+        "holstein-omega-unequal",
+        &format!("[holstein]\nnk = [4]\nomega = [1.0, 1.1, 1.2, 1.3]\n{SOLVER}"),
+    );
+    let out = dry(&["holstein", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "holstein.omega (line 3): omega at the q point 1 differs from the omega at the q point 3 (-q); drive omega, or omega.1 and omega.3 alike",
+        ],
+    );
+    // not positive after the drive
+    let path = scratch(
+        "holstein-omega-zero",
+        &format!(
+            "[holstein]\nnk = [2]\ng = 0.3\n[[holstein.drive]]\ntarget = \"omega\"\nv1 = 0.0\nt0 = 0.0\n{SOLVER}"
+        ),
+    );
+    let out = dry(&["holstein", path.as_str()]);
+    assert_config_error(
+        &out,
+        &["holstein.omega: omega at the q point 0 is 0, expected a positive frequency"],
+    );
+    // the form of omega against the drive, as for g
+    let path = scratch(
+        "holstein-omega-scalar",
+        &format!(
+            "[holstein]\nnk = [2]\ng = 0.3\n[[holstein.drive]]\ntarget = \"omega.0\"\nv1 = 1.5\nt0 = 0.0\n{SOLVER}"
+        ),
+    );
+    let out = dry(&["holstein", path.as_str()]);
+    assert_config_error(
+        &out,
+        &["holstein.drive.0: drive of omega.i needs one omega per q point"],
+    );
+    let path = scratch(
+        "holstein-omega-list",
+        &format!(
+            "[holstein]\nnk = [2]\ng = 0.3\nomega = [1.0, 1.1]\n[[holstein.drive]]\n\
+             target = \"omega\"\nv1 = 1.5\nt0 = 0.0\n{SOLVER}"
+        ),
+    );
+    let out = dry(&["holstein", path.as_str()]);
+    assert_config_error(
+        &out,
+        &["holstein.drive.0: drive of omega needs a constant omega; drive omega.i for one q point"],
+    );
+    let path = scratch(
+        "holstein-omega-beyond",
+        &format!(
+            "[holstein]\nnk = [2]\ng = 0.3\nomega = [1.0, 1.1]\n[[holstein.drive]]\n\
+             target = \"omega.2\"\nv1 = 1.5\nt0 = 0.0\n{SOLVER}"
+        ),
+    );
+    let out = dry(&["holstein", path.as_str()]);
+    assert_config_error(
+        &out,
+        &["holstein.drive.0: drive of omega.i beyond the entries of the table"],
     );
 }
 
@@ -1295,7 +1805,7 @@ fn unwritable_output_directory_is_a_run_failure() {
 
 /// The solver settings of the summary at their defaults, after the
 /// `solver.mode` line (V3a).
-const SOLVER_LINES: &str = "solver.method = fixpoint\nsolver.mats_tol = 1e-10\n\
+const SOLVER_LINES: &str = "solver.base = free\nsolver.method = fixpoint\nsolver.mats_tol = 1e-10\n\
                             solver.mats_max_iter = 200\nsolver.mix = 0.5\n\
                             solver.anderson = 5\nsolver.start_tol = 1e-10\n\
                             solver.start_max_iter = 100\nsolver.step_tol = 1e-10\n\
@@ -1362,7 +1872,7 @@ fn header(text: &str) -> String {
 
 /// V3a: the summary echoes the thirteen solver settings after
 /// `solver.mode`, with their effective values: the defaults, then values
-/// of the file.
+/// of the file; the line `solver.base` comes first (V7 of the v4 plan).
 #[test]
 fn summary_echoes_the_solver_settings() {
     let path = config("cluster-hf.toml");
@@ -1384,9 +1894,10 @@ fn summary_echoes_the_solver_settings() {
     );
     let out = dry(&["cluster", path.as_str()]);
     assert_eq!(exit_code(&out), 0, "{}", text(&out));
-    // the thirteen lines after `solver.mode`, the floats as `fmt_g17`
-    // prints them
+    // the fourteen lines after `solver.mode` (the base point, then the
+    // settings), the floats as `fmt_g17` print them
     let expected = [
+        "solver.base = free".to_string(),
         "solver.method = cg".to_string(),
         format!("solver.mats_tol = {}", fmt_g17(2e-11)),
         "solver.mats_max_iter = 200".to_string(),
@@ -1746,4 +2257,54 @@ fn option_value_may_follow_an_equals_sign() {
     assert_usage_error(&out, "--foo=1: unknown option");
     let out = dry(&["cluster", path.as_str(), "--dry-run=1"]);
     assert_usage_error(&out, "--dry-run=1: unknown option");
+}
+
+/// The key `tph-full` of `[kanamori]` (V10a of the v4 plan): the
+/// particle-hole ladder of the full antisymmetrized kernel. The run
+/// prints it in the summary and its two-particle output takes the channel
+/// `ph`; the `[cluster]` table refuses the key.
+#[test]
+fn tph_full_key() {
+    let dir = env::temp_dir().join(format!("feynman-cli-{}-tph-full", id()));
+    let _ = fs::remove_dir_all(&dir);
+    let path = scratch(
+        "tph-full",
+        &format!(
+            "[kanamori]\napproximation = \"tph-full\"\nsites = 1\norbitals = 2\n\
+             u = [1.0, 1.0]\nup = [0.6, 0.6]\nj = [0.3, 0.3]\nmu = 1.0\n\
+             [solver]\nnt = 10\nntau = 64\ntmax = 0.5\nbeta = 5.0\norder = 2\n\
+             [observables]\nlist = [\"two_particle\"]\n\
+             [observables.two_particle]\nt = [5]\nwindow = 2\nnfft = 64\n\
+             quantity = \"chi\"\nchannel = \"ph\"\n\
+             [output]\ndir = \"{}\"\n",
+            dir.display()
+        ),
+    );
+    let out = run(&["kanamori", path.as_str(), "--threads", "1"]);
+    assert_eq!(exit_code(&out), 0, "{}", text(&out));
+    let report = stdout(&out);
+    assert!(report.contains("approximation = tph-full\n"), "{report}");
+    assert!(
+        report.contains("observables.two_particle.channel = ph\n"),
+        "{report}"
+    );
+    let text = fs::read_to_string(dir.join("two_particle.txt")).unwrap();
+    assert_eq!(
+        text.lines().next(),
+        Some("# t quantity channel i j omega re im")
+    );
+    let _ = fs::remove_dir_all(&dir);
+
+    // the `[cluster]` table refuses the key
+    let path = scratch(
+        "tph-full-cluster",
+        &format!("[cluster]\napproximation = \"tph-full\"{SOLVER}\n"),
+    );
+    let out = dry(&["cluster", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "cluster.approximation (line 2): expected one of hf, 2b, gw, tpp, tph, flex, toa, found \"tph-full\"",
+        ],
+    );
 }

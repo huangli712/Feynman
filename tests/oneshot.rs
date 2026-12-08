@@ -25,7 +25,9 @@ use std::fs;
 
 use kadanoffbaym::complex::Complex;
 
-use feynman::driver::{LogEvent, Phase, SolverContext, Stage, solve_one_shot, solve_with_sigma};
+use feynman::driver::{
+    LogEvent, Phase, SolverContext, Stage, evaluate_one_shot, solve_one_shot, solve_with_sigma,
+};
 use feynman::greens::{GreenSet, KPointIdx};
 use feynman::model::{Cluster, Coupling, Drive, Lattice, Term};
 use feynman::observables::cell_particle_number;
@@ -394,7 +396,12 @@ fn s2_cluster_with_bonds() {
             cluster_approx(
                 &ring_bonds(
                     u_quench(s),
-                    vec![(0, 1, v), (1, 2, v), (2, 3, v), (0, 3, v)],
+                    vec![
+                        (0, 1, v.clone()),
+                        (1, 2, v.clone()),
+                        (2, 3, v.clone()),
+                        (0, 3, v),
+                    ],
                 ),
                 name,
                 NT,
@@ -526,6 +533,228 @@ fn s7_hubbard_holstein() {
         "hh",
         SECOND_ORDERS,
         &distances(&run.ctx(), &|| run.greens(), &make),
+    );
+}
+
+/// Case B1 (V7 of the v4 plan): the one evaluation on the self-consistent
+/// solution of the same approximation reproduces that solution. Returns
+/// the distances of the evaluation from the solution, of the two-time
+/// self-energy and of the output.
+fn own_base(
+    ctx: &SolverContext,
+    greens: &impl Fn() -> GreenSet,
+    make: &impl Fn(f64) -> Box<dyn SelfEnergy>,
+) -> (f64, f64) {
+    let mut sc = make(LAMBDA);
+    let (mut g_sc, mut sigma_sc) = (greens(), greens());
+    solve_with_sigma(sc.as_mut(), ctx, &mut g_sc, &mut sigma_sc, &mut |_| {}).unwrap();
+    let mut os = make(LAMBDA);
+    let (mut g, mut sigma) = (greens(), greens());
+    evaluate_one_shot(os.as_mut(), ctx, &g_sc, &mut g, &mut sigma, &mut |_| {}).unwrap();
+    (set_difference(&sigma, &sigma_sc), set_difference(&g, &g_sc))
+}
+
+/// The bound of case B1: `10` times the `residual_tol` of the helpers.
+const OWN: f64 = 1e-9;
+
+/// Reports and checks case B1 for the channels `names` of one run:
+/// `run` builds the approximation of a channel at the scale of `LAMBDA`.
+fn check_own_base(
+    case: &str,
+    run: &impl Fn(&str, f64) -> Box<dyn SelfEnergy>,
+    ctx: &SolverContext,
+    greens: &impl Fn() -> GreenSet,
+    names: &[&str],
+) {
+    for name in names {
+        let make = |s: f64| run(name, s);
+        let (ds, dg) = own_base(ctx, greens, &make);
+        eprintln!("B1.{case} {name}: |Sigma - Sigma_sc| {ds:.3e}; |G - G_sc| {dg:.3e}");
+        assert!(ds <= OWN, "B1.{case} {name}: Sigma {ds:.3e}");
+        assert!(dg <= OWN, "B1.{case} {name}: G {dg:.3e}");
+    }
+}
+
+/// Case B1.1: the ring of `N = 4` as a real-space cluster, the quench
+/// `U: 0.5 -> 1` scaled by `lambda`; HF, 2B, GW, TPP and TPH, and the
+/// Kanamori cluster with `khf` and `k2b`.
+#[test]
+fn b1_own_base_cluster() {
+    let run = Run::with_grid(
+        &ring_bonds(Coupling::constant(0.0), vec![]),
+        ORDER,
+        0.5,
+        NT,
+        NTAU,
+        5.0,
+        HSTEP,
+    );
+    let make =
+        |name: &str, s: f64| cluster_approx(&ring_bonds(u_quench(s), vec![]), name, NT, HSTEP);
+    check_own_base(
+        "1",
+        &make,
+        &run.ctx(),
+        &|| run.greens(),
+        &["hf", "2b", "gw", "tpp", "tph"],
+    );
+    let krun = Run::with_grid(&kanamori(0.0), ORDER, 0.5, NT, NTAU, 5.0, HSTEP);
+    let make = |name: &str, s: f64| cluster_approx(&kanamori(s), name, NT, HSTEP);
+    check_own_base("1", &make, &krun.ctx(), &|| krun.greens(), &["khf", "k2b"]);
+}
+
+/// Case B1.2: the same ring in momentum space; HF, 2B, GW, TPP and TPH,
+/// and HF and GW with the bond `V: 0.2 -> 0.4` scaled by `lambda`.
+#[test]
+fn b1_own_base_lattice() {
+    let run = LatticeRun::with_grid(
+        &ring_lattice(Coupling::constant(0.0), None),
+        ORDER,
+        0.5,
+        NT,
+        NTAU,
+        5.0,
+        HSTEP,
+    );
+    let make =
+        |name: &str, s: f64| lattice_approx(&ring_lattice(u_quench(s), None), name, NT, HSTEP);
+    check_own_base(
+        "2",
+        &make,
+        &run.ctx(),
+        &|| run.greens(),
+        &["hf", "2b", "gw", "tpp", "tph"],
+    );
+    let make = |name: &str, s: f64| {
+        lattice_approx(
+            &ring_lattice(u_quench(s), Some(quench(0.2 * s, 0.4 * s))),
+            name,
+            NT,
+            HSTEP,
+        )
+    };
+    check_own_base("2", &make, &run.ctx(), &|| run.greens(), &["hf", "gw"]);
+}
+
+/// Case B1.3: Migdal on the Holstein lattice (the quench `g: 0.2 -> 0.4`)
+/// and the Hubbard-Holstein combination of S7.
+#[test]
+fn b1_own_base_phonons() {
+    let lattice = ring(4, -1.0, Coupling::constant(0.0), 1.0);
+    let run = LatticeRun::with_grid(&lattice, ORDER, 0.5, NT, NTAU, 5.0, HSTEP);
+    let make = |_: &str, s: f64| {
+        let model = holstein(&lattice, vec![quench(0.2 * s, 0.4 * s); 4], vec![1.0; 4]);
+        Box::new(KPointMigdal::new(&model, NT, HSTEP)) as Box<dyn SelfEnergy>
+    };
+    check_own_base("3", &make, &run.ctx(), &|| run.greens(), &["migdal"]);
+    let run = LatticeRun::with_grid(
+        &ring(4, -1.0, Coupling::constant(0.0), 1.0),
+        ORDER,
+        0.5,
+        NT,
+        NTAU,
+        5.0,
+        HSTEP,
+    );
+    let make = |_: &str, s: f64| {
+        let lattice = ring(4, -1.0, Coupling::constant(0.5 * s), 1.0);
+        let model = holstein(&lattice, vec![quench(0.2 * s, 0.4 * s); 4], vec![1.0; 4]);
+        Box::new(KPointHubbardHolstein::new(&model, NT, HSTEP)) as Box<dyn SelfEnergy>
+    };
+    check_own_base("3", &make, &run.ctx(), &|| run.greens(), &["hh"]);
+}
+
+/// The distances of case B2 at the scales `1`, `1 / 2` and `1 / 4` of
+/// `lambda`: of the output and of the two-time self-energy of the one-shot
+/// second Born on the Hartree-Fock base point from the self-consistent
+/// second Born; `hf` and `born` build the two approximations at the scale.
+fn hf_base(
+    ctx: &SolverContext,
+    greens: &impl Fn() -> GreenSet,
+    hf: &impl Fn(f64) -> Box<dyn SelfEnergy>,
+    born: &impl Fn(f64) -> Box<dyn SelfEnergy>,
+) -> Distances {
+    let mut output = [0.0; 3];
+    let mut sigma = [0.0; 3];
+    for (i, s) in [1.0, 0.5, 0.25].into_iter().enumerate() {
+        let mut base = hf(s * LAMBDA);
+        let (mut g_hf, mut sigma_hf) = (greens(), greens());
+        solve_with_sigma(base.as_mut(), ctx, &mut g_hf, &mut sigma_hf, &mut |_| {}).unwrap();
+        let mut sc = born(s * LAMBDA);
+        let (mut g_sc, mut sigma_sc) = (greens(), greens());
+        solve_with_sigma(sc.as_mut(), ctx, &mut g_sc, &mut sigma_sc, &mut |_| {}).unwrap();
+        let mut os = born(s * LAMBDA);
+        let (mut g, mut sigma_os) = (greens(), greens());
+        evaluate_one_shot(os.as_mut(), ctx, &g_hf, &mut g, &mut sigma_os, &mut |_| {}).unwrap();
+        output[i] = set_distance(&g, &g_sc);
+        sigma[i] = set_distance(&sigma_os, &sigma_sc);
+    }
+    Distances {
+        zero: 0.0,
+        output,
+        sigma,
+    }
+}
+
+/// Reports case B2: the distances and their local exponents (the plan
+/// asks for the report alone); the distances decrease with the couplings.
+fn report_hf_base(name: &str, d: &Distances) {
+    let exponent = |x: [f64; 3]| ((x[1] / x[2]).log2(), (x[0] / x[1]).log2());
+    let (ge, gw) = exponent(d.output);
+    let (se, sw) = exponent(d.sigma);
+    eprintln!(
+        "B2 {name}: |G - G_sc| {:.3e} / {:.3e} / {:.3e}, exponent {ge:.3} (the wide pair {gw:.3}); |Sigma - Sigma_sc| {:.3e} / {:.3e} / {:.3e}, exponent {se:.3} (the wide pair {sw:.3})",
+        d.output[0], d.output[1], d.output[2], d.sigma[0], d.sigma[1], d.sigma[2]
+    );
+    assert!(
+        d.output[2] < d.output[1] && d.output[1] < d.output[0],
+        "B2 {name}: the distances of G do not decrease: {:?}",
+        d.output
+    );
+    assert!(
+        d.sigma[2] < d.sigma[1] && d.sigma[1] < d.sigma[0],
+        "B2 {name}: the distances of Sigma do not decrease: {:?}",
+        d.sigma
+    );
+}
+
+/// Case B2 (V7 of the v4 plan, reported alone): the one-shot second Born
+/// on the self-consistent Hartree-Fock trajectory against the
+/// self-consistent second Born, on the ring of `N = 4` as a cluster and in
+/// momentum space. The Hartree field of the base point is self-consistent,
+/// so the first difference of `G` leaves the order `U^2` of the free base
+/// point (S1).
+#[test]
+fn b2_hartree_fock_base_of_the_second_born() {
+    let run = Run::with_grid(
+        &ring_bonds(Coupling::constant(0.0), vec![]),
+        ORDER,
+        0.5,
+        NT,
+        NTAU,
+        5.0,
+        HSTEP,
+    );
+    let hf = |s: f64| cluster_approx(&ring_bonds(u_quench(s), vec![]), "hf", NT, HSTEP);
+    let born = |s: f64| cluster_approx(&ring_bonds(u_quench(s), vec![]), "2b", NT, HSTEP);
+    report_hf_base(
+        "cluster",
+        &hf_base(&run.ctx(), &|| run.greens(), &hf, &born),
+    );
+    let run = LatticeRun::with_grid(
+        &ring_lattice(Coupling::constant(0.0), None),
+        ORDER,
+        0.5,
+        NT,
+        NTAU,
+        5.0,
+        HSTEP,
+    );
+    let hf = |s: f64| lattice_approx(&ring_lattice(u_quench(s), None), "hf", NT, HSTEP);
+    let born = |s: f64| lattice_approx(&ring_lattice(u_quench(s), None), "2b", NT, HSTEP);
+    report_hf_base(
+        "lattice",
+        &hf_base(&run.ctx(), &|| run.greens(), &hf, &born),
     );
 }
 

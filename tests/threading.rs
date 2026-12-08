@@ -166,7 +166,7 @@ fn holstein(lattice: &Lattice) -> Holstein {
     Holstein::new(
         lattice.clone(),
         vec![Coupling::constant(0.3); n],
-        vec![1.0; n],
+        vec![Coupling::constant(1.0); n],
     )
     .unwrap()
 }

@@ -186,12 +186,7 @@ fn r3_rings_match_the_real_space_cluster() {
 /// by the Gregory weights of the solver.
 #[test]
 fn r1_pulse_free_propagation() {
-    let pulse = Pulse {
-        e0: 1.0,
-        omega: 6.0,
-        t0: 1.0,
-        width: 0.5,
-    };
+    let pulse = Pulse::new(1.0, 6.0, 1.0, 0.5);
     let lattice = ring(4, 1.0, Coupling::constant(0.0), 1.0).with_pulse(pulse);
     let order = if is_release() { 4 } else { 2 };
     let run = LatticeRun::new(&lattice, order, 0.5);
@@ -421,12 +416,7 @@ fn r4_two_dimensions_and_a_basis_match_the_cluster() {
 /// without the pulse, element by element, while `h_k(t)` is not.
 #[test]
 fn r5_the_phase_enters_the_dispersion_only() {
-    let pulse = Pulse {
-        e0: 1.0,
-        omega: 6.0,
-        t0: 1.0,
-        width: 0.5,
-    };
+    let pulse = Pulse::new(1.0, 6.0, 1.0, 0.5);
     let plain = ring(4, -1.0, quench_u(), 1.0);
     let pulsed = plain.clone().with_pulse(pulse);
     let (nt, hstep) = (5, 0.05);
@@ -752,7 +742,7 @@ fn r14_mu_shift_is_diagonal_and_physical() {
     let driven = ring_with(
         4,
         vec![Coupling::constant(0.0)],
-        u,
+        u.clone(),
         Coupling::driven(1.0, 1.3, Drive::step(0.0)),
     );
     // (ii) the same shift moved into the on-site energies, fixed mu: the
@@ -760,7 +750,7 @@ fn r14_mu_shift_is_diagonal_and_physical() {
     let shifted = ring_with(
         4,
         vec![Coupling::driven(0.0, -0.3, Drive::step(0.0))],
-        u,
+        u.clone(),
         Coupling::constant(1.0),
     );
     // (iii) no mu drive: the occupations agree with (i)
@@ -1168,9 +1158,9 @@ fn r16_two_orbitals_on_one_site_equal_two_single_orbital_sites() {
                 c: c(-0.3),
             },
         ],
-        vec![u; 2],
+        vec![u.clone(); 2],
         vec![],
-        mu,
+        mu.clone(),
     )
     .unwrap();
     let single = [(-0.3, -0.5), (0.4, -0.3)].map(|(eps, t)| {
@@ -1186,9 +1176,9 @@ fn r16_two_orbitals_on_one_site_equal_two_single_orbital_sites() {
                 r: vec![1],
                 c: c(t),
             }],
-            vec![u],
+            vec![u.clone()],
             vec![],
-            mu,
+            mu.clone(),
         )
         .unwrap()
     });

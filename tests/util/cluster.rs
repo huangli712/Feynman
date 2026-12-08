@@ -138,6 +138,7 @@ impl Run {
             mix,
             anderson: 5,
             mode: Solver::DEFAULT_MODE,
+            base: Solver::DEFAULT_BASE.to_string(),
             start_tol: 1e-13,
             start_max_iter: 200,
             // the corrector of a long run stalls at the round-off of the

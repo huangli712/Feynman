@@ -26,8 +26,8 @@ use feynman::sigma::{KPointMigdal, SelfEnergy};
 use feynman::driver::solve_with_sigma;
 use feynman::greens::cluster_index;
 use feynman::observables::{
-    cell_particle_number, interaction_energy, momentum_fluctuation, phonon_energy, phonon_number,
-    potential_energy, total_kinetic_energy,
+    cell_particle_number, interaction_energy, mode_energy_driven, momentum_fluctuation,
+    phonon_energy, phonon_number, potential_energy, total_kinetic_energy,
 };
 
 use crate::util::{Grid, Run};
@@ -102,8 +102,8 @@ pub struct LatticeRun {
     /// `h_k(t)` for the solvers, with the `-(mu(t) - mu0)` shift.
     pub h: HamiltonianSet,
 
-    /// The physical one-particle Hamiltonian of every k point, for the
-    /// kinetic energy and the current.
+    /// The physical one-particle Hamiltonian of every k point and spin
+    /// (`k` first), for the kinetic energy and the current.
     pub h_phys: Vec<TimeFunction>,
 
     /// The integrator of the solver order.
@@ -142,11 +142,12 @@ impl LatticeRun {
             n_orb: lattice.n_site_orbitals(),
         };
         let mu = lattice.mu(-1.0);
-        let h = HamiltonianSet::from_fn(&contour, layout, lattice.nk(), |c, k, _| {
-            lattice.hamiltonian(k, c, mu, &a_field)
+        let h = HamiltonianSet::from_fn(&contour, layout, lattice.nk(), |c, k, spin| {
+            lattice.hamiltonian(k, spin, c, mu, &a_field)
         });
         let h_phys = (0..lattice.nk())
-            .map(|k| lattice.one_particle(KPointIdx(k), &contour))
+            .flat_map(|k| (0..SPIN).map(move |spin| (k, spin)))
+            .map(|(k, spin)| lattice.one_particle(KPointIdx(k), spin, &contour))
             .collect();
         let solver = Solver {
             nt,
@@ -161,6 +162,7 @@ impl LatticeRun {
             mix,
             anderson: 5,
             mode: Solver::DEFAULT_MODE,
+            base: Solver::DEFAULT_BASE.to_string(),
             start_tol: 1e-13,
             start_max_iter: 200,
             step_tol: 1e-12,
@@ -444,9 +446,75 @@ pub fn fourier_to_cluster_general(run: &LatticeRun, g: &GreenSet) -> ContourGree
     out
 }
 
-/// The Holstein model of `lattice`: the couplings `g_q` and the
+/// The real-space functions of a ring of `n` cells with one site per
+/// cell and `n_orb` orbitals from its k-space functions `g` (one
+/// `n_orb x n_orb` block per spin): `F^{o o'}_{R R'} = (1 / N) sum_k
+/// e^{i k (R - R')} F_k^{o o'}`, component by component, on a dense
+/// block with the spin-orbital index `(cell * n_orb + o) * 2 + spin`,
+/// the layout of a cluster run of `n` sites with `n_orb` orbitals each
+/// (`fourier_to_cluster` is the case of one orbital).
+pub fn fourier_to_cluster_orbitals(run: &LatticeRun, g: &GreenSet) -> ContourGreen {
+    let lattice = &run.lattice;
+    assert_eq!(
+        lattice.n_sites(),
+        1,
+        "fourier_to_cluster_orbitals: one site per cell"
+    );
+    let (n, n_orb) = (lattice.nk(), lattice.n_orb());
+    let (nt, ntau) = (run.contour.nt as usize, run.contour.ntau as usize);
+    let d = SPIN * n * n_orb;
+    let contour = Contour::new(
+        nt as i64,
+        ntau as i64,
+        d as i64,
+        d as i64,
+        run.contour.tmax(),
+        run.contour.beta,
+    );
+    let mut out = ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO);
+    for k in 0..n {
+        let kv = lattice.k_point(KPointIdx(k));
+        for i in 0..n {
+            for j in 0..n {
+                let theta = kv[0] * (i as f64 - j as f64);
+                let phase = Complex::new(theta.cos(), theta.sin()).scale(1.0 / n as f64);
+                for spin in 0..SPIN {
+                    let gb = g.get(KPointIdx(k), spin);
+                    for o in 0..n_orb {
+                        for p in 0..n_orb {
+                            let pos = cluster_index(i, o, n_orb, spin) * d
+                                + cluster_index(j, p, n_orb, spin);
+                            for m in 0..=ntau {
+                                out.mat.block_mut(m)[pos] += phase * gb.mat.block(m)[o * n_orb + p];
+                            }
+                            for tstp in 0..=nt {
+                                for m in 0..=tstp {
+                                    let b = gb.ret.idx(tstp as i64, m as i64);
+                                    out.ret.block_mut(b)[pos] +=
+                                        phase * gb.ret.block(b)[o * n_orb + p];
+                                    let b = gb.less.idx(m as i64, tstp as i64);
+                                    out.less.block_mut(b)[pos] +=
+                                        phase * gb.less.block(b)[o * n_orb + p];
+                                }
+                                for m in 0..=ntau {
+                                    let b = gb.lmix.idx(tstp as i64, m as i64);
+                                    out.lmix.block_mut(b)[pos] +=
+                                        phase * gb.lmix.block(b)[o * n_orb + p];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The Holstein model of `lattice`: the couplings `g_q` and the constant
 /// frequencies `Omega_q`, one entry per q point.
 pub fn holstein(lattice: &Lattice, g: Vec<Coupling>, omega: Vec<f64>) -> Holstein {
+    let omega = omega.into_iter().map(Coupling::constant).collect();
     Holstein::new(lattice.clone(), g, omega).unwrap()
 }
 
@@ -497,7 +565,7 @@ pub fn phonon_series(run: &LatticeRun, g: &GreenSet, migdal: &KPointMigdal) -> P
     let nt = run.contour.nt;
     let (model, lattice) = (migdal.model(), &run.lattice);
     let (dt, weight) = (run.contour.tmax() / nt as f64, migdal.model().weight());
-    let omega: Vec<f64> = (0..model.nq()).map(|q| model.omega(q)).collect();
+    let omega: Vec<f64> = (0..model.nq()).map(|q| model.omega_initial(q)).collect();
     let mut s = PhononSeries {
         n: Vec::new(),
         x: Vec::new(),
@@ -513,19 +581,10 @@ pub fn phonon_series(run: &LatticeRun, g: &GreenSet, migdal: &KPointMigdal) -> P
         let x2: Vec<f64> = (0..omega.len())
             .map(|q| migdal.fluctuation_at(tstp, q))
             .collect();
-        let p2: Vec<f64> = (0..omega.len())
-            .map(|q| momentum_fluctuation(tstp, migdal.phonon_at(q), dt) / (omega[q] * omega[q]))
-            .collect();
         let t = tstp as f64 * dt;
-        // the second moments of the local oscillator
-        let (sx2, sp2) = (
-            x * x + weight * x2.iter().sum::<f64>(),
-            p * p + weight * p2.iter().sum::<f64>(),
-        );
         s.n.push(n);
         s.x.push(x);
         s.p.push(p);
-        s.n_ph.push(phonon_number(sx2, sp2));
         s.e0.push(total_kinetic_energy(tstp, lattice, g, &run.a_field, dt));
         s.e_ep.push(interaction_energy(
             model.g_at(0, t),
@@ -533,6 +592,37 @@ pub fn phonon_series(run: &LatticeRun, g: &GreenSet, migdal: &KPointMigdal) -> P
             n,
             migdal.interaction_correlation_at(tstp),
         ));
+        if model.omega_driven() {
+            // a driven frequency: the energy of every mode at the frequency
+            // of the step, `n + 1 / 2 = E / Omega (t)`, `x' = Omega_0 p`
+            let at: Vec<f64> = (0..model.nq()).map(|q| model.omega_at(q, t)).collect();
+            let modes: Vec<f64> = (0..model.nq())
+                .map(|q| {
+                    mode_energy_driven(
+                        x2[q],
+                        momentum_fluctuation(tstp, migdal.phonon_at(q), dt),
+                        omega[q],
+                        at[q],
+                    )
+                })
+                .collect();
+            let coherent = mode_energy_driven(x * x, (omega[0] * p).powi(2), omega[0], at[0]);
+            s.n_ph.push(
+                coherent / at[0] + weight * modes.iter().zip(&at).map(|(e, w)| e / w).sum::<f64>()
+                    - 0.5,
+            );
+            s.e_ph.push(coherent + weight * modes.iter().sum::<f64>());
+            continue;
+        }
+        let p2: Vec<f64> = (0..omega.len())
+            .map(|q| momentum_fluctuation(tstp, migdal.phonon_at(q), dt) / (omega[q] * omega[q]))
+            .collect();
+        // the second moments of the local oscillator
+        let (sx2, sp2) = (
+            x * x + weight * x2.iter().sum::<f64>(),
+            p * p + weight * p2.iter().sum::<f64>(),
+        );
+        s.n_ph.push(phonon_number(sx2, sp2));
         s.e_ph
             .push(phonon_energy(omega[0], x, p, &omega, weight, &x2, &p2));
     }
@@ -579,7 +669,7 @@ pub fn ring_bonds_cluster(n: usize, t: f64, u: Coupling, v: Coupling, mu: f64) -
     let mut bonds = Vec::new();
     for i in 0..n - 1 {
         hopping.push((i, i + 1, constant(t)));
-        bonds.push((i, i + 1, v));
+        bonds.push((i, i + 1, v.clone()));
     }
     hopping.push((0, n - 1, constant(t)));
     bonds.push((0, n - 1, v));
@@ -658,8 +748,8 @@ pub fn ring_two_bonds_cluster(
     let mut bonds = Vec::new();
     for i in 0..n {
         hopping.push((i, (i + 1) % n, constant(t)));
-        bonds.push((i, (i + 1) % n, v));
-        bonds.push((i, (i + 2) % n, w));
+        bonds.push((i, (i + 1) % n, v.clone()));
+        bonds.push((i, (i + 2) % n, w.clone()));
     }
     Cluster::new(
         n,
