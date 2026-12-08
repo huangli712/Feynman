@@ -18,10 +18,13 @@
 //! instantaneous fields and the bubble-like quantities of all k points
 //! from one snapshot of `G`, then the auxiliary quantities, and only
 //! then `Sigma`; `G` is updated after all of `Sigma` is written. An
-//! auxiliary solve that does not meet its residual tolerance is an
-//! error, and nothing is written in that case.
+//! auxiliary Matsubara solve whose residual stays above `residual_tol`
+//! after the solves of `solve_vie2_mat` is a `SolveError`: the driver
+//! turns it into `DriverError::Inner`, the run stops and no output is
+//! written.
 //!
 
+mod auxiliary;
 mod born2;
 mod core;
 mod cross;
@@ -49,6 +52,7 @@ mod toa;
 mod tph;
 mod tpp;
 
+pub use auxiliary::{AuxBasis, AuxChannel, AuxQuantity, Auxiliary};
 pub use born2::SecondBorn;
 pub use core::SelfEnergy;
 pub use cross::Cross;
@@ -71,3 +75,5 @@ pub use migdal::KPointMigdal;
 pub use toa::Toa;
 pub use tph::TMatrixPH;
 pub use tpp::TMatrixPP;
+
+pub use auxiliary::channel_pair;

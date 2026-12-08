@@ -16,12 +16,11 @@
 //!
 //! Every k point stores either one dense `2 n_orb x 2 n_orb` block with the
 //! spin-orbital index `2 * orb + spin`, or one `n_orb x n_orb` block per
-//! spin channel. The per-spin layout is kept iff the Hamiltonian, the
-//! drive and the interaction vertices have no spin-flip terms, the
-//! initial state is block diagonal in spin, and the self-energy mapping of
-//! the approximation maps block-diagonal functions to block-diagonal
-//! functions (`spin_layout`). A real-space cluster always uses the dense
-//! layout with the index `(site * n_orb + orb) * 2 + spin`.
+//! spin channel. The layout is fixed by the representation: a real-space
+//! cluster takes the dense layout with the index
+//! `(site * n_orb + orb) * 2 + spin`, a lattice in momentum space one
+//! block per spin; spin-flip terms are outside the scope (PLAN.md
+//! section 2.1).
 //!
 
 use kadanoffbaym::complex::Complex;
@@ -97,13 +96,20 @@ impl MomentumGrid {
 
     /// The multi-index of `idx`, `0`-based along every axis.
     pub fn multi(&self, idx: KPointIdx) -> Vec<i64> {
-        let mut flat = idx.0;
         let mut multi = vec![0i64; self.dims.len()];
-        for (n, m) in self.dims.iter().rev().zip(multi.iter_mut().rev()) {
+        self.multi_into(idx, &mut multi);
+        multi
+    }
+
+    /// The multi-index of `idx` written into `out`, one entry per axis,
+    /// without a buffer of its own.
+    pub fn multi_into(&self, idx: KPointIdx, out: &mut [i64]) {
+        assert_eq!(out.len(), self.dims.len(), "MomentumGrid: rank mismatch");
+        let mut flat = idx.0;
+        for (n, m) in self.dims.iter().rev().zip(out.iter_mut().rev()) {
             *m = (flat % n) as i64;
             flat /= n;
         }
-        multi
     }
 
     /// The k point of `multi`; every component is wrapped into its axis.
@@ -116,15 +122,23 @@ impl MomentumGrid {
         KPointIdx(flat)
     }
 
-    /// The k point `k - q`, componentwise modulo the grid.
+    /// The k point `k - q`, componentwise modulo the grid, from the flat
+    /// indices without a buffer.
     pub fn difference(&self, k: KPointIdx, q: QPointIdx) -> KPointIdx {
-        let minus: Vec<i64> = self
-            .multi(k)
-            .iter()
-            .zip(self.multi(q.as_k()))
-            .map(|(a, b)| a - b)
-            .collect();
-        self.index(&minus)
+        let mut flat = 0usize;
+        let (mut fk, mut fq, mut stride) = (k.0, q.0, 1usize);
+        for &n in self.dims.iter().rev() {
+            let (mk, mq) = (fk % n, fq % n);
+            (fk, fq) = (fk / n, fq / n);
+            flat += ((mk + n - mq) % n) * stride;
+            stride *= n;
+        }
+        KPointIdx(flat)
+    }
+
+    /// The k point `- q`, componentwise modulo the grid.
+    pub fn opposite(&self, q: QPointIdx) -> KPointIdx {
+        self.difference(KPointIdx(0), q)
     }
 }
 
@@ -182,28 +196,6 @@ impl SpinLayout {
         assert!(spin < SPIN, "SpinLayout: spin is 0 or 1, got {spin}");
         SPIN * orb + spin
     }
-}
-
-/// The facts about a model and its approximation that decide whether the
-/// spin channels stay decoupled.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct SpinStructure {
-    /// `h_k(t)` has no spin-flip term at any time step, the Matsubara
-    /// slot included.
-    pub hamiltonian_diagonal: bool,
-
-    /// The drive (`A(t)`, `mu(t)`, ramps) has no spin-flip term.
-    pub drive_diagonal: bool,
-
-    /// The interaction vertices have no spin-flip or pair term.
-    pub vertex_diagonal: bool,
-
-    /// The initial state is block diagonal in spin.
-    pub initial_diagonal: bool,
-
-    /// The self-energy mapping of the approximation maps block-diagonal
-    /// functions to block-diagonal functions.
-    pub self_energy_diagonal: bool,
 }
 
 /// One item `T` per block of every k point, k-major: the items of k point
@@ -349,28 +341,6 @@ pub const fn cluster_index(site: usize, orb: usize, n_orb: usize, spin: usize) -
     (site * n_orb + orb) * SPIN + spin
 }
 
-/// The layout of every k point: `Diagonal` iff all facts of `structure`
-/// hold, `Dense` otherwise (PLAN.md section 2.1).
-pub fn spin_layout(structure: &SpinStructure, n_orb: usize) -> SpinLayout {
-    let SpinStructure {
-        hamiltonian_diagonal,
-        drive_diagonal,
-        vertex_diagonal,
-        initial_diagonal,
-        self_energy_diagonal,
-    } = *structure;
-    if hamiltonian_diagonal
-        && drive_diagonal
-        && vertex_diagonal
-        && initial_diagonal
-        && self_energy_diagonal
-    {
-        SpinLayout::Diagonal { n_orb }
-    } else {
-        SpinLayout::Dense { n_orb }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,48 +401,6 @@ mod tests {
         assert_eq!((f.size1, f.size2), (6, 6));
         assert_eq!(f.nt, 10);
         assert_eq!(f.block(7)[0], Complex::ONE);
-    }
-
-    /// The layout stays diagonal only while all five facts hold.
-    #[test]
-    fn spin_layout_requires_every_fact() {
-        let all = SpinStructure {
-            hamiltonian_diagonal: true,
-            drive_diagonal: true,
-            vertex_diagonal: true,
-            initial_diagonal: true,
-            self_energy_diagonal: true,
-        };
-        assert_eq!(spin_layout(&all, 2), SpinLayout::Diagonal { n_orb: 2 });
-        let facts = [
-            SpinStructure {
-                hamiltonian_diagonal: false,
-                ..all
-            },
-            SpinStructure {
-                drive_diagonal: false,
-                ..all
-            },
-            SpinStructure {
-                vertex_diagonal: false,
-                ..all
-            },
-            SpinStructure {
-                initial_diagonal: false,
-                ..all
-            },
-            SpinStructure {
-                self_energy_diagonal: false,
-                ..all
-            },
-        ];
-        for structure in facts {
-            assert_eq!(spin_layout(&structure, 2), SpinLayout::Dense { n_orb: 2 });
-        }
-        assert_eq!(
-            spin_layout(&SpinStructure::default(), 1),
-            SpinLayout::Dense { n_orb: 1 }
-        );
     }
 
     /// Multi-indices round-trip, wrap into the grid, and the difference

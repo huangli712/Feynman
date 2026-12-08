@@ -66,17 +66,19 @@ use crate::driver::SolverContext;
 use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
 use crate::kernels::Pair;
 use crate::model::{Coupling, Lattice};
-use crate::sigma::SolveError;
 use crate::sigma::kpoint_hf::Core;
 use crate::sigma::kpoint_ladder::{Channel, Solve};
+use crate::sigma::{AuxBasis, AuxChannel, Auxiliary, SolveError};
 
 use crate::greens::SPIN;
 
-use crate::driver::{for_chunks, for_chunks_with, n_chunks};
+use crate::driver::{for_chunks, n_chunks, try_for_chunks_with};
 use crate::kernels::{bubble1_step, bubble2_lines_step, clear_step};
 use crate::model::index;
 use crate::sigma::kpoint_hf::{check_layout, instantaneous};
 use crate::sigma::kpoint_ladder::solve;
+
+use crate::sigma::channel_pair;
 use crate::sigma::ladder::{kernels, screen};
 
 /// The phase `exp(i k . e)` of the vector `k` along the exponent `e`.
@@ -293,6 +295,22 @@ impl Types {
     /// The number of types, the block size of the channel.
     fn len(&self) -> usize {
         self.types.len()
+    }
+
+    /// The basis of the indices of a block of the types (V6e of the v4
+    /// plan): the label `(a, s; b, t; r)` of every pair type, the
+    /// site-orbitals and the spins of its two members and the cell vector
+    /// of the second one.
+    fn aux_basis(&self) -> AuxBasis {
+        AuxBasis::Pairs(
+            self.types
+                .iter()
+                .map(|t| {
+                    let r: Vec<String> = t.d.iter().map(|x| format!("{x}")).collect();
+                    format!("({},{};{},{};{})", t.a, t.s, t.b, t.t, r.join(","))
+                })
+                .collect(),
+        )
     }
 
     /// The rung per step record (the library steps `0..=nt`, then the
@@ -578,7 +596,9 @@ impl Workspace {
     /// The bubble and the kernel of the steps `tstps` and the solve of
     /// the stage, then the screened ladder of the steps, for every k
     /// point in parallel (the start-up block builds `0..=k` and screens
-    /// all of them; a propagation step does both for its step alone).
+    /// all of them; a propagation step does both for its step alone). On
+    /// the Matsubara stage every solve is repeated until its residual meets
+    /// `residual_tol` (`solve_vie2_mat`).
     #[allow(clippy::too_many_arguments)]
     fn channels(
         &mut self,
@@ -588,7 +608,7 @@ impl Workspace {
         core: &Core,
         groups: &[Group],
         rung: &[DenseMat],
-    ) {
+    ) -> Result<(), SolveError> {
         let Workspace {
             source,
             kernel,
@@ -608,19 +628,24 @@ impl Workspace {
             .zip(solution.as_mut_slice())
             .zip(screened.as_mut_slice())
             .collect();
-        for_chunks_with(threads, &mut blocks, vie2, |q0, chunk, vie2| {
+        let tol = ctx.solver.residual_tol;
+        try_for_chunks_with(threads, &mut blocks, vie2, |q0, chunk, vie2| {
             for (offset, ((((b, f), fcc), t), w)) in chunk.iter_mut().enumerate() {
                 let q = q0 + offset;
                 for tstp in tstps.clone() {
                     bubble(tstp, core, groups, cell, b, q);
                     kernels(tstp, b, rung, 1.0, f, fcc);
                 }
-                solve(*tstps.end(), ctx, stage, t, f, fcc, b, vie2);
+                solve(*tstps.end(), ctx, stage, t, f, fcc, b, vie2).map_err(|failure| {
+                    SolveError::residual(format!("T (q = {q})"), failure, tol)
+                })?;
                 for tstp in tstps.clone() {
                     screen(tstp, t, rung, w);
                 }
             }
-        });
+            Ok(())
+        })?;
+        Ok(())
     }
 }
 
@@ -737,6 +762,9 @@ pub(crate) struct PairLadder {
     /// The groups of the self-energy, per spin of the external line.
     closings: [Vec<Group>; SPIN],
 
+    /// The pair types, the basis of the indices of a block.
+    types: Types,
+
     /// The bosonic sets; allocated at the first entry.
     workspace: Option<Workspace>,
 
@@ -746,6 +774,34 @@ pub(crate) struct PairLadder {
 }
 
 impl PairLadder {
+    /// The auxiliary blocks of the solved ladder (V6e of the v4 plan):
+    /// `chi`, the solution, and `screened`, of every q point on the pair
+    /// types; the spin is part of a pair type.
+    pub(crate) fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+        let Some(ws) = self.workspace.as_ref() else {
+            return Vec::new();
+        };
+        let channel = match self.channel {
+            Channel::Pair => AuxChannel::Pair,
+            Channel::Hole => AuxChannel::Hole,
+        };
+        ws.solution
+            .as_slice()
+            .iter()
+            .zip(ws.screened.as_slice())
+            .enumerate()
+            .flat_map(|(q, (solution, screened))| {
+                channel_pair(
+                    channel,
+                    Some(q),
+                    None,
+                    self.types.aux_basis(),
+                    solution,
+                    screened,
+                )
+            })
+            .collect()
+    }
     /// The ladder of `channel` for `lattice` on a grid with `nt`
     /// real-time steps of `hstep`.
     pub(crate) fn new(
@@ -780,6 +836,7 @@ impl PairLadder {
             rung,
             bubbles: bubbles(&types),
             closings: closings(&types),
+            types,
             workspace: None,
             sigma_h: vec![
                 vec![DenseMat::zeros(lattice.n_site_orbitals()); SPIN * lattice.nk()];
@@ -833,7 +890,7 @@ impl PairLadder {
         for tstp in tstps.clone() {
             core.cell_periodic_step(tstp, threads, g, &mut ws.cell);
         }
-        ws.channels(tstps.clone(), stage, ctx, core, bubbles, rung);
+        ws.channels(tstps.clone(), stage, ctx, core, bubbles, rung)?;
         for tstp in tstps {
             close(
                 tstp,

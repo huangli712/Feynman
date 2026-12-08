@@ -58,6 +58,7 @@ use kadanoffbaym::types::ContourGreen;
 
 use crate::kernels::Pair;
 use crate::model::{BareVertex, Cluster};
+use crate::sigma::AuxBasis;
 
 use crate::greens::SPIN;
 
@@ -208,6 +209,10 @@ pub(crate) struct PairLists {
     /// parity of the particle-particle channel; empty in the
     /// particle-hole channel.
     pub minus: Vec<Pair>,
+
+    /// The pairs of the basis in their order, `(a, b)` of spin-orbitals:
+    /// the labels of the indices of a block of the basis.
+    pub pairs: Vec<(usize, usize)>,
 }
 
 impl PairLists {
@@ -294,7 +299,19 @@ impl PairLists {
             exchange,
             plus,
             minus,
+            pairs: basis.pairs().to_vec(),
         }
+    }
+
+    /// The basis of the indices of a block of the lists: the labels of
+    /// the pairs (V6e of the v4 plan).
+    pub fn aux_basis(&self) -> AuxBasis {
+        AuxBasis::Pairs(
+            self.pairs
+                .iter()
+                .map(|&(a, b)| format!("({a},{b})"))
+                .collect(),
+        )
     }
 }
 

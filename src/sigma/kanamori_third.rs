@@ -42,7 +42,7 @@ use crate::sigma::kanamori_ladder::{KanamoriTPHFull, KanamoriTPP};
 use crate::sigma::ladder::{HartreeFock, screen};
 use crate::sigma::pairs::{self, Channel, PairBasis, PairLists};
 use crate::sigma::toa::{Blocks, accumulate, rung as second_rung, truncate};
-use crate::sigma::{SelfEnergy, SolveError};
+use crate::sigma::{AuxChannel, Auxiliary, SelfEnergy, SolveError};
 
 /// The channel of a truncated ladder of the Kanamori vertex.
 #[derive(Clone, Copy)]
@@ -181,6 +181,16 @@ impl KanamoriTruncated {
 }
 
 impl SelfEnergy for KanamoriTruncated {
+    fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+        let Some(blocks) = self.blocks.as_ref() else {
+            return Vec::new();
+        };
+        let channel = match self.chain {
+            Chain::Pair => AuxChannel::Pair,
+            Chain::Hole => AuxChannel::Hole,
+        };
+        Vec::from(blocks.auxiliaries(channel, self.lists.aux_basis()))
+    }
     fn name(&self) -> &'static str {
         self.chain.name()
     }
@@ -325,6 +335,12 @@ impl<P: SelfEnergy, H: SelfEnergy> Combined<P, H> {
 }
 
 impl<P: SelfEnergy, H: SelfEnergy> SelfEnergy for Combined<P, H> {
+    fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+        // the two chains; the second Born part keeps none
+        let mut out = self.pp.auxiliaries();
+        out.extend(self.ph.auxiliaries());
+        out
+    }
     fn name(&self) -> &'static str {
         self.name
     }
@@ -414,6 +430,9 @@ impl KanamoriToa {
 }
 
 impl SelfEnergy for KanamoriToa {
+    fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+        self.0.auxiliaries()
+    }
     fn name(&self) -> &'static str {
         self.0.name()
     }
@@ -495,6 +514,9 @@ impl KanamoriFlex {
 }
 
 impl SelfEnergy for KanamoriFlex {
+    fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+        self.0.auxiliaries()
+    }
     fn name(&self) -> &'static str {
         self.0.name()
     }

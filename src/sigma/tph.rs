@@ -53,7 +53,7 @@ use crate::kernels::Pair;
 use crate::model::{Cluster, Vertex};
 use crate::sigma::ladder::{HartreeFock, LadderCore};
 use crate::sigma::pairs::{Channel, PairBasis, PairLists};
-use crate::sigma::{SelfEnergy, SolveError};
+use crate::sigma::{AuxBasis, AuxChannel, Auxiliary, SelfEnergy, SolveError};
 
 use crate::greens::SPIN;
 
@@ -164,6 +164,18 @@ impl TMatrixPH {
 }
 
 impl SelfEnergy for TMatrixPH {
+    fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+        let Some(ws) = self.core.workspace.as_ref() else {
+            return Vec::new();
+        };
+        // the pair basis of a cluster with a bond `V`, the spin-orbitals
+        // otherwise
+        let basis = match &self.pair {
+            Some(lists) => lists.aux_basis(),
+            None => AuxBasis::SpinOrbital,
+        };
+        Vec::from(ws.auxiliaries(AuxChannel::Hole, basis))
+    }
     fn name(&self) -> &'static str {
         "TPH"
     }
@@ -344,6 +356,8 @@ mod tests {
             step_max_iter: 200,
             step_mix: 1.0,
             residual_tol: 1e-10,
+            residual_stride: 1,
+            step_anderson: 0,
         };
         (contour, Integrator::new(2), solver)
     }

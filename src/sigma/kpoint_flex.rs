@@ -41,7 +41,9 @@ use crate::driver::SolverContext;
 use crate::greens::{GreenSet, HamiltonianSet};
 use crate::model::Lattice;
 use crate::sigma::toa::{accumulate, copy_at};
-use crate::sigma::{KPointGW, KPointSecondBorn, KPointTPH, KPointTPP, SelfEnergy, SolveError};
+use crate::sigma::{
+    Auxiliary, KPointGW, KPointSecondBorn, KPointTPH, KPointTPP, SelfEnergy, SolveError,
+};
 
 /// The FLEX approximation of the lattice: the four component
 /// approximations and the scratch buffers of the combination, allocated
@@ -149,6 +151,14 @@ impl KPointFlex {
 }
 
 impl SelfEnergy for KPointFlex {
+    fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+        // the two GW channels, the screened `W` and the two ladders; the
+        // second Born part keeps none
+        let mut out = self.gw.auxiliaries();
+        out.extend(self.tpp.auxiliaries());
+        out.extend(self.tph.auxiliaries());
+        out
+    }
     fn name(&self) -> &'static str {
         "flex (k)"
     }
@@ -277,6 +287,8 @@ mod tests {
             step_max_iter: 200,
             step_mix: 1.0,
             residual_tol: 1e-10,
+            residual_stride: 1,
+            step_anderson: 0,
         };
         (contour, h, Integrator::new(2), solver)
     }

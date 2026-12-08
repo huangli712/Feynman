@@ -371,6 +371,7 @@ pub fn read_cluster(
         check_targets(
             drives,
             path,
+            sites.unwrap_or(1) * orbitals.unwrap_or(1),
             onsite.as_deref(),
             u.as_deref(),
             up.as_deref(),
@@ -414,11 +415,15 @@ pub fn read_cluster(
     })
 }
 
-/// Checks the targets of the drives against the arrays of the table.
+/// Checks the targets of the drives against the arrays of the table. A
+/// table the file does not give (`onsite`, `u`, `up`, `j`) takes `n` zero
+/// entries: a drive of one of them is valid within `n`; a drive of
+/// `hopping` or `v` needs the table.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn check_targets(
     drives: &[DriveSpec],
     path: &str,
+    n: usize,
     onsite: Option<&[f64]>,
     u: Option<&[f64]>,
     up: Option<&[f64]>,
@@ -429,24 +434,31 @@ pub(crate) fn check_targets(
 ) {
     for (k, drive) in drives.iter().enumerate() {
         let key_path = join_path(&join_path(path, "drive"), &k.to_string());
-        let out = match drive.target {
-            Target::Onsite(i) => onsite.is_some_and(|x| i >= x.len()),
-            Target::U(i) => u.is_some_and(|x| i >= x.len()),
-            Target::Up(i) => up.is_some_and(|x| i >= x.len()),
-            Target::J(i) => j.is_some_and(|x| i >= x.len()),
-            Target::Hopping(k) => hopping.is_some_and(|x| k >= x.len()),
-            Target::V(k) => v.is_some_and(|x| k >= x.len()),
-            Target::Mu | Target::G(_) => false,
+        // the key of the table the target refers to, and whether the
+        // entry exists: `None` when a table without a default is not given
+        let (key, found) = match drive.target {
+            Target::Onsite(i) => ("onsite", Some(onsite.map_or(i < n, |x| i < x.len()))),
+            Target::U(i) => ("u", Some(u.map_or(i < n, |x| i < x.len()))),
+            Target::Up(i) => ("up", Some(up.map_or(i < n, |x| i < x.len()))),
+            Target::J(i) => ("j", Some(j.map_or(i < n, |x| i < x.len()))),
+            Target::Hopping(k) => ("hopping", hopping.map(|x| k < x.len())),
+            Target::V(k) => ("v", v.map(|x| k < x.len())),
+            Target::Mu | Target::G(_) => continue,
         };
-        if out {
-            diags.push(Diag::nowhere(
-                &key_path,
+        let message = match found {
+            Some(true) => continue,
+            None => {
                 format!(
-                    "drive of {} beyond the entries of the table",
+                    "drive of {}: the table `{key}` is not given",
                     drive.target.name()
-                ),
-            ));
-        }
+                )
+            }
+            Some(false) => format!(
+                "drive of {} beyond the entries of the table",
+                drive.target.name()
+            ),
+        };
+        diags.push(Diag::nowhere(&key_path, message));
     }
 }
 
@@ -1100,6 +1112,37 @@ mod tests {
         );
         assert!(Target::parse("onsite.1") == Some(Target::Onsite(1)));
         assert_eq!(Target::V(3).name(), "v.3");
+    }
+
+    /// A table the file does not give takes `n` zero entries: a drive of
+    /// `u.0` of a one-site cluster without `u` is valid and one of `u.1`
+    /// is beyond the entries; a drive of `hopping.0` without `hopping` is
+    /// reported with the missing table.
+    #[test]
+    fn drive_of_a_table_that_is_not_given() {
+        let head = "[cluster]\nsites = 1\nmu = 0\n";
+        let (spec, diags) = read_spec(&format!(
+            "{head}[[cluster.drive]]\ntarget = \"u.0\"\nv1 = 1.0\nt0 = 0.0\n"
+        ));
+        assert!(diags.is_empty(), "{diags:?}");
+        assert_eq!(spec.unwrap().drives.len(), 1);
+        let (_, diags) = read_spec(&format!(
+            "{head}[[cluster.drive]]\ntarget = \"u.1\"\nv1 = 1.0\nt0 = 0.0\n"
+        ));
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.path == "cluster.drive.0" && d.message.contains("beyond")),
+            "{diags:?}"
+        );
+        let (_, diags) = read_spec(&format!(
+            "{head}[[cluster.drive]]\ntarget = \"hopping.0\"\nv1 = 1.0\nt0 = 0.0\n"
+        ));
+        assert!(
+            diags.iter().any(|d| d.path == "cluster.drive.0"
+                && d.message.contains("the table `hopping` is not given")),
+            "{diags:?}"
+        );
     }
 
     /// A partial instance (a profile) is validated on its own keys and

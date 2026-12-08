@@ -40,14 +40,14 @@ use kadanoffbaym::dyson::{dyson_mat, dyson_start, dyson_timestep_ws};
 use kadanoffbaym::equilibrium::from_mat_k;
 use kadanoffbaym::math::extrapolate_timestep;
 
-use crate::driver::{DriverError, LogEvent, Phase, SolverContext, Stage};
+use crate::driver::{Diagnostics, DriverError, LogEvent, Phase, Rows, SolverContext, Stage};
 use crate::greens::{GreenSet, HamiltonianSet};
 use crate::sigma::SelfEnergy;
 
-use crate::driver::{KB_MATSUBARA, MATSUBARA_CG_TOL};
+use crate::driver::{KB_MATSUBARA, MATSUBARA_CG_TOL, RESIDUAL_STEP};
 
-use crate::driver::solve::{copy_hamiltonian_at, inner, iteration};
-use crate::driver::{for_chunks, for_chunks_zip, library_step};
+use crate::driver::solve::{copy_hamiltonian_at, equation_event, inner, iteration};
+use crate::driver::{equation_residual, for_chunks, for_chunks_zip, library_step};
 
 /// The library step up to which `from_mat_k` initializes the start-up
 /// block: it needs `nt` larger than its argument.
@@ -140,6 +140,22 @@ pub fn solve_one_shot(
     g0: &mut GreenSet,
     g: &mut GreenSet,
     sigma: &mut GreenSet,
+    log: &mut impl FnMut(&LogEvent),
+) -> Result<(), DriverError> {
+    solve_one_shot_diagnostics(approx, ctx, g0, g, sigma, Diagnostics::default(), log)
+}
+
+/// Runs the one-shot mode for `approx` on the grid of `ctx`, as
+/// `solve_one_shot`; under the diagnostics `diagnostics` the equation
+/// residual of every tenth propagation step and of the last one is
+/// reported through `log` as well.
+pub fn solve_one_shot_diagnostics(
+    approx: &mut dyn SelfEnergy,
+    ctx: &SolverContext,
+    g0: &mut GreenSet,
+    g: &mut GreenSet,
+    sigma: &mut GreenSet,
+    diagnostics: Diagnostics,
     log: &mut impl FnMut(&LogEvent),
 ) -> Result<(), DriverError> {
     solve_free(ctx, g0);
@@ -258,6 +274,16 @@ pub fn solve_one_shot(
             },
         );
         log(&iteration(Stage::Propagate, kb, tstp, t, 0, f64::NAN));
+        // the equation residual of the step, every tenth step and the
+        // last one, under the diagnostics
+        if diagnostics.on && (tstp % RESIDUAL_STEP == 0 || tstp == nt) {
+            log(&equation_event(
+                kb,
+                tstp,
+                t,
+                equation_residual(ctx, Rows::Step(tstp), g, sigma, &h_eff),
+            ));
+        }
     }
     Ok(())
 }
@@ -313,6 +339,8 @@ mod tests {
                 step_max_iter: 200,
                 step_mix: 1.0,
                 residual_tol: 1e-10,
+                residual_stride: 1,
+                step_anderson: 0,
             };
             Atom {
                 contour,

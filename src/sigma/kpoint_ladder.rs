@@ -55,26 +55,27 @@ use kadanoffbaym::vie2::Vie2Workspace;
 
 use kadanoffbaym::types::MATSUBARA;
 
-use kadanoffbaym::vie2::{vie2_mat, vie2_start, vie2_timestep_ws};
+use kadanoffbaym::vie2::{vie2_start, vie2_timestep_ws};
 
 use crate::driver::SolverContext;
+use crate::driver::Vie2Failure;
 use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
 use crate::kernels::Pair;
 use crate::model::Lattice;
-use crate::sigma::SolveError;
 use crate::sigma::kpoint_hf::Core;
+use crate::sigma::{AuxBasis, AuxChannel, Auxiliary, SolveError};
 
 use crate::greens::SPIN;
 
-use crate::driver::{for_chunks, for_chunks_with, n_chunks};
+use crate::driver::{for_chunks, n_chunks, try_for_chunks_with};
+
+use crate::driver::solve_vie2_mat;
 use crate::kernels::{bubble1_step, bubble2_lines_step, clear_step};
 use crate::model::index;
 use crate::sigma::kpoint_hf::{check_layout, instantaneous};
 use crate::sigma::ladder::{kernels, screen};
 
-/// The number of preconditioned residual corrections of `vie2_mat`: the
-/// Matsubara residual of the ladder is at the rounding level.
-const NFIXPOINT: i64 = 12;
+use crate::sigma::channel_pair;
 
 /// The stage of the VIE2 solve.
 #[derive(Clone, Copy)]
@@ -172,7 +173,8 @@ impl Workspace {
     /// the stage, then the screened ladder of the steps, for every
     /// `(q, spin)` in parallel (the start-up block builds `0..=k` and
     /// screens all of them; a propagation step does both for its step
-    /// alone).
+    /// alone). On the Matsubara stage every solve is repeated until its
+    /// residual meets `residual_tol` (`solve_vie2_mat`).
     #[allow(clippy::too_many_arguments)]
     fn channels(
         &mut self,
@@ -183,7 +185,7 @@ impl Workspace {
         channel: Channel,
         pairs: &[Pair],
         vertex: &[DenseMat],
-    ) {
+    ) -> Result<(), SolveError> {
         let Workspace {
             source,
             kernel,
@@ -203,7 +205,8 @@ impl Workspace {
             .zip(solution.as_mut_slice())
             .zip(screened.as_mut_slice())
             .collect();
-        for_chunks_with(threads, &mut blocks, vie2, |q0, chunk, vie2| {
+        let tol = ctx.solver.residual_tol;
+        try_for_chunks_with(threads, &mut blocks, vie2, |q0, chunk, vie2| {
             for (offset, ((((b, f), fcc), t), w)) in chunk.iter_mut().enumerate() {
                 let i = q0 + offset;
                 let (q, spin) = (i / SPIN, i % SPIN);
@@ -211,12 +214,16 @@ impl Workspace {
                     bubble(tstp, core, channel, pairs, cell, b, q, spin);
                     kernels(tstp, b, vertex, channel.sign(), f, fcc);
                 }
-                solve(*tstps.end(), ctx, stage, t, f, fcc, b, vie2);
+                solve(*tstps.end(), ctx, stage, t, f, fcc, b, vie2).map_err(|failure| {
+                    SolveError::residual(format!("T (q = {q}, spin = {spin})"), failure, tol)
+                })?;
                 for tstp in tstps.clone() {
                     screen(tstp, t, vertex, w);
                 }
             }
-        });
+            Ok(())
+        })?;
+        Ok(())
     }
 }
 
@@ -250,6 +257,35 @@ pub(crate) struct Ladder {
 }
 
 impl Ladder {
+    /// The auxiliary blocks of the solved ladder (V6e of the v4 plan):
+    /// `chi`, the solution, and `screened`, of every `(q, spin)` block on
+    /// the site-orbitals.
+    pub(crate) fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+        let Some(ws) = self.workspace.as_ref() else {
+            return Vec::new();
+        };
+        let channel = match self.channel {
+            Channel::Pair => AuxChannel::Pair,
+            Channel::Hole => AuxChannel::Hole,
+        };
+        // the spin block follows the q point in the flat index
+        ws.solution
+            .as_slice()
+            .iter()
+            .zip(ws.screened.as_slice())
+            .enumerate()
+            .flat_map(|(i, (solution, screened))| {
+                channel_pair(
+                    channel,
+                    Some(i / SPIN),
+                    Some(i % SPIN),
+                    AuxBasis::SiteOrbital,
+                    solution,
+                    screened,
+                )
+            })
+            .collect()
+    }
     /// The core for `lattice` on a grid with `nt` real-time steps of
     /// `hstep`: the on-site ladder alone; panics when the lattice has a
     /// non-local `V` term, whose ladder is the pair basis of
@@ -322,7 +358,7 @@ impl Ladder {
         for tstp in tstps.clone() {
             core.cell_periodic_step(tstp, threads, g, &mut ws.cell);
         }
-        ws.channels(tstps.clone(), stage, ctx, core, *channel, pairs, vertex);
+        ws.channels(tstps.clone(), stage, ctx, core, *channel, pairs, vertex)?;
         for tstp in tstps {
             contract(
                 tstp,
@@ -454,7 +490,9 @@ pub(crate) fn bubble(
     }
 }
 
-/// The solution `T` of the step: one VIE2 of the library.
+/// The solution `T` of the step: one VIE2 of the library; on the
+/// Matsubara stage it is the fixed-point solve of `solve_vie2_mat`, whose
+/// failure is returned.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn solve(
     tstp: i64,
@@ -465,27 +503,18 @@ pub(crate) fn solve(
     fcc: &ContourGreen,
     b: &ContourGreen,
     vie2: &mut Vie2Workspace,
-) {
+) -> Result<(), Vie2Failure> {
     let (beta, h) = (ctx.solver.beta, ctx.hstep());
     match stage {
-        Solve::Matsubara => {
-            vie2_mat(
-                t,
-                f,
-                fcc,
-                b,
-                beta,
-                ctx.integ,
-                ctx.method(),
-                NFIXPOINT,
-                ctx.solver.mats_max_iter,
-                ctx.solver.mats_tol,
-            );
+        Solve::Matsubara => solve_vie2_mat(t, f, fcc, b, ctx.integ, beta, ctx.solver.residual_tol),
+        Solve::Start => {
+            vie2_start(t, f, fcc, b, tstp, beta, h);
+            Ok(())
         }
-        Solve::Start => vie2_start(t, f, fcc, b, tstp, beta, h),
         Solve::Step => {
             vie2.reset();
             vie2_timestep_ws(tstp, t, f, fcc, b, ctx.integ, beta, h, vie2);
+            Ok(())
         }
     }
 }

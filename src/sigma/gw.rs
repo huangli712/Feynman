@@ -34,7 +34,7 @@ use crate::greens::{GreenSet, HamiltonianSet};
 use crate::kernels::Pair;
 use crate::model::{Cluster, Vertex};
 use crate::sigma::ladder::LadderCore;
-use crate::sigma::{SelfEnergy, SolveError};
+use crate::sigma::{AuxBasis, AuxChannel, Auxiliary, SelfEnergy, SolveError};
 
 use crate::kernels::{bubble1_step, bubble2_step, clear_step};
 
@@ -82,6 +82,12 @@ impl GW {
 }
 
 impl SelfEnergy for GW {
+    fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+        // the density channel on the spin-orbitals of the cluster
+        self.core.workspace.as_ref().map_or_else(Vec::new, |ws| {
+            Vec::from(ws.auxiliaries(AuxChannel::Gw, AuxBasis::SpinOrbital))
+        })
+    }
     fn name(&self) -> &'static str {
         "GW"
     }
@@ -239,6 +245,8 @@ mod tests {
             step_max_iter: 200,
             step_mix: 1.0,
             residual_tol: 1e-10,
+            residual_stride: 1,
+            step_anderson: 0,
         };
         (contour, Integrator::new(2), solver)
     }

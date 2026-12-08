@@ -312,6 +312,8 @@ mod tests {
                     step_max_iter: 200,
                     step_mix: 1.0,
                     residual_tol: 1e-10,
+                    residual_stride: 1,
+                    step_anderson: 0,
                 },
                 h: HamiltonianSet::from_fn(
                     &Contour::new(nt, 8, 4, 4, nt as f64 * 0.1, 5.0),

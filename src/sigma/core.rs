@@ -9,7 +9,7 @@
 
 use crate::driver::SolverContext;
 use crate::greens::{GreenSet, HamiltonianSet};
-use crate::sigma::SolveError;
+use crate::sigma::{Auxiliary, SolveError};
 
 /// An approximation: the self-energy mapping `G -> Sigma` together with
 /// the instantaneous term it adds to the Hamiltonian.
@@ -65,8 +65,17 @@ pub trait SelfEnergy {
         h_eff: &mut HamiltonianSet,
     ) -> Result<(), SolveError>;
 
-    /// Drops everything the approximation cached from the Matsubara part
-    /// of the input; called by the driver once the Matsubara stage is
-    /// accepted.
+    /// The auxiliary two-time blocks the approximation keeps after its
+    /// entries, for the observable `two_particle` (V6e of the v4 plan):
+    /// the solution `chi` of its ladder or GW equation and the screened
+    /// interaction, per channel and per block; none by default.
+    fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+        Vec::new()
+    }
+
+    /// Drops what the approximation cached for the Matsubara stage alone;
+    /// called by the driver once the Matsubara stage is accepted. Every
+    /// approximation keeps the workspace the propagation reuses, so the
+    /// implementations are empty.
     fn reset(&mut self);
 }

@@ -53,26 +53,25 @@ use kadanoffbaym::vie2::Vie2Workspace;
 
 use kadanoffbaym::types::MATSUBARA;
 
-use kadanoffbaym::vie2::{vie2_mat, vie2_start, vie2_timestep_ws};
+use kadanoffbaym::vie2::{vie2_start, vie2_timestep_ws};
 
 use crate::driver::SolverContext;
+use crate::driver::Vie2Failure;
 use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
 use crate::kernels::Pair;
 use crate::model::{Coupling, Lattice};
 use crate::sigma::kpoint_hf::Core;
-use crate::sigma::{SelfEnergy, SolveError};
+use crate::sigma::{AuxBasis, AuxChannel, AuxQuantity, Auxiliary, SelfEnergy, SolveError};
 
 use crate::greens::SPIN;
 
-use crate::driver::{for_chunks, for_chunks_with, n_chunks};
+use crate::driver::{for_chunks, n_chunks, try_for_chunks_with};
+
+use crate::driver::solve_vie2_mat;
 use crate::kernels::{bubble1_step, bubble2_lines_step, clear_step};
 use crate::model::index;
 use crate::sigma::kpoint_hf::{check_layout, instantaneous};
 use crate::sigma::ladder::{block, block_mut, kernels, step_blocks};
-
-/// The number of preconditioned residual corrections of `vie2_mat`: the
-/// Matsubara residual of the susceptibility is at the rounding level.
-const NFIXPOINT: i64 = 12;
 
 /// The stage of the two VIE2 solves.
 #[derive(Clone, Copy)]
@@ -162,7 +161,9 @@ impl Workspace {
     /// steps whose polarization and kernels are built before the solve,
     /// and `screen` lists the steps whose screened interaction is
     /// written after it (the start-up block builds `0..=k` and screens
-    /// all of them; a propagation step does both for its step alone).
+    /// all of them; a propagation step does both for its step alone). On
+    /// the Matsubara stage every solve is repeated until its residual meets
+    /// `residual_tol` (`solve_vie2_mat`).
     #[allow(clippy::too_many_arguments)]
     fn channels(
         &mut self,
@@ -175,7 +176,7 @@ impl Workspace {
         vertex_u: &[DenseMat],
         v: &[Vec<DenseMat>],
         u: &[Vec<f64>],
-    ) {
+    ) -> Result<(), SolveError> {
         let Workspace {
             p,
             fs,
@@ -189,7 +190,7 @@ impl Workspace {
             cell,
         } = self;
         let (cell, threads) = (&*cell, ctx.solver.threads);
-        // the seven bosonic blocks of every k point, k point by k point
+        // the eight bosonic blocks of every k point, k point by k point
         let mut blocks: Vec<_> = p
             .as_mut_slice()
             .iter_mut()
@@ -201,7 +202,8 @@ impl Workspace {
             .zip(d.as_mut_slice())
             .zip(w.as_mut_slice())
             .collect();
-        for_chunks_with(threads, &mut blocks, vie2, |q0, chunk, vie2| {
+        let tol = ctx.solver.residual_tol;
+        try_for_chunks_with(threads, &mut blocks, vie2, |q0, chunk, vie2| {
             for (offset, (((((((p, fs), fccs), s), fd), fccd), d), w)) in
                 chunk.iter_mut().enumerate()
             {
@@ -211,12 +213,18 @@ impl Workspace {
                     kernels(tstp, p, &vertex[q], -1.0, fs, fccs);
                     kernels(tstp, p, vertex_u, 1.0, fd, fccd);
                 }
-                solve_both(*tstps.end(), ctx, stage, s, d, fs, fccs, fd, fccd, p, vie2);
+                solve_both(*tstps.end(), ctx, stage, s, d, fs, fccs, fd, fccd, p, vie2).map_err(
+                    |(failure, channel)| {
+                        SolveError::residual(format!("chi (q = {q}, {channel})"), failure, tol)
+                    },
+                )?;
                 for tstp in tstps.clone() {
                     screen(tstp, s, d, &v[q], u, w);
                 }
             }
-        });
+            Ok(())
+        })?;
+        Ok(())
     }
 }
 
@@ -402,7 +410,7 @@ impl KPointGW {
             vertex_u,
             v.as_slice(),
             u,
-        );
+        )?;
         contract(
             MATSUBARA,
             core,
@@ -453,7 +461,7 @@ impl KPointGW {
             vertex_u,
             v.as_slice(),
             u,
-        );
+        )?;
         for tstp in 0..=k {
             contract(tstp, core, threads, contraction, &ws.cell, sigma, &ws.w);
             core.restore_step(tstp, threads, sigma);
@@ -496,7 +504,7 @@ impl KPointGW {
             vertex_u,
             v.as_slice(),
             u,
-        );
+        )?;
         contract(tstp, core, threads, contraction, &ws.cell, sigma, &ws.w);
         core.restore_step(tstp, threads, sigma);
         instantaneous(core, ctx, tstp, g, h_eff, sigma_h);
@@ -505,6 +513,46 @@ impl KPointGW {
 }
 
 impl SelfEnergy for KPointGW {
+    fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+        let Some(ws) = self.workspace.as_ref() else {
+            return Vec::new();
+        };
+        // one block per q point, independent of the spin: the spin-summed
+        // and the spin-difference susceptibility, and the screened `W`
+        let mut out = Vec::new();
+        let blocks =
+            ws.s.as_slice()
+                .iter()
+                .zip(ws.d.as_slice())
+                .zip(ws.w.as_slice());
+        for (q, ((s, d), w)) in blocks.enumerate() {
+            out.push(Auxiliary::new(
+                AuxQuantity::Chi,
+                Some(AuxChannel::Charge),
+                Some(q),
+                None,
+                AuxBasis::SiteOrbital,
+                s,
+            ));
+            out.push(Auxiliary::new(
+                AuxQuantity::Chi,
+                Some(AuxChannel::Spin),
+                Some(q),
+                None,
+                AuxBasis::SiteOrbital,
+                d,
+            ));
+            out.push(Auxiliary::new(
+                AuxQuantity::Screened,
+                Some(AuxChannel::Gw),
+                Some(q),
+                None,
+                AuxBasis::SiteOrbital,
+                w,
+            ));
+        }
+        out
+    }
     fn name(&self) -> &'static str {
         "gw (k)"
     }
@@ -567,7 +615,9 @@ fn self_polarize(
 }
 
 /// Solves the two channels of the step: `S` from `(F_s, F_s^cc)` and `D`
-/// from `(F_d, F_d^cc)`, both with the source `p`.
+/// from `(F_d, F_d^cc)`, both with the source `p`; on the Matsubara stage
+/// they are the fixed-point solves of `solve_vie2_mat`, whose failure is
+/// returned with the name of the channel.
 #[allow(clippy::too_many_arguments)]
 fn solve_both(
     tstp: i64,
@@ -581,44 +631,25 @@ fn solve_both(
     fccd: &ContourGreen,
     p: &ContourGreen,
     vie2: &mut Vie2Workspace,
-) {
+) -> Result<(), (Vie2Failure, &'static str)> {
     let (beta, h) = (ctx.solver.beta, ctx.hstep());
     match stage {
         Solve::Matsubara => {
-            vie2_mat(
-                s,
-                fs,
-                fccs,
-                p,
-                beta,
-                ctx.integ,
-                ctx.method(),
-                NFIXPOINT,
-                ctx.solver.mats_max_iter,
-                ctx.solver.mats_tol,
-            );
-            vie2_mat(
-                d,
-                fd,
-                fccd,
-                p,
-                beta,
-                ctx.integ,
-                ctx.method(),
-                NFIXPOINT,
-                ctx.solver.mats_max_iter,
-                ctx.solver.mats_tol,
-            );
+            let (integ, tol) = (ctx.integ, ctx.solver.residual_tol);
+            solve_vie2_mat(s, fs, fccs, p, integ, beta, tol).map_err(|f| (f, "charge"))?;
+            solve_vie2_mat(d, fd, fccd, p, integ, beta, tol).map_err(|f| (f, "spin"))
         }
         Solve::Start => {
             vie2_start(s, fs, fccs, p, tstp, beta, h);
             vie2_start(d, fd, fccd, p, tstp, beta, h);
+            Ok(())
         }
         Solve::Step => {
             vie2.reset();
             vie2_timestep_ws(tstp, s, fs, fccs, p, ctx.integ, beta, h, vie2);
             vie2.reset();
             vie2_timestep_ws(tstp, d, fd, fccd, p, ctx.integ, beta, h, vie2);
+            Ok(())
         }
     }
 }

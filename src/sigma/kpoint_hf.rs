@@ -48,17 +48,36 @@ pub(crate) struct Core {
 
     /// The k vectors, in the order of the k points.
     kvecs: Vec<Vec<f64>>,
+
+    /// The k point `- q` of every `q`.
+    opposite: Vec<u32>,
+
+    /// The k point `k - q` of every pair, at `k * nk + q`, when the table
+    /// fits in `2^22` entries (`nk <= 2048`); `None` otherwise, the index
+    /// is computed from the lattice.
+    difference: Option<Vec<u32>>,
 }
 
 impl Core {
     /// The core of `lattice`.
     pub(crate) fn new(lattice: &Lattice) -> Core {
-        let kvecs = (0..lattice.nk())
-            .map(|k| lattice.k_point(KPointIdx(k)))
+        let (nk, grid) = (lattice.nk(), lattice.grid());
+        let kvecs = (0..nk).map(|k| lattice.k_point(KPointIdx(k))).collect();
+        let opposite: Vec<u32> = (0..nk)
+            .map(|q| grid.opposite(QPointIdx(q)).raw() as u32)
             .collect();
+        let difference = (nk <= (1 << 11)).then(|| {
+            (0..nk)
+                .flat_map(|k| {
+                    (0..nk).map(move |q| grid.difference(KPointIdx(k), QPointIdx(q)).raw() as u32)
+                })
+                .collect()
+        });
         Core {
             lattice: lattice.clone(),
             kvecs,
+            opposite,
+            difference,
         }
     }
 
@@ -84,19 +103,21 @@ impl Core {
 
     /// The k point `k - q`.
     pub(crate) fn difference(&self, k: usize, q: usize) -> usize {
-        self.lattice
-            .grid()
-            .difference(KPointIdx(k), QPointIdx(q))
-            .raw()
+        match &self.difference {
+            Some(table) => table[k * self.nk() + q] as usize,
+            None => self
+                .lattice
+                .grid()
+                .difference(KPointIdx(k), QPointIdx(q))
+                .raw(),
+        }
     }
 
     /// The k point `- q`: the partner of the line `G_{k - q}` in the
     /// electron self-energies of the phonon modes (`migdal.md`, section
     /// 4).
     pub(crate) fn opposite(&self, q: usize) -> usize {
-        let grid = self.lattice.grid();
-        let minus: Vec<i64> = grid.multi(KPointIdx(q)).iter().map(|m| -m).collect();
-        grid.index(&minus).raw()
+        self.opposite[q] as usize
     }
 
     /// An empty set of the layout of the Green's functions of the solver,
@@ -450,4 +471,99 @@ pub(crate) fn check_layout(core: &Core, g: &GreenSet, name: &str) {
             && g.n_points() == core.nk(),
         "{name}: the Green's functions must be two n_so x n_so blocks per k point of the lattice"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::model::Term;
+
+    /// A lattice with the k grid `dims`, one site with one orbital and
+    /// the nearest-neighbour hopping `-1` along every axis.
+    fn lattice(dims: Vec<usize>) -> Lattice {
+        let dim = dims.len();
+        let vectors: Vec<Vec<f64>> = (0..dim)
+            .map(|i| (0..dim).map(|j| f64::from(i == j)).collect())
+            .collect();
+        Lattice::new(
+            dims,
+            vectors,
+            vec![vec![0.0; dim]],
+            1,
+            vec![Coupling::constant(0.0)],
+            vec![Term {
+                a: 0,
+                b: 0,
+                r: vec![1; dim],
+                c: Coupling::constant(-1.0),
+            }],
+            vec![Coupling::constant(0.0)],
+            vec![],
+            Coupling::constant(0.0),
+        )
+        .unwrap()
+    }
+
+    /// The k point `k - q` by the formulas of the grid: the multi-indices
+    /// and the folded index.
+    fn reference(lattice: &Lattice, k: usize, q: usize) -> usize {
+        let grid = lattice.grid();
+        let minus: Vec<i64> = grid
+            .multi(KPointIdx(k))
+            .iter()
+            .zip(grid.multi(KPointIdx(q)))
+            .map(|(a, b)| a - b)
+            .collect();
+        grid.index(&minus).raw()
+    }
+
+    /// Case D1 (V4d of the v4 plan): the cached indices of the core equal
+    /// the formulas of the grid on several grids, `k - q` for every pair
+    /// and `-q` for every `q`, with the table (`nk <= 2048`) and without
+    /// it (`nk = 2049`); `multi_into` writes what `multi` returns.
+    #[test]
+    fn cached_indices_equal_the_formulas_of_the_grid() {
+        for dims in [
+            vec![1],
+            vec![4],
+            vec![4, 4],
+            vec![2, 3, 4],
+            vec![5, 7],
+            vec![3, 3, 3, 3],
+        ] {
+            let lattice = lattice(dims.clone());
+            let core = Core::new(&lattice);
+            assert!(core.difference.is_some(), "{dims:?}");
+            let nk = lattice.nk();
+            for k in 0..nk {
+                for q in 0..nk {
+                    assert_eq!(
+                        core.difference(k, q),
+                        reference(&lattice, k, q),
+                        "{dims:?}: {k} {q}"
+                    );
+                }
+            }
+            for q in 0..nk {
+                assert_eq!(core.opposite(q), reference(&lattice, 0, q), "{dims:?}: {q}");
+            }
+        }
+
+        // beyond the table the index comes from the lattice
+        let big = lattice(vec![2049]);
+        let core = Core::new(&big);
+        assert!(core.difference.is_none());
+        for (k, q) in [(0, 0), (0, 1), (1, 0), (7, 2000), (2048, 2048)] {
+            assert_eq!(core.difference(k, q), reference(&big, k, q), "{k} {q}");
+        }
+
+        // `multi_into` writes what `multi` returns
+        let grid = lattice(vec![2, 3, 4]).grid().clone();
+        let mut out = vec![0i64; grid.dims().len()];
+        for idx in 0..grid.len() {
+            grid.multi_into(KPointIdx(idx), &mut out);
+            assert_eq!(out, grid.multi(KPointIdx(idx)));
+        }
+    }
 }

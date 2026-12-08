@@ -17,22 +17,24 @@ use kadanoffbaym::types::MATSUBARA;
 use kadanoffbaym::observables::correlation_energy;
 
 use crate::config::Config;
-use crate::driver::LogEvent;
+use crate::driver::{Diagnostics, LogEvent};
 use crate::greens::{GreenSet, KPointIdx};
 use crate::model::Holstein;
 use crate::run::RunError;
 use crate::run::RunReport;
 use crate::run::observables::ObservableInput;
-use crate::sigma::{KPointHubbardHolstein, KPointMigdal};
+use crate::sigma::{KPointHubbardHolstein, KPointMigdal, SelfEnergy};
 
-use crate::observables::{cell_particle_number, current_peierls, current_plain, drift, occupation};
+use crate::observables::{
+    cell_particle_number, current_peierls, current_plain, drift, drift_from, occupation,
+};
 use crate::observables::{interaction_energy, momentum_fluctuation, phonon_energy, phonon_number};
 use crate::observables::{potential_energy, total_kinetic_energy};
 
 use crate::run::execute::{drive, one_shot};
 use crate::run::grid::LatticeGrid;
 use crate::run::observables::write_all;
-use crate::run::output::{components, prepare_dir, table};
+use crate::run::output::{components, failure, prepare_dir, summary, table};
 
 use crate::greens::SPIN;
 
@@ -115,6 +117,7 @@ impl Part {
 pub(super) fn run(
     config: &Config,
     hubbard: bool,
+    diagnostics: Diagnostics,
     log: &mut dyn FnMut(&LogEvent),
 ) -> Result<RunReport, RunError> {
     let spec = config
@@ -149,17 +152,33 @@ pub(super) fn run(
     // the phonon field `g_0 x`
     let mut sigma_h_series = Vec::new();
     let mut phonon_field = Vec::new();
+    // the directory and its first file exist before the solve: a failed
+    // solve leaves its diagnostic there
+    let dir = prepare_dir(&config.output.dir)?;
+    let mut files = vec![summary(&dir, config)?];
+    // the Migdal part alone, or the second Born part and the Migdal part
+    // together
+    let approx: &mut dyn SelfEnergy = match &mut part {
+        Part::Migdal(migdal) => migdal.as_mut(),
+        Part::HubbardHolstein(hh) => hh.as_mut(),
+    };
+    let statistics = match drive(
+        &grid.ctx(&config.solver),
+        approx,
+        g0.as_mut(),
+        &mut g,
+        &mut sigma,
+        diagnostics,
+        log,
+    ) {
+        Ok(statistics) => statistics,
+        Err(error) => {
+            failure(&dir, &config.output, &g, &error, dt);
+            return Err(error.into());
+        }
+    };
     let (n_m, series) = match &mut part {
         Part::HubbardHolstein(hh) => {
-            // the second Born part and the Migdal part together
-            drive(
-                &grid.ctx(&config.solver),
-                hh.as_mut(),
-                g0.as_mut(),
-                &mut g,
-                &mut sigma,
-                log,
-            )?;
             let (born, migdal) = (hh.born(), hh.migdal());
             let n_m = cell_particle_number(MATSUBARA, &grid.lattice, &g);
             let series: Vec<Step> = (0..=nt)
@@ -211,14 +230,6 @@ pub(super) fn run(
             (n_m, series)
         }
         Part::Migdal(migdal) => {
-            drive(
-                &grid.ctx(&config.solver),
-                migdal.as_mut(),
-                g0.as_mut(),
-                &mut g,
-                &mut sigma,
-                log,
-            )?;
             let n_m = cell_particle_number(MATSUBARA, &grid.lattice, &g);
             let series: Vec<Step> = (0..=nt)
                 .map(|tstp| {
@@ -246,8 +257,6 @@ pub(super) fn run(
         .collect();
     let time = |tstp: usize| tstp as f64 * dt;
 
-    let dir = prepare_dir(&config.output.dir)?;
-    let mut files = Vec::new();
     // `# t n_k0 ... n_cell`, as the file of the `lattice` table
     let density: Vec<Vec<f64>> = (0..=nt)
         .map(|tstp| {
@@ -304,7 +313,8 @@ pub(super) fn run(
     // the electronic potential energy `e_U` of Hubbard-Holstein (zero
     // for `[holstein]`): the potential energy of the energy split
     let e_pot: Vec<f64> = series.iter().map(|s| s[5]).collect();
-    let (observable_files, double_occupancy_total_rows) = write_all(
+    let drift_n = drift_from(&n, n_m);
+    let (observable_files, double_occupancy_total_rows, fdt_failed) = write_all(
         &dir,
         &config.observables,
         &ObservableInput {
@@ -316,7 +326,7 @@ pub(super) fn run(
             dt,
             beta: config.solver.beta,
             order: config.solver.order,
-            accuracy: drift(&n, 0, norm),
+            accuracy: drift_n,
             sites: 1,
             orb: grid.lattice.n_site_orbitals(),
             lattice: Some(&grid.lattice),
@@ -325,15 +335,40 @@ pub(super) fn run(
             a_field: &grid.a_field,
             e_pot: &e_pot,
             uniform_u: &|_| None,
+            approximation: match &part {
+                Part::Migdal(migdal) => migdal.as_ref(),
+                Part::HubbardHolstein(hubbard_holstein) => hubbard_holstein.as_ref(),
+            },
         },
     )?;
     files.extend(observable_files);
-    files.extend(components(&dir, &config.output, &g, dt, dtau)?);
+    let output = &config.output;
+    files.extend(components(
+        &dir,
+        "g",
+        &output.blocks,
+        &output.elements,
+        &g,
+        dt,
+        dtau,
+    )?);
+    files.extend(components(
+        &dir,
+        "sigma",
+        &output.sigma_blocks,
+        &output.sigma_elements,
+        &sigma,
+        dt,
+        dtau,
+    )?);
     Ok(RunReport {
         files,
         n_matsubara: n_m,
-        drift_n: drift(&n, 0, norm),
+        n_initial: n[0],
+        drift_n,
         drift_e: drift(&etot, 0, norm),
+        fdt_failed,
         double_occupancy_total_rows,
+        statistics: diagnostics.on.then_some(statistics),
     })
 }

@@ -50,11 +50,12 @@ use crate::kernels::Pair;
 use crate::model::Lattice;
 use crate::sigma::kpoint_hf::Core;
 use crate::sigma::kpoint_ladder::Channel;
-use crate::sigma::{KPointSecondBorn, SelfEnergy, SolveError};
+use crate::sigma::{AuxBasis, AuxChannel, Auxiliary, KPointSecondBorn, SelfEnergy, SolveError};
 
 use crate::greens::SPIN;
 
 use crate::driver::for_chunks;
+use crate::sigma::channel_pair;
 use crate::sigma::kpoint_hf::{check_layout, instantaneous};
 use crate::sigma::kpoint_ladder::{bubble, contract, pairs, vertex};
 use crate::sigma::ladder::screen;
@@ -262,6 +263,33 @@ impl Truncated {
 }
 
 impl SelfEnergy for Truncated {
+    fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+        let Some(blocks) = self.blocks.as_ref() else {
+            return Vec::new();
+        };
+        let channel = match self.channel {
+            Channel::Pair => AuxChannel::Pair,
+            Channel::Hole => AuxChannel::Hole,
+        };
+        // one block per `(q, spin)`, the spin block following the q point
+        blocks
+            .ladder
+            .as_slice()
+            .iter()
+            .zip(blocks.screened.as_slice())
+            .enumerate()
+            .flat_map(|(i, (ladder, screened))| {
+                channel_pair(
+                    channel,
+                    Some(i / SPIN),
+                    Some(i % SPIN),
+                    AuxBasis::SiteOrbital,
+                    ladder,
+                    screened,
+                )
+            })
+            .collect()
+    }
     fn name(&self) -> &'static str {
         match self.channel {
             Channel::Pair => "tpp (k, 3)",
@@ -377,6 +405,12 @@ impl KPointToa {
 }
 
 impl SelfEnergy for KPointToa {
+    fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+        // the two truncated ladders; the second Born part keeps none
+        let mut out = self.pp.auxiliaries();
+        out.extend(self.ph.auxiliaries());
+        out
+    }
     fn name(&self) -> &'static str {
         "toa (k)"
     }

@@ -349,13 +349,13 @@ impl Cluster {
         &self.bond_vectors[k]
     }
 
-    /// The field `E(t)` on the KB steps ([`pulse_field`]).
+    /// The field `E(t)` on the KB steps (`pulse_field`).
     pub fn electric_field(&self, nt: i64, h: f64) -> Vec<f64> {
         pulse_field(self.pulse.as_ref(), nt, h)
     }
 
     /// The vector potential `A(t) = - int E dt` on the KB steps
-    /// ([`pulse_potential`]).
+    /// (`pulse_potential`).
     pub fn vector_potential(&self, order: i64, nt: i64, h: f64) -> Vec<f64> {
         pulse_potential(self.pulse.as_ref(), order, nt, h)
     }

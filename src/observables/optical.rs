@@ -65,7 +65,9 @@ use crate::model::{Coupling, Lattice};
 
 use crate::greens::SPIN;
 
-use crate::observables::{frequencies, kinetic_energy, wigner};
+use crate::observables::WindowShape;
+
+use crate::observables::{frequencies, kinetic_energy, wigner_shaped};
 
 /// The diamagnetic term of the optical response at the step `tstp`,
 /// `K = sum_{k sigma} w_k Re Tr[ rho_{k sigma} eps'' (k - A) ]`: the
@@ -188,13 +190,34 @@ impl Conductivity {
 /// probe step `t_avg`: the samples `sigma (t_avg + s, t_avg - s)` on the
 /// relative times `tau_s = 2 s hstep`, `s = 0..=window`, with the one-sided
 /// Hann window, the half weight at `tau = 0`, the padding and the
-/// frequency order of [`wigner`]; `response (t, s)` returns the kernel
+/// frequency order of [`wigner_shaped`]; `response (t, s)` returns the kernel
 /// for `t >= s`. With a known Drude weight (`drude = Some (D)`, the
 /// stationary free reference) the weight is written into the
 /// zero-frequency row, `Re sigma = 0` and `Im sigma = D`, and the
 /// transform is applied to `sigma - D`; without it the rows are those of
 /// the kernel itself. Only the positive frequencies are kept.
 pub fn conductivity(
+    t_avg: i64,
+    window: usize,
+    nfft: usize,
+    hstep: f64,
+    drude: Option<f64>,
+    response: impl Fn(i64, i64) -> Complex,
+) -> Conductivity {
+    conductivity_shaped(
+        WindowShape::Hann,
+        t_avg,
+        window,
+        nfft,
+        hstep,
+        drude,
+        response,
+    )
+}
+
+/// [`conductivity`] with the window `shape`.
+pub fn conductivity_shaped(
+    shape: WindowShape,
     t_avg: i64,
     window: usize,
     nfft: usize,
@@ -212,7 +235,7 @@ pub fn conductivity(
         .map(|s| response(t_avg + s, t_avg - s) - Complex::new(drude.unwrap_or(0.0), 0.0))
         .collect();
     let read = |t: i64, m: i64| &samples[((t - m) / 2) as usize..];
-    let transformed = wigner(1, read, t_avg, window, nfft, hstep);
+    let transformed = wigner_shaped(shape, 1, read, t_avg, window, nfft, hstep);
     let values: Vec<Complex> = transformed.iter().map(|mat| mat.get(0, 0)).collect();
     let mut omega = Vec::new();
     let mut re = Vec::new();

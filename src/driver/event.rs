@@ -21,6 +21,10 @@ pub enum Phase {
 
     /// The nonlinear residual of an accepted stage; `err` is the residual.
     Residual,
+
+    /// The equation residual of an accepted propagation step, reported
+    /// under the diagnostics; `err` is the residual.
+    EquationResidual,
 }
 
 /// The stage of the driver an event or an error belongs to.
@@ -104,6 +108,11 @@ impl Display for LogEvent {
                 "{} residual{place}  value = {:.6e}",
                 self.stage, self.err
             ),
+            Phase::EquationResidual => write!(
+                f,
+                "{} equation residual{place}  value = {:.6e}",
+                self.stage, self.err
+            ),
         }
     }
 }
@@ -154,6 +163,19 @@ mod tests {
         assert_eq!(
             residual.to_string(),
             "start residual kb_step 6 (step 5, t = 0.250000)  value = 3.000000e-12"
+        );
+        let equation = LogEvent {
+            stage: Stage::Propagate,
+            phase: Phase::EquationResidual,
+            kb_step: 12,
+            step: 11,
+            t: 0.55,
+            iter: -1,
+            err: 4e-13,
+        };
+        assert_eq!(
+            equation.to_string(),
+            "propagate equation residual kb_step 12 (step 11, t = 0.550000)  value = 4.000000e-13"
         );
         assert_eq!(Stage::Propagate.to_string(), "propagate");
     }

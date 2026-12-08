@@ -17,24 +17,27 @@ use kadanoffbaym::observables::density_matrix;
 use kadanoffbaym::types::MATSUBARA;
 
 use crate::config::Config;
-use crate::driver::LogEvent;
+use crate::driver::{Diagnostics, LogEvent};
 use crate::greens::KPointIdx;
 use crate::run::RunError;
 use crate::run::RunReport;
 use crate::run::observables::ObservableInput;
 
-use crate::observables::{bond_currents, drift, energy, orbital_density, particle_number};
+use crate::observables::{
+    bond_currents, drift, drift_from, energy, orbital_density, particle_number,
+};
 
 use crate::run::approximation::ClusterApproximation;
 use crate::run::execute::{drive, one_shot};
 use crate::run::grid::ClusterGrid;
 use crate::run::observables::write_all;
-use crate::run::output::{components, prepare_dir, table};
+use crate::run::output::{components, failure, prepare_dir, summary, table};
 
 /// The run of the `cluster` table (the Kanamori names with `kanamori`).
 pub(super) fn run(
     config: &Config,
     kanamori: bool,
+    diagnostics: Diagnostics,
     log: &mut dyn FnMut(&LogEvent),
 ) -> Result<RunReport, RunError> {
     let spec = config
@@ -49,14 +52,25 @@ pub(super) fn run(
     let mut approx = ClusterApproximation::new(kanamori, &spec.approximation, &cluster, nt, dt)?;
     let (mut g, mut sigma) = (grid.greens(), grid.greens());
     let mut g0 = one_shot(config).then(|| grid.greens());
-    drive(
+    // the directory and its first file exist before the solve: a failed
+    // solve leaves its diagnostic there
+    let dir = prepare_dir(&config.output.dir)?;
+    let mut files = vec![summary(&dir, config)?];
+    let statistics = match drive(
         &grid.ctx(&config.solver),
         approx.solver(),
         g0.as_mut(),
         &mut g,
         &mut sigma,
+        diagnostics,
         log,
-    )?;
+    ) {
+        Ok(statistics) => statistics,
+        Err(error) => {
+            failure(&dir, &config.output, &g, &error, dt);
+            return Err(error.into());
+        }
+    };
 
     // the series on the library steps 0..=nt
     let gb = g.get(KPointIdx(0), 0);
@@ -108,8 +122,6 @@ pub(super) fn run(
         }
     }
 
-    let dir = prepare_dir(&config.output.dir)?;
-    let mut files = Vec::new();
     let header: Vec<String> = std::iter::once("t".to_string())
         .chain((0..n_orb).map(|i| format!("n{i}")))
         .collect();
@@ -128,7 +140,8 @@ pub(super) fn run(
         let labels: Vec<&str> = header.iter().map(String::as_str).collect();
         files.push(table(&dir, "current.txt", &labels, currents)?);
     }
-    let (observable_files, double_occupancy_total_rows) = write_all(
+    let drift_n = drift_from(&n, n_m);
+    let (observable_files, double_occupancy_total_rows, fdt_failed) = write_all(
         &dir,
         &config.observables,
         &ObservableInput {
@@ -139,7 +152,7 @@ pub(super) fn run(
             dt,
             beta: config.solver.beta,
             order: config.solver.order,
-            accuracy: drift(&n, 0, norm),
+            accuracy: drift_n,
             sites: cluster.n_sites(),
             orb: cluster.n_orb(),
             lattice: None,
@@ -149,15 +162,37 @@ pub(super) fn run(
             e_pot: &e_pot,
             uniform_u: &|t| cluster.uniform_hubbard_u(t),
             phonon_field: &[],
+            approximation: approx.reference(),
         },
     )?;
     files.extend(observable_files);
-    files.extend(components(&dir, &config.output, &g, dt, dtau)?);
+    let output = &config.output;
+    files.extend(components(
+        &dir,
+        "g",
+        &output.blocks,
+        &output.elements,
+        &g,
+        dt,
+        dtau,
+    )?);
+    files.extend(components(
+        &dir,
+        "sigma",
+        &output.sigma_blocks,
+        &output.sigma_elements,
+        &sigma,
+        dt,
+        dtau,
+    )?);
     Ok(RunReport {
         files,
         n_matsubara: n_m,
-        drift_n: drift(&n, 0, norm),
+        n_initial: n[0],
+        drift_n,
         drift_e: drift(&etot, 0, norm),
+        fdt_failed,
         double_occupancy_total_rows,
+        statistics: diagnostics.on.then_some(statistics),
     })
 }

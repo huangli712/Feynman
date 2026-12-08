@@ -40,7 +40,7 @@ use kadanoffbaym::types::MATSUBARA;
 use crate::driver::SolverContext;
 use crate::greens::{GreenSet, HamiltonianSet};
 use crate::model::Cluster;
-use crate::sigma::{GW, SecondBorn, SelfEnergy, SolveError, TMatrixPH, TMatrixPP};
+use crate::sigma::{Auxiliary, GW, SecondBorn, SelfEnergy, SolveError, TMatrixPH, TMatrixPP};
 
 /// The FLEX approximation: the four component approximations and the
 /// scratch buffers of the combination, allocated at the first entry.
@@ -139,6 +139,14 @@ impl Flex {
 }
 
 impl SelfEnergy for Flex {
+    fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+        // the density channel and the two ladders; the second Born part
+        // keeps none
+        let mut out = self.gw.auxiliaries();
+        out.extend(self.tpp.auxiliaries());
+        out.extend(self.tph.auxiliaries());
+        out
+    }
     fn name(&self) -> &'static str {
         "FLEX"
     }
@@ -257,6 +265,8 @@ mod tests {
             step_max_iter: 200,
             step_mix: 1.0,
             residual_tol: 1e-10,
+            residual_stride: 1,
+            step_anderson: 0,
         };
         (contour, Integrator::new(2), solver)
     }

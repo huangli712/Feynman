@@ -119,6 +119,18 @@ pub fn drift(v: &[f64], base: usize, norm: f64) -> f64 {
         / norm
 }
 
+/// The largest absolute drift of a time series `v[0..=nt]` away from the
+/// reference `reference`: `max_t |v[t] - reference| / reference` when
+/// `reference > 0`, the absolute value otherwise (PLAN.md 6.1).
+pub fn drift_from(v: &[f64], reference: f64) -> f64 {
+    let worst = v.iter().map(|x| (x - reference).abs()).fold(0.0, f64::max);
+    if reference > 0.0 {
+        worst / reference
+    } else {
+        worst
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,6 +228,19 @@ mod tests {
         assert!((drift(&v, 1, 2.0) - 1e-3).abs() < 1e-15);
         assert!((drift(&v, 3, 1.0) - 2e-3).abs() < 1e-15);
         assert_eq!(drift(&v, 4, 1.0), 0.0);
+    }
+
+    /// The drift from a reference counts every step: a series with a
+    /// constant offset from the reference has the offset as its drift,
+    /// and a reference that is not positive is not a normalization.
+    #[test]
+    fn drift_from_a_reference() {
+        let offset = [1.01, 1.01, 1.01];
+        assert!((drift_from(&offset, 1.0) - 0.01).abs() < 1e-15);
+        let v = [2.0 + 3e-3, 2.0 - 1e-3, 2.0, 2.0 + 2e-3];
+        assert!((drift_from(&v, 2.0) - 1.5e-3).abs() < 1e-15);
+        assert!((drift_from(&v, 0.0) - 2.003).abs() < 1e-15);
+        assert!((drift_from(&v, -2.0) - 4.003).abs() < 1e-12);
     }
 
     /// The kinetic energy per site: the on-site terms of the site and

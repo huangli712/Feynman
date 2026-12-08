@@ -23,13 +23,13 @@ use kadanoffbaym::equilibrium::from_mat_k;
 use kadanoffbaym::math::extrapolate_timestep;
 
 use crate::driver::anderson::Anderson;
-use crate::driver::{DriverError, LogEvent, Phase, SolverContext, Stage};
+use crate::driver::{Diagnostics, DriverError, LogEvent, Phase, Rows, SolverContext, Stage};
 use crate::greens::{GreenSet, HamiltonianSet};
 use crate::sigma::{SelfEnergy, SolveError};
 
 use crate::driver::KB_MATSUBARA;
 
-use crate::driver::{for_chunks, for_chunks_zip, library_step};
+use crate::driver::{RESIDUAL_STEP, equation_residual, for_chunks, for_chunks_zip, library_step};
 
 /// Tolerance of the conjugate-gradient Matsubara solver of the library
 /// (the fixpoint and Fourier methods take no tolerance).
@@ -98,6 +98,48 @@ fn set_matsubara_vector(g: &mut GreenSet, v: &[Complex]) {
     }
 }
 
+/// The step `tstp` of `g` as a flat vector, block after block: the
+/// retarded row, the left-mixing row and the lesser column of the step,
+/// the parts a time step writes (`step_anderson`).
+fn step_vector(g: &GreenSet, tstp: i64) -> Vec<Complex> {
+    let mut v = Vec::new();
+    for gb in g.iter() {
+        for j in 0..=tstp {
+            v.extend_from_slice(gb.ret_raw_block(tstp, j));
+        }
+        let ntau = gb.ntau as i64;
+        for m in 0..=ntau {
+            v.extend_from_slice(gb.lmix_raw_block(tstp, m));
+        }
+        for i in 0..=tstp {
+            v.extend_from_slice(gb.less_raw_block(i, tstp));
+        }
+    }
+    v
+}
+
+/// Writes the flat vector `v` into the step `tstp` of `g`, as
+/// [`step_vector`] reads it.
+fn set_step_vector(g: &mut GreenSet, v: &[Complex], tstp: i64) {
+    let mut i = 0;
+    for gb in g.iter_mut() {
+        let d = gb.size1 * gb.size2;
+        for j in 0..=tstp {
+            gb.ret_raw_block_mut(tstp, j).copy_from_slice(&v[i..i + d]);
+            i += d;
+        }
+        let ntau = gb.ntau as i64;
+        for m in 0..=ntau {
+            gb.lmix_raw_block_mut(tstp, m).copy_from_slice(&v[i..i + d]);
+            i += d;
+        }
+        for t in 0..=tstp {
+            gb.less_raw_block_mut(t, tstp).copy_from_slice(&v[i..i + d]);
+            i += d;
+        }
+    }
+}
+
 /// `h_eff[t] = h[t]` at the steps `tstps` for every block: the
 /// approximation adds its term to the blocks a call is about to write
 /// and keeps the terms it wrote at the other steps.
@@ -139,6 +181,19 @@ fn residual_event(stage: Stage, kb: i64, tstp: i64, t: f64, err: f64) -> LogEven
     }
 }
 
+/// The event of the equation residual of the diagnostics.
+pub(super) fn equation_event(kb: i64, tstp: i64, t: f64, err: f64) -> LogEvent {
+    LogEvent {
+        stage: Stage::Propagate,
+        phase: Phase::EquationResidual,
+        kb_step: kb,
+        step: tstp,
+        t,
+        iter: -1,
+        err,
+    }
+}
+
 /// Runs the three stages for `approx` on the grid of `ctx`, in place on
 /// `g`; every iteration and every residual is reported through `log`.
 pub fn solve(
@@ -163,12 +218,30 @@ pub fn solve_with_sigma(
     sigma: &mut GreenSet,
     log: &mut impl FnMut(&LogEvent),
 ) -> Result<(), DriverError> {
+    solve_with_sigma_diagnostics(approx, ctx, g, sigma, Diagnostics::default(), log)
+}
+
+/// Runs the three stages for `approx` on the grid of `ctx`, in place on
+/// `g`, and keeps the two-time self-energy of the last evaluation in
+/// `sigma` (zero-initialized with the layout of `g`), for the observables
+/// that need it; every iteration and every residual is reported through
+/// `log`, and under the diagnostics `diagnostics` also the equation
+/// residual of every tenth propagation step and of the last one.
+pub fn solve_with_sigma_diagnostics(
+    approx: &mut dyn SelfEnergy,
+    ctx: &SolverContext,
+    g: &mut GreenSet,
+    sigma: &mut GreenSet,
+    diagnostics: Diagnostics,
+    log: &mut impl FnMut(&LogEvent),
+) -> Result<(), DriverError> {
     let s = ctx.solver;
     let k = s.order;
     let (nt, beta, mu, hstep) = (ctx.contour.nt, ctx.contour.beta, ctx.mu, ctx.hstep());
     let (layout, nk) = (g.layout(), g.n_points());
+    // the buffer of the previous iterate doubles as the copy of the
+    // residual checks once a stage has converged
     let mut g_old = sigma.clone();
-    let mut g_res = sigma.clone();
     let mut h_eff = HamiltonianSet::new(ctx.contour, layout, nk, Complex::ZERO);
     let method = ctx.method();
     let (threads, n_blocks) = (s.threads, g.as_slice().len());
@@ -243,7 +316,7 @@ pub fn solve_with_sigma(
         .matsubara(ctx, g, sigma, &mut h_eff)
         .map_err(inner(Stage::Matsubara, KB_MATSUBARA))?;
     let (gs, ss, hs) = (g.as_slice(), sigma.as_slice(), h_eff.as_slice());
-    for_chunks(threads, g_res.as_mut_slice(), |start, chunk| {
+    for_chunks(threads, g_old.as_mut_slice(), |start, chunk| {
         for (i, rb) in chunk.iter_mut().enumerate() {
             rb.memcpy_from_at(MATSUBARA, &gs[start + i]);
             dyson_mat(
@@ -260,7 +333,7 @@ pub fn solve_with_sigma(
             );
         }
     });
-    residual = distance_at(&g_res, g, MATSUBARA);
+    residual = distance_at(&g_old, g, MATSUBARA);
     log(&residual_event(
         Stage::Matsubara,
         KB_MATSUBARA,
@@ -329,13 +402,13 @@ pub fn solve_with_sigma(
         .start(ctx, g, sigma, &mut h_eff)
         .map_err(inner(Stage::Start, kb_start))?;
     let (gs, ss, hs) = (g.as_slice(), sigma.as_slice(), h_eff.as_slice());
-    for_chunks(threads, g_res.as_mut_slice(), |start, chunk| {
+    for_chunks(threads, g_old.as_mut_slice(), |start, chunk| {
         for (i, rb) in chunk.iter_mut().enumerate() {
             rb.memcpy_from(&gs[start + i]);
             dyson_start(rb, mu, &hs[start + i], &ss[start + i], beta, hstep, k);
         }
     });
-    residual = distance_up_to(&g_res, g, k);
+    residual = distance_up_to(&g_old, g, k);
     log(&residual_event(
         Stage::Start,
         kb_start,
@@ -374,6 +447,9 @@ pub fn solve_with_sigma(
             iter: -1,
             err: f64::NAN,
         });
+        // the acceleration of the corrector loop, with the history of
+        // this step alone
+        let mut step_accelerator = Anderson::new(s.step_anderson.max(0) as usize);
         converged = false;
         for iter in 0..s.step_max_iter {
             copy_at(&mut g_old, g, tstp);
@@ -408,7 +484,19 @@ pub fn solve_with_sigma(
                 converged = true;
                 break;
             }
-            mix(g, &mut g_old, tstp, s.step_mix);
+            if s.step_anderson > 0 {
+                // the residual of the input iterate and the accelerated
+                // step, as in the Matsubara loop
+                let x = step_vector(&g_old, tstp);
+                let f: Vec<Complex> = step_vector(g, tstp)
+                    .iter()
+                    .zip(&x)
+                    .map(|(a, b)| *a - *b)
+                    .collect();
+                set_step_vector(g, &step_accelerator.next(&x, &f, s.step_mix), tstp);
+            } else {
+                mix(g, &mut g_old, tstp, s.step_mix);
+            }
         }
         if !converged {
             return Err(DriverError::NotConverged {
@@ -418,41 +506,61 @@ pub fn solve_with_sigma(
                 err,
             });
         }
-        copy_hamiltonian_at(&mut h_eff, ctx.h, tstp..=tstp);
-        approx
-            .step(ctx, tstp, g, sigma, &mut h_eff)
-            .map_err(inner(Stage::Propagate, kb))?;
-        let (gs, ss, hs) = (g.as_slice(), sigma.as_slice(), h_eff.as_slice());
-        for_chunks_zip(
-            threads,
-            g_res.as_mut_slice(),
-            &mut workspaces,
-            |start, chunk, ws| {
-                for ((i, rb), ws) in chunk.iter_mut().enumerate().zip(ws.iter_mut()) {
-                    rb.memcpy_from(&gs[start + i]);
-                    dyson_timestep_ws(
-                        tstp,
-                        rb,
-                        mu,
-                        &hs[start + i],
-                        &ss[start + i],
-                        beta,
-                        hstep,
-                        ctx.integ,
-                        ws,
-                    );
-                }
-            },
-        );
-        residual = distance_at(&g_res, g, tstp);
-        log(&residual_event(Stage::Propagate, kb, tstp, t, residual));
-        if residual > s.residual_tol {
-            return Err(DriverError::Residual {
-                stage: Stage::Propagate,
-                kb_step: kb,
-                residual,
-                tol: s.residual_tol,
-            });
+        // the nonlinear residual of the accepted step: every
+        // `residual_stride`-th step from the first propagation step; the
+        // self-energy of the step is evaluated for the equation residual
+        // of the diagnostics as well
+        let checked = s.residual_stride > 0 && (tstp - (k + 1)) % s.residual_stride == 0;
+        let probed = diagnostics.on && (tstp % RESIDUAL_STEP == 0 || tstp == nt);
+        if checked || probed {
+            copy_hamiltonian_at(&mut h_eff, ctx.h, tstp..=tstp);
+            approx
+                .step(ctx, tstp, g, sigma, &mut h_eff)
+                .map_err(inner(Stage::Propagate, kb))?;
+        }
+        if checked {
+            let (gs, ss, hs) = (g.as_slice(), sigma.as_slice(), h_eff.as_slice());
+            for_chunks_zip(
+                threads,
+                g_old.as_mut_slice(),
+                &mut workspaces,
+                |start, chunk, ws| {
+                    for ((i, rb), ws) in chunk.iter_mut().enumerate().zip(ws.iter_mut()) {
+                        rb.memcpy_from(&gs[start + i]);
+                        dyson_timestep_ws(
+                            tstp,
+                            rb,
+                            mu,
+                            &hs[start + i],
+                            &ss[start + i],
+                            beta,
+                            hstep,
+                            ctx.integ,
+                            ws,
+                        );
+                    }
+                },
+            );
+            residual = distance_at(&g_old, g, tstp);
+            log(&residual_event(Stage::Propagate, kb, tstp, t, residual));
+            if residual > s.residual_tol {
+                return Err(DriverError::Residual {
+                    stage: Stage::Propagate,
+                    kb_step: kb,
+                    residual,
+                    tol: s.residual_tol,
+                });
+            }
+        }
+        // the equation residual of the accepted step, every tenth step and
+        // the last one, under the diagnostics
+        if probed {
+            log(&equation_event(
+                kb,
+                tstp,
+                t,
+                equation_residual(ctx, Rows::Step(tstp), g, sigma, &h_eff),
+            ));
         }
     }
     Ok(())

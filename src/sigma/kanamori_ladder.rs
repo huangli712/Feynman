@@ -51,7 +51,7 @@ use crate::kernels::Pair;
 use crate::model::{BareVertex, Cluster};
 use crate::sigma::ladder::{HartreeFock, LadderCore};
 use crate::sigma::pairs::{Channel, PairBasis, PairLists};
-use crate::sigma::{SelfEnergy, SolveError};
+use crate::sigma::{AuxBasis, AuxChannel, Auxiliary, SelfEnergy, SolveError};
 
 use crate::sigma::gw::self_energy as gw_self_energy;
 use crate::sigma::gw::{polarization, polarization_pairs};
@@ -111,6 +111,12 @@ impl KanamoriGW {
 }
 
 impl SelfEnergy for KanamoriGW {
+    fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+        // the density channel of the Kanamori vertex on the spin-orbitals
+        self.core.workspace.as_ref().map_or_else(Vec::new, |ws| {
+            Vec::from(ws.auxiliaries(AuxChannel::Gw, AuxBasis::SpinOrbital))
+        })
+    }
     fn name(&self) -> &'static str {
         "KanamoriGW"
     }
@@ -208,6 +214,12 @@ impl KanamoriTPP {
 }
 
 impl SelfEnergy for KanamoriTPP {
+    fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+        let Some(ws) = self.core.workspace.as_ref() else {
+            return Vec::new();
+        };
+        Vec::from(ws.auxiliaries(AuxChannel::Pair, self.lists.aux_basis()))
+    }
     fn name(&self) -> &'static str {
         "KanamoriTPP"
     }
@@ -309,6 +321,12 @@ impl KanamoriTPH {
 }
 
 impl SelfEnergy for KanamoriTPH {
+    fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+        let Some(ws) = self.core.workspace.as_ref() else {
+            return Vec::new();
+        };
+        Vec::from(ws.auxiliaries(AuxChannel::Hole, self.lists.aux_basis()))
+    }
     fn name(&self) -> &'static str {
         "KanamoriTPH"
     }
@@ -411,6 +429,12 @@ impl KanamoriTPHFull {
 }
 
 impl SelfEnergy for KanamoriTPHFull {
+    fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+        let Some(ws) = self.core.workspace.as_ref() else {
+            return Vec::new();
+        };
+        Vec::from(ws.auxiliaries(AuxChannel::Hole, self.lists.aux_basis()))
+    }
     fn name(&self) -> &'static str {
         "KanamoriTPHFull"
     }
@@ -673,6 +697,8 @@ mod tests {
                 step_max_iter: 200,
                 step_mix: 1.0,
                 residual_tol: 1e-10,
+                residual_stride: 1,
+                step_anderson: 0,
             };
             let h = HamiltonianSet::new(&contour, SpinLayout::Dense { n_orb: n }, 1, Complex::ZERO);
             let mut g = GreenSet::zeros(&contour, SpinLayout::Dense { n_orb: n }, 1);

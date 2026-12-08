@@ -60,6 +60,7 @@
 
 mod anderson;
 mod context;
+mod diagnostics;
 mod error;
 mod event;
 mod oneshot;
@@ -69,15 +70,20 @@ mod steps;
 mod threading;
 
 pub use context::SolverContext;
+pub use diagnostics::{Diagnostics, RESIDUAL_STEP};
 pub use error::DriverError;
 pub use event::{LogEvent, Phase, Stage};
-pub use residual::{DysonResidual, Rows, Vie2Residual};
+pub use residual::{DysonResidual, Rows, Vie2Failure, Vie2Residual};
 
 pub use solve::MATSUBARA_CG_TOL;
 pub use steps::KB_MATSUBARA;
 
-pub use oneshot::{solve_free, solve_one_shot};
-pub use residual::{dyson_residual, vie2_residual};
-pub use solve::{solve, solve_with_sigma};
+pub use oneshot::{solve_free, solve_one_shot, solve_one_shot_diagnostics};
+pub use residual::{
+    dyson_residual, equation_residual, solve_vie2_mat, vie2_mat_residual, vie2_residual,
+};
+pub use solve::{solve, solve_with_sigma, solve_with_sigma_diagnostics};
 pub use steps::{kb_step, library_step};
-pub use threading::{chunks, for_chunks, for_chunks_with, for_chunks_zip, n_chunks};
+pub use threading::{
+    chunks, for_chunks, for_chunks_with, for_chunks_zip, n_chunks, try_for_chunks_with,
+};

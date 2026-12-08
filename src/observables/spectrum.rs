@@ -115,6 +115,64 @@ impl Spectrum {
     }
 }
 
+/// The window of the Wigner transform (`window_shape` of the
+/// configuration, G23 of the v4 plan): the one-sided Hann window, the
+/// default, the Blackman window, or the rectangle. The weights of the
+/// relative times are `2 hstep w (s)`, with the half weight at `tau = 0`
+/// for the one-sided transform and the full weight for the two-sided one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowShape {
+    /// The Hann window `w (s) = ( 1 + cos (pi s / S) ) / 2`.
+    #[default]
+    Hann,
+
+    /// The Blackman window
+    /// `w (s) = 0.42 + 0.5 cos (pi s / S) + 0.08 cos (2 pi s / S)`.
+    Blackman,
+
+    /// The rectangle `w (s) = 1`.
+    Rect,
+}
+
+impl WindowShape {
+    /// Name in the configuration file.
+    pub fn name(self) -> &'static str {
+        match self {
+            WindowShape::Hann => "hann",
+            WindowShape::Blackman => "blackman",
+            WindowShape::Rect => "rect",
+        }
+    }
+
+    /// The window with this name, if any.
+    pub fn from_name(name: &str) -> Option<WindowShape> {
+        [WindowShape::Hann, WindowShape::Blackman, WindowShape::Rect]
+            .into_iter()
+            .find(|shape| shape.name() == name)
+    }
+
+    /// The window function at the relative index `s` of `0..=window`.
+    fn weight(self, s: usize, window: usize) -> f64 {
+        let x = PI * s as f64 / window as f64;
+        match self {
+            WindowShape::Hann => 0.5 * (1.0 + x.cos()),
+            WindowShape::Blackman => 0.42 + 0.5 * x.cos() + 0.08 * (2.0 * x).cos(),
+            WindowShape::Rect => 1.0,
+        }
+    }
+}
+
+/// The one-sided weights `2 hstep w (s)` of the relative times
+/// `tau_s = 2 s hstep`, with the half weight `hstep` at the zero.
+fn weights(shape: WindowShape, window: usize, hstep: f64) -> Vec<f64> {
+    (0..=window)
+        .map(|s| {
+            let w = shape.weight(s, window);
+            hstep * if s == 0 { 1.0 } else { 2.0 * w }
+        })
+        .collect()
+}
+
 /// The frequencies of the padded transform,
 /// `omega_k = pi k / (nfft hstep)` with `k = -nfft / 2 + 1 ... nfft / 2`,
 /// in ascending order; `nfft` is even.
@@ -149,19 +207,67 @@ pub fn wigner<'a>(
     nfft: usize,
     hstep: f64,
 ) -> Vec<DenseMat> {
+    wigner_shaped(WindowShape::Hann, d, read, t_avg, window, nfft, hstep)
+}
+
+/// [`wigner`] with the window `shape`.
+pub fn wigner_shaped<'a>(
+    shape: WindowShape,
+    d: usize,
+    read: impl Fn(i64, i64) -> &'a [Complex],
+    t_avg: i64,
+    window: usize,
+    nfft: usize,
+    hstep: f64,
+) -> Vec<DenseMat> {
+    let elements = all_elements(d);
+    wigner_elements_shaped(shape, d, &elements, read, t_avg, window, nfft, hstep)
+}
+
+/// [`wigner`] for the elements `(a, b)` of `elements` alone; the other
+/// elements of the result are left zero (the observables that read the
+/// diagonal alone transform the diagonal, G26 of the v4 plan).
+pub fn wigner_elements<'a>(
+    d: usize,
+    elements: &[(usize, usize)],
+    read: impl Fn(i64, i64) -> &'a [Complex],
+    t_avg: i64,
+    window: usize,
+    nfft: usize,
+    hstep: f64,
+) -> Vec<DenseMat> {
+    wigner_elements_shaped(
+        WindowShape::Hann,
+        d,
+        elements,
+        read,
+        t_avg,
+        window,
+        nfft,
+        hstep,
+    )
+}
+
+/// [`wigner_elements`] with the window `shape`.
+#[allow(clippy::too_many_arguments)]
+pub fn wigner_elements_shaped<'a>(
+    shape: WindowShape,
+    d: usize,
+    elements: &[(usize, usize)],
+    read: impl Fn(i64, i64) -> &'a [Complex],
+    t_avg: i64,
+    window: usize,
+    nfft: usize,
+    hstep: f64,
+) -> Vec<DenseMat> {
     assert!(window >= 1, "wigner: the window is at least one step");
     assert!(
         nfft >= 2 * (window + 1) && nfft.is_multiple_of(2),
         "wigner: an even nfft >= 2 (window + 1), got {nfft}"
     );
     // the weights of the relative times: the half weight at the zero
-    let weights: Vec<f64> = (0..=window)
-        .map(|s| {
-            let w = 0.5 * (1.0 + (PI * s as f64 / window as f64).cos());
-            hstep * if s == 0 { 1.0 } else { 2.0 * w }
-        })
-        .collect();
-    padded_transform(d, nfft, hstep, |a, b, x| {
+    let weights = weights(shape, window, hstep);
+    padded_transform(d, elements, nfft, hstep, |a, b, x| {
         for s in 0..=window {
             x[s] = read(t_avg + s as i64, t_avg - s as i64)[a * d + b].scale(weights[s]);
         }
@@ -187,6 +293,19 @@ pub fn wigner_two_sided(
     nfft: usize,
     hstep: f64,
 ) -> Vec<DenseMat> {
+    wigner_two_sided_shaped(WindowShape::Hann, d, element, t_avg, window, nfft, hstep)
+}
+
+/// [`wigner_two_sided`] with the window `shape`.
+pub fn wigner_two_sided_shaped(
+    shape: WindowShape,
+    d: usize,
+    element: impl Fn(i64, i64, usize, usize) -> Complex,
+    t_avg: i64,
+    window: usize,
+    nfft: usize,
+    hstep: f64,
+) -> Vec<DenseMat> {
     assert!(
         window >= 1,
         "wigner_two_sided: the window is at least one step"
@@ -198,11 +317,12 @@ pub fn wigner_two_sided(
     // the weights of the relative times: the full weight at the zero
     let weights: Vec<f64> = (0..=window)
         .map(|s| {
-            let w = 0.5 * (1.0 + (PI * s as f64 / window as f64).cos());
+            let w = shape.weight(s, window);
             hstep * if s == 0 { 2.0 } else { 2.0 * w }
         })
         .collect();
-    padded_transform(d, nfft, hstep, |a, b, x| {
+    let elements = all_elements(d);
+    padded_transform(d, &elements, nfft, hstep, |a, b, x| {
         for s in -(window as i64)..=window as i64 {
             // the negative relative indices wrap to the end of the array
             let index = if s < 0 { nfft as i64 + s } else { s };
@@ -256,7 +376,7 @@ pub fn pes_spectrum(
     let norm = hstep * (probe[0] * probe[0] + 2.0 * probe[1..].iter().map(|w| w * w).sum::<f64>());
     let scale = hstep * hstep / (2.0 * PI * norm);
     let minus_i = Complex::new(0.0, -1.0);
-    let a = padded_transform(1, nfft, hstep / 2.0, |_, _, x| {
+    let a = padded_transform(1, &[(0, 0)], nfft, hstep / 2.0, |_, _, x| {
         for a in -(window as i64)..=window as i64 {
             for b in -(window as i64)..=window as i64 {
                 let weight = probe[a.unsigned_abs() as usize] * probe[b.unsigned_abs() as usize];
@@ -278,14 +398,21 @@ pub fn pes_spectrum(
     }
 }
 
-/// The backward `fft` of the padded relative-time samples of every
-/// element `(a, b)` of a `d x d` block, one matrix per frequency in the
-/// ascending order of `frequencies`: `fill (a, b, x)` receives the zeroed
+/// The elements `(a, b)` of a `d x d` block, row by row.
+fn all_elements(d: usize) -> Vec<(usize, usize)> {
+    (0..d).flat_map(|a| (0..d).map(move |b| (a, b))).collect()
+}
+
+/// The backward `fft` of the padded relative-time samples of the
+/// elements `(a, b)` of `elements`, of a `d x d` block whose other
+/// elements are left zero, one matrix per frequency in the ascending
+/// order of `frequencies`: `fill (a, b, x)` receives the zeroed
 /// array of the `nfft` samples and stores the weighted samples of the
 /// element, the relative index `s` (`tau_s = 2 s hstep`) at `s` and a
 /// negative one at `nfft + s` (the exponent is periodic in the index).
 fn padded_transform(
     d: usize,
+    elements: &[(usize, usize)],
     nfft: usize,
     hstep: f64,
     mut fill: impl FnMut(usize, usize, &mut [Complex]),
@@ -300,13 +427,11 @@ fn padded_transform(
     // the transformed function, `gt[k][(a, b)]`
     let mut gt = vec![vec![Complex::ZERO; d * d]; nfft];
     let mut x = vec![Complex::ZERO; nfft];
-    for a in 0..d {
-        for b in 0..d {
-            x.iter_mut().for_each(|z| *z = Complex::ZERO);
-            fill(a, b, &mut x);
-            for (value, slot) in fft(&x, FftDirection::Backward).into_iter().zip(&mut gt) {
-                slot[a * d + b] = value;
-            }
+    for &(a, b) in elements {
+        x.iter_mut().for_each(|z| *z = Complex::ZERO);
+        fill(a, b, &mut x);
+        for (value, slot) in fft(&x, FftDirection::Backward).into_iter().zip(&mut gt) {
+            slot[a * d + b] = value;
         }
     }
     // the indices of the transform in the order of the frequencies
@@ -339,6 +464,57 @@ pub fn spectral_function(
     nfft: usize,
     hstep: f64,
 ) -> Spectrum {
+    spectral(g, t_avg, window, nfft, hstep, false, WindowShape::Hann)
+}
+
+/// [`spectral_function`] with the window `shape`.
+pub fn spectral_function_shaped(
+    shape: WindowShape,
+    g: &ContourGreen,
+    t_avg: i64,
+    window: usize,
+    nfft: usize,
+    hstep: f64,
+) -> Spectrum {
+    spectral(g, t_avg, window, nfft, hstep, false, shape)
+}
+
+/// [`spectral_function`] of the diagonal elements alone: the
+/// off-diagonal elements of the result are zero (the observables that
+/// read the diagonal alone, G26 of the v4 plan).
+pub fn spectral_diagonal(
+    g: &ContourGreen,
+    t_avg: i64,
+    window: usize,
+    nfft: usize,
+    hstep: f64,
+) -> Spectrum {
+    spectral(g, t_avg, window, nfft, hstep, true, WindowShape::Hann)
+}
+
+/// [`spectral_diagonal`] with the window `shape`.
+pub fn spectral_diagonal_shaped(
+    shape: WindowShape,
+    g: &ContourGreen,
+    t_avg: i64,
+    window: usize,
+    nfft: usize,
+    hstep: f64,
+) -> Spectrum {
+    spectral(g, t_avg, window, nfft, hstep, true, shape)
+}
+
+/// [`spectral_function`], of the diagonal elements alone when `diagonal`
+/// is set, with the window `shape`.
+fn spectral(
+    g: &ContourGreen,
+    t_avg: i64,
+    window: usize,
+    nfft: usize,
+    hstep: f64,
+    diagonal: bool,
+    shape: WindowShape,
+) -> Spectrum {
     let nt = g.nt as i64;
     assert!(
         window >= 1,
@@ -354,14 +530,13 @@ pub fn spectral_function(
     );
     let d = g.size1;
     assert_eq!(d, g.size2, "spectral_function: a square block");
-    let transformed = wigner(
-        d,
-        |t, m| g.ret.block(g.ret.idx(t, m)),
-        t_avg,
-        window,
-        nfft,
-        hstep,
-    );
+    let read = |t, m| g.ret.block(g.ret.idx(t, m));
+    let transformed = if diagonal {
+        let elements: Vec<(usize, usize)> = (0..d).map(|a| (a, a)).collect();
+        wigner_elements_shaped(shape, d, &elements, read, t_avg, window, nfft, hstep)
+    } else {
+        wigner_shaped(shape, d, read, t_avg, window, nfft, hstep)
+    };
     let scale = 1.0 / (2.0 * PI);
     Spectrum {
         t_avg,
@@ -373,7 +548,7 @@ pub fn spectral_function(
             .map(|gt| {
                 let mut mat = DenseMat::zeros(d);
                 for a in 0..d {
-                    for b in 0..d {
+                    for b in (0..d).filter(|b| !diagonal || *b == a) {
                         // i (G~_ab - G~_ba^*) / (2 pi), a real number on
                         // the diagonal
                         let p = gt.get(a, b);
@@ -424,6 +599,59 @@ mod tests {
             }
         }
         g
+    }
+
+    /// Case U5 (V4e of the v4 plan): the spectral function of the
+    /// diagonal elements alone carries the diagonal of the full one,
+    /// element for element, and zeros off it.
+    #[test]
+    fn u5_diagonal_spectrum_matches_the_full_one() {
+        let (nt, t_avg, window, nfft) = (60i64, 30i64, 20usize, 128usize);
+        let (d, eps, u) = (2usize, [0.3, -0.5], [0.6, 0.8, -0.8, 0.6]);
+        let g = filled(nt, d, &eps, &u);
+        let full = spectral_function(&g, t_avg, window, nfft, H);
+        let diagonal = spectral_diagonal(&g, t_avg, window, nfft, H);
+        assert_eq!(full.omega, diagonal.omega);
+        for (m, n) in full.a.iter().zip(&diagonal.a) {
+            assert_eq!(m.get(0, 0), n.get(0, 0));
+            assert_eq!(m.get(1, 1), n.get(1, 1));
+            assert_eq!(n.get(0, 1), Complex::ZERO);
+            assert_eq!(n.get(1, 0), Complex::ZERO);
+        }
+    }
+
+    /// Case U6 (V6c of the v4 plan): the three windows of the Wigner
+    /// transform keep the sum rule of the diagonal elements (`1`, to
+    /// `1e-6`, whatever the window: the frequency sum picks the relative
+    /// time zero) and place the larger pole of the block within one
+    /// frequency spacing.
+    #[test]
+    fn u6_windows_keep_the_sum_rule_and_the_peaks() {
+        let (nt, t_avg, window, nfft) = (100i64, 50i64, 40usize, 256usize);
+        let (d, eps, u) = (2usize, [1.5, -0.5], [0.6, 0.8, -0.8, 0.6]);
+        let g = filled(nt, d, &eps, &u);
+        for shape in [WindowShape::Hann, WindowShape::Blackman, WindowShape::Rect] {
+            let s = spectral_diagonal_shaped(shape, &g, t_avg, window, nfft, H);
+            let first: f64 = s.a.iter().map(|mat| mat.get(0, 0).re).sum::<f64>() * s.domega;
+            for a in 0..d {
+                let sum: f64 = s.a.iter().map(|mat| mat.get(a, a).re).sum::<f64>() * s.domega;
+                assert!((sum - 1.0).abs() <= 1e-6, "{:?}: {sum:.9}", shape);
+            }
+            // the larger pole (the weight 0.64 of the mode `-0.5` in either orbital)
+            let (peak, _) = s.omega.iter().zip(&s.a).fold(
+                (f64::NAN, f64::NEG_INFINITY),
+                |best, (omega, mat)| {
+                    let value = mat.get(0, 0).re;
+                    if value > best.1 {
+                        (*omega, value)
+                    } else {
+                        best
+                    }
+                },
+            );
+            eprintln!("U6: {:?}: sum rule {first:.9}, peak {peak:.4}", shape);
+            assert!((peak + 0.5).abs() <= s.domega, "{:?}: {peak:.4}", shape);
+        }
     }
 
     /// A Green's function of the free level `eps` at `mu`, in

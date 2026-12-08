@@ -36,20 +36,20 @@ use kadanoffbaym::vie2::Vie2Workspace;
 use kadanoffbaym::types::MATSUBARA;
 
 use kadanoffbaym::observables::density_matrix;
-use kadanoffbaym::vie2::{vie2_mat, vie2_start, vie2_timestep_ws};
+use kadanoffbaym::vie2::{vie2_start, vie2_timestep_ws};
 
 use crate::driver::SolverContext;
+
+use crate::driver::solve_vie2_mat;
 use crate::greens::{GreenSet, HamiltonianSet};
 use crate::model::{BareVertex, Cluster, Vertex};
-use crate::sigma::SolveError;
+use crate::sigma::{AuxBasis, AuxChannel, Auxiliary, SolveError};
 
 use crate::greens::SPIN;
 
-use crate::model::{hartree_fock, index};
+use crate::sigma::channel_pair;
 
-/// The number of preconditioned residual corrections of `vie2_mat`: the
-/// Matsubara residual of the susceptibility is at the rounding level.
-const NFIXPOINT: i64 = 12;
+use crate::model::{hartree_fock, index};
 
 /// A stored component of a contour function.
 #[derive(Clone, Copy, Debug)]
@@ -112,6 +112,9 @@ pub(crate) struct LadderCore {
 
     /// The bosonic workspace; allocated at the first entry.
     pub workspace: Option<Workspace>,
+
+    /// The name of the approximation in the messages.
+    quantity: String,
 }
 
 impl LadderCore {
@@ -171,6 +174,7 @@ impl LadderCore {
             vertex,
             hf,
             workspace: None,
+            quantity: name.to_string(),
         }
     }
 
@@ -187,8 +191,8 @@ impl LadderCore {
     }
 
     /// The Matsubara entry: the bubble `Q` on the Matsubara component,
-    /// `X` by `vie2_mat`, `W`, then the self-energy on the component, for
-    /// every block.
+    /// `X` by the fixed-point solve of `solve_vie2_mat`, `W`, then the
+    /// self-energy on the component, for every block.
     #[allow(clippy::too_many_arguments)]
     pub fn write_matsubara(
         &mut self,
@@ -206,7 +210,10 @@ impl LadderCore {
             .get_or_insert_with(|| Workspace::new(ctx, self.vertex[0].nrows()));
         let mut last = None;
         for ((gb, sb), hb) in g.iter().zip(sigma.iter_mut()).zip(h_eff.iter_mut()) {
-            let step = |ws: &mut Workspace, gb: &ContourGreen, sb: &mut ContourGreen| {
+            let step = |ws: &mut Workspace,
+                        gb: &ContourGreen,
+                        sb: &mut ContourGreen|
+             -> Result<(), SolveError> {
                 bubble(MATSUBARA, gb, &mut ws.source);
                 kernels(
                     MATSUBARA,
@@ -216,22 +223,23 @@ impl LadderCore {
                     &mut ws.kernel,
                     &mut ws.kernel_cc,
                 );
-                vie2_mat(
+                solve_vie2_mat(
                     &mut ws.solution,
                     &ws.kernel,
                     &ws.kernel_cc,
                     &ws.source,
-                    ctx.solver.beta,
                     ctx.integ,
-                    ctx.method(),
-                    NFIXPOINT,
-                    ctx.solver.mats_max_iter,
-                    ctx.solver.mats_tol,
-                );
+                    ctx.solver.beta,
+                    ctx.solver.residual_tol,
+                )
+                .map_err(|failure| {
+                    SolveError::residual(self.quantity.clone(), failure, ctx.solver.residual_tol)
+                })?;
                 screen(MATSUBARA, &ws.solution, &self.vertex, &mut ws.screened);
                 self_energy(MATSUBARA, gb, &ws.screened, sb);
+                Ok(())
             };
-            step(ws, gb, sb);
+            step(ws, gb, sb)?;
             last = Some(self.hf.add(MATSUBARA, gb, hb));
         }
         if let Some(sh) = last {
@@ -384,6 +392,17 @@ impl Workspace {
             vie2: Vie2Workspace::new(ctx.order(), d, ctx.contour.ntau as usize),
         }
     }
+
+    /// The auxiliary pair of the workspace (V6e of the v4 plan): `chi`,
+    /// the solution, and `screened`, of the channel `channel` of a
+    /// cluster on the basis `basis`.
+    pub(crate) fn auxiliaries<'a>(
+        &'a self,
+        channel: AuxChannel,
+        basis: AuxBasis,
+    ) -> [Auxiliary<'a>; 2] {
+        channel_pair(channel, None, None, basis, &self.solution, &self.screened)
+    }
 }
 
 /// A contour of the grid of `contour` with the block size `d`.
@@ -399,8 +418,8 @@ pub(crate) fn block_contour(contour: &Contour, d: usize) -> Contour {
 }
 
 /// The spin-flip vertex of the on-site Hubbard interaction in the
-/// spin-orbital basis: `V_{a b} = U_a delta_{a b}` between opposite spins
-/// on a site (the reference of the unit tests).
+/// spin-orbital basis: `V_{(i s), (i s')} = U_i delta_{s, 1 - s'}`,
+/// opposite spins on the site `i` (the reference of the unit tests).
 #[cfg(test)]
 pub(crate) fn vertex_spin_flip(u: &[f64], d: usize) -> DenseMat {
     let mut v = DenseMat::zeros(d);

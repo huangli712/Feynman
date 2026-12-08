@@ -19,8 +19,10 @@ use kadanoffbaym::io::fmt_g17;
 use crate::config::cluster::{ClusterSpec, Target};
 use crate::config::holstein::HolsteinSpec;
 use crate::config::lattice::LatticeSpec;
-use crate::config::observables::{ObservableKind, Observables};
+use crate::config::observables::{ObservableKind, Observables, TwoParticleSpec};
 use crate::config::value::{Diag, Entry, Table, Value};
+use crate::model::DriveShape;
+use crate::sigma::{AuxChannel, AuxQuantity};
 
 use crate::config::holstein::{HOLSTEIN_APPROXIMATIONS, HUBBARD_HOLSTEIN_APPROXIMATIONS};
 
@@ -214,6 +216,17 @@ pub struct Solver {
 
     /// Threshold of the nonlinear residual checked after every stage.
     pub residual_tol: f64,
+
+    /// Stride of the residual check of the propagation: every
+    /// `residual_stride`-th step from the first propagation step, no step
+    /// with `0`. The Matsubara stage and the start-up block are always
+    /// checked.
+    pub residual_stride: i64,
+
+    /// The number of stored iterations of the Anderson acceleration of
+    /// the corrector loop of a propagation step (G11); `0` keeps the
+    /// linear mixing of `step_mix` alone.
+    pub step_anderson: i64,
 }
 
 impl Solver {
@@ -244,6 +257,12 @@ impl Solver {
 
     /// Default of `residual_tol`.
     pub const DEFAULT_RESIDUAL_TOL: f64 = 1e-8;
+
+    /// Default of `residual_stride`.
+    pub const DEFAULT_RESIDUAL_STRIDE: i64 = 1;
+
+    /// Default of `step_anderson`.
+    pub const DEFAULT_STEP_ANDERSON: i64 = 0;
 
     /// Smallest number of Matsubara intervals the grid accepts: even and
     /// at least both 4 (the Matsubara seed) and the solver order (the
@@ -291,6 +310,10 @@ struct PartialSolver {
     step_mix: Option<f64>,
 
     residual_tol: Option<f64>,
+
+    residual_stride: Option<i64>,
+
+    step_anderson: Option<i64>,
 }
 
 impl PartialSolver {
@@ -322,6 +345,10 @@ impl PartialSolver {
             step_max_iter: self.step_max_iter.unwrap_or(Solver::DEFAULT_MAX_ITER),
             step_mix: self.step_mix.unwrap_or(Solver::DEFAULT_STEP_MIX),
             residual_tol: self.residual_tol.unwrap_or(Solver::DEFAULT_RESIDUAL_TOL),
+            residual_stride: self
+                .residual_stride
+                .unwrap_or(Solver::DEFAULT_RESIDUAL_STRIDE),
+            step_anderson: self.step_anderson.unwrap_or(Solver::DEFAULT_STEP_ANDERSON),
         })
     }
 }
@@ -356,6 +383,15 @@ pub struct Output {
     /// The elements whose four components are written as tables
     /// (`g_k{k}_s{spin}_{i}{j}_{component}.txt`); none by default.
     pub elements: Vec<ElementSpec>,
+
+    /// The k points whose self-energy block is written in the text
+    /// format of the library (`sigma_k{k}_s{spin}.txt`); none by default.
+    pub sigma_blocks: Vec<usize>,
+
+    /// The elements of the self-energy whose four components are written
+    /// as tables (`sigma_k{k}_s{spin}_{i}{j}_{component}.dat`); none by
+    /// default.
+    pub sigma_elements: Vec<ElementSpec>,
 }
 
 /// Effective configuration of one run.
@@ -418,6 +454,19 @@ impl Display for Config {
         writeln!(f, "solver.order = {}", s.order)?;
         writeln!(f, "solver.threads = {}", s.threads)?;
         writeln!(f, "solver.mode = {}", s.mode.name())?;
+        writeln!(f, "solver.method = {}", s.method.name())?;
+        writeln!(f, "solver.mats_tol = {}", fmt_g17(s.mats_tol))?;
+        writeln!(f, "solver.mats_max_iter = {}", s.mats_max_iter)?;
+        writeln!(f, "solver.mix = {}", fmt_g17(s.mix))?;
+        writeln!(f, "solver.anderson = {}", s.anderson)?;
+        writeln!(f, "solver.start_tol = {}", fmt_g17(s.start_tol))?;
+        writeln!(f, "solver.start_max_iter = {}", s.start_max_iter)?;
+        writeln!(f, "solver.step_tol = {}", fmt_g17(s.step_tol))?;
+        writeln!(f, "solver.step_max_iter = {}", s.step_max_iter)?;
+        writeln!(f, "solver.step_mix = {}", fmt_g17(s.step_mix))?;
+        writeln!(f, "solver.residual_tol = {}", fmt_g17(s.residual_tol))?;
+        writeln!(f, "solver.residual_stride = {}", s.residual_stride)?;
+        writeln!(f, "solver.step_anderson = {}", s.step_anderson)?;
         writeln!(f, "output.dir = {}", self.output.dir)?;
         self.observables.summary(f)
     }
@@ -502,6 +551,8 @@ pub fn resolve(
         dir: "out".to_string(),
         blocks: Vec::new(),
         elements: Vec::new(),
+        sigma_blocks: Vec::new(),
+        sigma_elements: Vec::new(),
     });
     if let Some(dir) = overrides.output_dir.clone() {
         output.dir = dir;
@@ -523,6 +574,15 @@ pub fn resolve(
         &mut diags,
     );
     check_field(cluster.as_ref(), &mut diags);
+    check_drives(
+        &solver,
+        model,
+        cluster.as_ref(),
+        lattice.as_ref(),
+        holstein.as_ref(),
+        &merged,
+        &mut diags,
+    );
     let observables = observables.unwrap_or_default();
     check_observables(
         &observables,
@@ -549,10 +609,11 @@ pub fn resolve(
     })
 }
 
-/// Checks the selected blocks and elements of `[output]` against the k
-/// points and the block of the model: a cluster is one k point with one
-/// dense block of the two spins, a lattice has `nk` k points and two spin
-/// blocks of the size of the site-orbitals.
+/// Checks the selected blocks and elements of `[output]` (`blocks`,
+/// `elements`, `sigma_blocks`, `sigma_elements`) against the k points and
+/// the block of the model: a cluster is one k point with one dense block
+/// of the two spins, a lattice has `nk` k points and two spin blocks of
+/// the size of the site-orbitals.
 fn check_selection(
     output: &Output,
     cluster: Option<&ClusterSpec>,
@@ -576,60 +637,70 @@ fn check_selection(
             None => Diag::nowhere(&path, msg),
         });
     };
-    let line = lines("blocks");
-    for (n, k) in output.blocks.iter().enumerate() {
-        if *k >= nk {
-            report(
-                format!("output.blocks.{n}"),
-                line,
-                format!("k point {k} out of range: the model has {nk} k point(s)"),
-                diags,
-            );
-        }
-    }
-    let line = lines("elements");
-    for (n, e) in output.elements.iter().enumerate() {
-        let path = format!("output.elements.{n}");
-        if e.k >= nk {
-            report(
-                format!("{path}.k"),
-                line,
-                format!(
-                    "k point {} out of range: the model has {nk} k point(s)",
-                    e.k
-                ),
-                diags,
-            );
-        }
-        if e.spin >= spins {
-            report(
-                format!("{path}.spin"),
-                line,
-                format!(
-                    "spin block {} out of range: the model has {spins} spin block(s)",
-                    e.spin
-                ),
-                diags,
-            );
-        }
-        for (key, index) in [("i", e.i), ("j", e.j)] {
-            if index >= block {
+    for (name, list) in [
+        ("blocks", &output.blocks),
+        ("sigma_blocks", &output.sigma_blocks),
+    ] {
+        let line = lines(name);
+        for (n, k) in list.iter().enumerate() {
+            if *k >= nk {
                 report(
-                    format!("{path}.{key}"),
+                    format!("output.{name}.{n}"),
                     line,
-                    format!("index {index} out of range: the block has the size {block}"),
+                    format!("k point {k} out of range: the model has {nk} k point(s)"),
                     diags,
                 );
+            }
+        }
+    }
+    for (name, list) in [
+        ("elements", &output.elements),
+        ("sigma_elements", &output.sigma_elements),
+    ] {
+        let line = lines(name);
+        for (n, e) in list.iter().enumerate() {
+            let path = format!("output.{name}.{n}");
+            if e.k >= nk {
+                report(
+                    format!("{path}.k"),
+                    line,
+                    format!(
+                        "k point {} out of range: the model has {nk} k point(s)",
+                        e.k
+                    ),
+                    diags,
+                );
+            }
+            if e.spin >= spins {
+                report(
+                    format!("{path}.spin"),
+                    line,
+                    format!(
+                        "spin block {} out of range: the model has {spins} spin block(s)",
+                        e.spin
+                    ),
+                    diags,
+                );
+            }
+            for (key, index) in [("i", e.i), ("j", e.j)] {
+                if index >= block {
+                    report(
+                        format!("{path}.{key}"),
+                        line,
+                        format!("index {index} out of range: the block has the size {block}"),
+                        diags,
+                    );
+                }
             }
         }
     }
 }
 
 /// Checks the enabled observables against the model and the grid of the
-/// merged configuration: the support of the model, the single-orbital
-/// condition, the probe steps (`window <= t <= nt - window`; the probe
-/// steps of the optical response begin at the solver order) and the k
-/// points. The diagnostics point at the lines of the merged values.
+/// merged configuration: the support of the model, the probe steps
+/// (`window <= t <= nt - window`; the probe steps of the optical response
+/// begin at the solver order), the k points and the site-orbitals. The
+/// diagnostics point at the lines of the merged values.
 #[allow(clippy::too_many_arguments)]
 fn check_observables(
     observables: &Observables,
@@ -641,12 +712,16 @@ fn check_observables(
     root: &Table,
     diags: &mut Vec<Diag>,
 ) {
-    let (nk, orbitals) = match lattice.or(holstein.map(|h| &h.lattice)) {
+    let (nk, site_orbitals) = match lattice.or(holstein.map(|h| &h.lattice)) {
         Some(spec) => (spec.nk.iter().product(), spec.n_site_orbitals()),
-        None => (1, cluster.map_or(0, |c| 2 * c.n_site_orbitals())),
+        None => (1, cluster.map_or(0, |c| c.n_site_orbitals())),
     };
     let table = root.entry("observables").and_then(|e| e.value.as_table());
     let line_of = |key: &str| table.map_or(0, |t| t.line_of(key));
+    // the approximation of an electronic table, for its auxiliary blocks
+    let approximation = cluster
+        .map(|c| c.approximation.as_str())
+        .or_else(|| lattice.map(|l| l.approximation.as_str()));
     let report = |path: String, line: usize, msg: String, diags: &mut Vec<Diag>| {
         diags.push(Diag::at(&path, line, msg));
     };
@@ -661,23 +736,54 @@ fn check_observables(
             );
             continue;
         }
-        if spec.kind.needs_single_orbital(model) && orbitals != 1 {
-            report(
-                format!("observables.list.{n}"),
-                line_of("list"),
-                format!("{name} needs a single orbital: the model has {orbitals} site-orbitals"),
-                diags,
-            );
-            continue;
-        }
-        let Some(w) = &spec.wigner else {
-            continue;
-        };
         let sub_line = |key: &str| {
             table
                 .and_then(|t| t.entry(name))
                 .and_then(|e| e.value.as_table())
                 .map_or(0, |s| s.line_of(key))
+        };
+        for (i, &k) in spec.ks.iter().enumerate() {
+            if k >= nk {
+                report(
+                    format!("observables.{name}.k.{i}"),
+                    sub_line("k"),
+                    format!("k point {k} out of range: the model has {nk} k point(s)"),
+                    diags,
+                );
+            }
+        }
+        for (i, &orb) in spec.orbs.iter().enumerate() {
+            if orb >= site_orbitals {
+                report(
+                    format!("observables.{name}.orbs.{i}"),
+                    sub_line("orbs"),
+                    format!(
+                        "site-orbital {orb} out of range: the model has {site_orbitals} site-orbital(s)"
+                    ),
+                    diags,
+                );
+            }
+        }
+        // the selection of the two-particle quantities: the channels the
+        // approximation keeps (V6e of the v4 plan)
+        if let Some(tp) = &spec.two_particle {
+            let name = approximation.unwrap_or_default();
+            match auxiliary_channels(model, approximation) {
+                None => report(
+                    format!("observables.list.{n}"),
+                    line_of("list"),
+                    format!("not defined for the approximation `{name}`"),
+                    diags,
+                ),
+                Some(kept) => {
+                    check_two_particle(tp, model, name, kept, nk, &sub_line, &report, diags)
+                }
+            }
+        }
+        // the Pade spectrum has no probe step and no window: its values
+        // were checked when the sub-table was read
+        let Some(w) = &spec.wigner else {
+            continue;
         };
         // the segment integral of the optical response starts up on the
         // solver order: its probe steps begin there
@@ -693,16 +799,6 @@ fn check_observables(
                     format!("observables.{name}.t.{i}"),
                     sub_line("t"),
                     format!("expected an integer in {lo}..={hi}, found {t}"),
-                    diags,
-                );
-            }
-        }
-        for (i, &k) in spec.ks.iter().enumerate() {
-            if k >= nk {
-                report(
-                    format!("observables.{name}.k.{i}"),
-                    sub_line("k"),
-                    format!("k point {k} out of range: the model has {nk} k point(s)"),
                     diags,
                 );
             }
@@ -727,6 +823,161 @@ fn check_observables(
 /// basis of several single-orbital sites is taken): reported on the line
 /// of `approximation`. The other diagnostics point at the lines of the
 /// `u` and `v` keys of the merged table.
+/// The density channel of a cluster or of a Kanamori vertex.
+const CLUSTER_GW: [AuxChannel; 1] = [AuxChannel::Gw];
+
+/// The particle-particle ladder of a cluster or of a lattice.
+const PP: [AuxChannel; 1] = [AuxChannel::Pair];
+
+/// The particle-hole ladder of a cluster or of a lattice.
+const PH: [AuxChannel; 1] = [AuxChannel::Hole];
+
+/// The two ladders of TOA.
+const LADDERS: [AuxChannel; 2] = [AuxChannel::Pair, AuxChannel::Hole];
+
+/// The channels of FLEX on a cluster or on a Kanamori vertex.
+const CLUSTER_FLEX: [AuxChannel; 3] = [AuxChannel::Gw, AuxChannel::Pair, AuxChannel::Hole];
+
+/// The channels of GW on a lattice: the spin-summed and the spin-difference susceptibility, the synthesized screened interaction.
+const LATTICE_GW: [AuxChannel; 3] = [AuxChannel::Charge, AuxChannel::Spin, AuxChannel::Gw];
+
+/// The channels of FLEX on a lattice.
+const LATTICE_FLEX: [AuxChannel; 5] = [
+    AuxChannel::Charge,
+    AuxChannel::Spin,
+    AuxChannel::Gw,
+    AuxChannel::Pair,
+    AuxChannel::Hole,
+];
+
+/// The channels of the auxiliary two-time blocks the approximation
+/// keeps on the model (`SelfEnergy::auxiliaries`): `None` when it keeps
+/// none (the Hartree-Fock and the second Born approximations), empty for
+/// the phonon polarization of the phonon tables, which has no channel.
+fn auxiliary_channels(model: Model, approximation: Option<&str>) -> Option<&'static [AuxChannel]> {
+    match model {
+        Model::Cluster | Model::Kanamori => match approximation {
+            Some("gw") => Some(&CLUSTER_GW),
+            Some("tpp") => Some(&PP),
+            Some("tph") => Some(&PH),
+            Some("flex") => Some(&CLUSTER_FLEX),
+            Some("toa") => Some(&LADDERS),
+            _ => None,
+        },
+        Model::Lattice => match approximation {
+            Some("gw") => Some(&LATTICE_GW),
+            Some("tpp") => Some(&PP),
+            Some("tph") => Some(&PH),
+            Some("flex") => Some(&LATTICE_FLEX),
+            Some("toa") => Some(&LADDERS),
+            _ => None,
+        },
+        Model::Holstein | Model::HubbardHolstein => Some(&[]),
+    }
+}
+
+/// Checks the selection of `two_particle` (V6e of the v4 plan): the
+/// approximation `name` must keep the selected channels (`kept`), an
+/// electronic table needs the channel, the phonon polarization has neither
+/// a screened part, a channel nor elements, a cluster has no q points and
+/// the q points are in range.
+#[allow(clippy::too_many_arguments)]
+fn check_two_particle(
+    tp: &TwoParticleSpec,
+    model: Model,
+    name: &str,
+    kept: &[AuxChannel],
+    nk: usize,
+    line_of: &impl Fn(&str) -> usize,
+    report: &impl Fn(String, usize, String, &mut Vec<Diag>),
+    diags: &mut Vec<Diag>,
+) {
+    let phonons = matches!(model, Model::Holstein | Model::HubbardHolstein);
+    for (i, quantity) in tp.quantities.iter().enumerate() {
+        if phonons && *quantity != AuxQuantity::Chi {
+            report(
+                format!("observables.two_particle.quantity.{i}"),
+                line_of("quantity"),
+                "`screened` is not defined for the phonon polarization".to_string(),
+                diags,
+            );
+        }
+    }
+    if phonons {
+        if !tp.channels.is_empty() {
+            report(
+                "observables.two_particle.channel".to_string(),
+                line_of("channel"),
+                "the phonon polarization has no channel".to_string(),
+                diags,
+            );
+        }
+        if !tp.elements.is_empty() {
+            report(
+                "observables.two_particle.elements".to_string(),
+                line_of("elements"),
+                "a phonon mode is a scalar, its element (0, 0) alone".to_string(),
+                diags,
+            );
+        }
+    } else if tp.channels.is_empty() {
+        diags.push(Diag::nowhere(
+            "observables.two_particle.channel",
+            "missing required key",
+        ));
+    }
+    for (i, channel) in tp.channels.iter().enumerate() {
+        if !kept.contains(channel) {
+            report(
+                format!("observables.two_particle.channel.{i}"),
+                line_of("channel"),
+                format!(
+                    "the `{name}` approximation of the {} table keeps no `{}` channel",
+                    model.name(),
+                    channel.name()
+                ),
+                diags,
+            );
+        }
+    }
+    // a lattice keeps `gw` for the screened interaction alone: `chi`
+    // needs one of the two susceptibilities in the selection
+    let density = tp
+        .channels
+        .iter()
+        .any(|c| matches!(c, AuxChannel::Charge | AuxChannel::Spin));
+    if model == Model::Lattice
+        && tp.quantities.contains(&AuxQuantity::Chi)
+        && !density
+        && let Some(i) = tp.channels.iter().position(|c| *c == AuxChannel::Gw)
+    {
+        report(
+            format!("observables.two_particle.channel.{i}"),
+            line_of("channel"),
+            "`chi` of a lattice has the channels `charge` and `spin` alone; `gw` selects the screened interaction".to_string(),
+            diags,
+        );
+    }
+    if matches!(model, Model::Cluster | Model::Kanamori) && !tp.qs.is_empty() {
+        report(
+            "observables.two_particle.q".to_string(),
+            line_of("q"),
+            "a cluster has no q points".to_string(),
+            diags,
+        );
+    }
+    for (i, &q) in tp.qs.iter().enumerate() {
+        if q >= nk {
+            report(
+                format!("observables.two_particle.q.{i}"),
+                line_of("q"),
+                format!("q point {q} out of range: the model has {nk} q point(s)"),
+                diags,
+            );
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn check_approximation(
     model: Model,
@@ -1099,6 +1350,10 @@ fn read_solver<'a>(
             "step_max_iter" => partial.step_max_iter = integer_at_least(entry, &key_path, 1, diags),
             "step_mix" => partial.step_mix = unit_fraction(entry, &key_path, diags),
             "residual_tol" => partial.residual_tol = positive_float(entry, &key_path, diags),
+            "residual_stride" => {
+                partial.residual_stride = integer_at_least(entry, &key_path, 0, diags)
+            }
+            "step_anderson" => partial.step_anderson = integer_at_least(entry, &key_path, 0, diags),
             _ => diags.push(Diag::at(&key_path, entry.line, "unknown key")),
         }
         if matches!(
@@ -1114,12 +1369,16 @@ fn read_solver<'a>(
 /// Reads `[output]`: the directory (`"out"` by default), the k points
 /// `blocks` whose Green's block is written in the text format of the
 /// library, and the elements `elements = [{ k, spin, i, j }]` whose four
-/// components are written as tables; `None` when a list is invalid.
+/// components are written as tables; `sigma_blocks` and `sigma_elements`
+/// select the same files of the self-energy. `None` when a list is
+/// invalid.
 fn read_output(table: &Table, path: &str, diags: &mut Vec<Diag>) -> Option<Output> {
     let mut output = Output {
         dir: "out".to_string(),
         blocks: Vec::new(),
         elements: Vec::new(),
+        sigma_blocks: Vec::new(),
+        sigma_elements: Vec::new(),
     };
     let mut ok = true;
     for entry in &table.entries {
@@ -1139,6 +1398,14 @@ fn read_output(table: &Table, path: &str, diags: &mut Vec<Diag>) -> Option<Outpu
             },
             "elements" => match element_array(entry, &key_path, diags) {
                 Some(list) => output.elements = list,
+                None => ok = false,
+            },
+            "sigma_blocks" => match index_array(entry, &key_path, diags) {
+                Some(list) => output.sigma_blocks = list,
+                None => ok = false,
+            },
+            "sigma_elements" => match element_array(entry, &key_path, diags) {
+                Some(list) => output.sigma_elements = list,
                 None => ok = false,
             },
             _ => diags.push(Diag::at(&key_path, entry.line, "unknown key")),
@@ -1434,6 +1701,73 @@ fn check_field(cluster: Option<&ClusterSpec>, diags: &mut Vec<Diag>) {
     }
 }
 
+/// Checks the drives and the field of the merged model table against the
+/// grid: a ramp (every shape but a step) needs `0 <= t0 < t1 <= tmax` and
+/// a step `0 <= t0 <= tmax`; the width of a field is positive. The
+/// diagnostics point at the lines of the merged values.
+#[allow(clippy::too_many_arguments)]
+fn check_drives(
+    solver: &Solver,
+    model: Model,
+    cluster: Option<&ClusterSpec>,
+    lattice: Option<&LatticeSpec>,
+    holstein: Option<&HolsteinSpec>,
+    merged: &Table,
+    diags: &mut Vec<Diag>,
+) {
+    let (drives, field) = match (cluster, lattice, holstein) {
+        (Some(c), None, None) => (c.drives.as_slice(), c.field.as_ref()),
+        (None, Some(l), None) => (l.drives.as_slice(), l.field.as_ref()),
+        (None, None, Some(h)) => (h.lattice.drives.as_slice(), h.lattice.field.as_ref()),
+        _ => return,
+    };
+    let name = model.name();
+    let table = merged.entry(name).and_then(|e| e.value.as_table());
+    let drive_tables = table
+        .and_then(|t| t.entry("drive"))
+        .and_then(|e| match &e.value {
+            Value::TableArray(tables) => Some(tables.as_slice()),
+            _ => None,
+        });
+    let tmax = solver.tmax;
+    for (k, drive) in drives.iter().enumerate() {
+        let path =
+            |key: &str| join_path(&join_path(&join_path(name, "drive"), &k.to_string()), key);
+        let line = |key: &str| {
+            drive_tables
+                .and_then(|tables| tables.get(k))
+                .map_or(0, |t| t.line_of(key))
+        };
+        if !(0.0..=tmax).contains(&drive.t0) {
+            diags.push(Diag::at(
+                &path("t0"),
+                line("t0"),
+                format!("expected 0 <= t0 <= tmax ({tmax}), found t0 = {}", drive.t0),
+            ));
+        }
+        if !matches!(drive.shape, DriveShape::Step) && drive.t1 > tmax {
+            diags.push(Diag::at(
+                &path("t1"),
+                line("t1"),
+                format!("expected t1 <= tmax ({tmax}), found t1 = {}", drive.t1),
+            ));
+        }
+    }
+    if let Some(pulse) = field
+        && pulse.width <= 0.0
+    {
+        let line = table
+            .and_then(|t| t.entry("field"))
+            .and_then(|e| e.value.as_table())
+            .map_or(0, |t| t.line_of("width"));
+        diags.push(Diag::at(
+            &join_path(&join_path(name, "field"), "width"),
+            line,
+            format!("expected width > 0, found width = {}", pulse.width),
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1498,6 +1832,8 @@ mod tests {
                 step_max_iter: 100,
                 step_mix: 1.0,
                 residual_tol: 1e-8,
+                residual_stride: 1,
+                step_anderson: 0,
             }
         );
         assert_eq!(config.output.dir, "out");
@@ -1511,7 +1847,11 @@ mod tests {
             format!(
                 "model = cluster\nprofile = base\napproximation = hf\nsolver.nt = 200\nsolver.ntau = 200\n\
                  solver.tmax = 5\nsolver.beta = 10\nsolver.order = 5\nsolver.threads = {threads}\n\
-                 solver.mode = self-consistent\noutput.dir = out\n"
+                 solver.mode = self-consistent\n\
+                 solver.method = fixpoint\nsolver.mats_tol = 1e-10\nsolver.mats_max_iter = 200\n\
+                 solver.mix = 0.5\nsolver.anderson = 5\nsolver.start_tol = 1e-10\n\
+                 solver.start_max_iter = 100\nsolver.step_tol = 1e-10\nsolver.step_max_iter = 100\n\
+                 solver.step_mix = 1\nsolver.residual_tol = 1e-08\nsolver.residual_stride = 1\nsolver.step_anderson = 0\noutput.dir = out\n"
             )
         );
     }
@@ -1770,13 +2110,14 @@ mod tests {
         }
     }
 
-    /// The selected blocks and elements of `[output]`: read with their
-    /// defaults, and checked against the k points and the block of the model.
+    /// The selected blocks and elements of `[output]` and the ones of
+    /// the self-energy: read with their defaults, and checked against the
+    /// k points and the block of the model.
     #[test]
     fn output_selection() {
         // a cluster: one k point, one dense block of the two spins
         let text = format!(
-            "[cluster]\nsites = 2\n{SOLVER_TABLE}\n[output]\ndir = \"run\"\nblocks = [0]\nelements = [{{ k = 0, spin = 0, i = 0, j = 3 }}]\n"
+            "[cluster]\nsites = 2\n{SOLVER_TABLE}\n[output]\ndir = \"run\"\nblocks = [0]\nelements = [{{ k = 0, spin = 0, i = 0, j = 3 }}]\nsigma_blocks = [0]\nsigma_elements = [{{ k = 0, spin = 0, i = 3, j = 0 }}]\n"
         );
         let config = resolve_as(&text, Model::Cluster).unwrap();
         assert_eq!(config.output.dir, "run");
@@ -1788,6 +2129,16 @@ mod tests {
                 spin: 0,
                 i: 0,
                 j: 3
+            }]
+        );
+        assert_eq!(config.output.sigma_blocks, vec![0]);
+        assert_eq!(
+            config.output.sigma_elements,
+            vec![ElementSpec {
+                k: 0,
+                spin: 0,
+                i: 3,
+                j: 0
             }]
         );
         for (selection, key, message) in [
@@ -1813,6 +2164,21 @@ mod tests {
                 "unknown key",
             ),
             (
+                "sigma_blocks = [1]",
+                "output.sigma_blocks.0",
+                "k point 1 out of range",
+            ),
+            (
+                "sigma_elements = [{ k = 0, spin = 0, i = 4, j = 0 }]",
+                "output.sigma_elements.0.i",
+                "index 4 out of range",
+            ),
+            (
+                "sigma_elements = [{ k = 0, spin = 1, i = 0, j = 0 }]",
+                "output.sigma_elements.0.spin",
+                "spin block 1 out of range",
+            ),
+            (
                 "blocks = [-1]",
                 "output.blocks.0",
                 "expected an integer >= 0",
@@ -1836,6 +2202,10 @@ mod tests {
         let text = format!("[lattice]\nnk = [2]\n{SOLVER_TABLE}\n[output]\nblocks = [2]\n");
         let diags = resolve_as(&text, Model::Lattice).unwrap_err();
         assert!(diags.iter().any(|d| d.path == "output.blocks.0"));
+        let text =
+            format!("[lattice]\nnk = [2]\n{SOLVER_TABLE}\n[output]\nsigma_blocks = [0, 2]\n");
+        let diags = resolve_as(&text, Model::Lattice).unwrap_err();
+        assert!(diags.iter().any(|d| d.path == "output.sigma_blocks.1"));
     }
 
     #[test]
@@ -2271,17 +2641,20 @@ mod tests {
         assert_eq!(s.step_max_iter, 100);
         assert_eq!(s.step_mix, 1.0);
         assert_eq!(s.residual_tol, 1e-8);
+        assert_eq!(s.residual_stride, 1);
+        assert_eq!(s.step_anderson, 0);
         assert_eq!(s.min_ntau(), 6);
     }
 
     /// Every control key is read, an integer literal fills a float field,
-    /// and the summary of appendix C.6 is unchanged by the new keys.
+    /// and the summary echoes the thirteen settings (V3a of the v4 plan):
+    /// the lines apart from them are those of `MINIMAL`.
     #[test]
     fn solver_controls_are_read() {
         let text = format!(
             "{MINIMAL}method = \"cg\"\nmats_tol = 1e-6\nmats_max_iter = 7\nmix = 1\n\
              start_tol = 2e-8\nstart_max_iter = 8\nstep_tol = 3e-9\nstep_max_iter = 9\n\
-             step_mix = 0.25\nresidual_tol = 1e-5\n"
+             step_mix = 0.25\nresidual_tol = 1e-5\nresidual_stride = 3\nstep_anderson = 2\n"
         );
         let config = ok(&text);
         let s = &config.solver;
@@ -2295,7 +2668,53 @@ mod tests {
         assert_eq!(s.step_max_iter, 9);
         assert_eq!(s.step_mix, 0.25);
         assert_eq!(s.residual_tol, 1e-5);
-        assert_eq!(config.to_string(), ok(MINIMAL).to_string());
+        assert_eq!(s.residual_stride, 3);
+        assert_eq!(s.step_anderson, 2);
+        let summary = config.to_string();
+        for line in [
+            format!("solver.method = {}", s.method.name()),
+            format!("solver.mats_tol = {}", fmt_g17(s.mats_tol)),
+            format!("solver.mats_max_iter = {}", s.mats_max_iter),
+            format!("solver.mix = {}", fmt_g17(s.mix)),
+            format!("solver.anderson = {}", s.anderson),
+            format!("solver.start_tol = {}", fmt_g17(s.start_tol)),
+            format!("solver.start_max_iter = {}", s.start_max_iter),
+            format!("solver.step_tol = {}", fmt_g17(s.step_tol)),
+            format!("solver.step_max_iter = {}", s.step_max_iter),
+            format!("solver.step_mix = {}", fmt_g17(s.step_mix)),
+            format!("solver.residual_tol = {}", fmt_g17(s.residual_tol)),
+            "solver.residual_stride = 3".to_string(),
+            "solver.step_anderson = 2".to_string(),
+        ] {
+            assert!(
+                summary.lines().any(|l| l == line),
+                "{line} missing from {summary}"
+            );
+        }
+        let echoed = [
+            "solver.method = ",
+            "solver.mats_tol = ",
+            "solver.mats_max_iter = ",
+            "solver.mix = ",
+            "solver.anderson = ",
+            "solver.start_tol = ",
+            "solver.start_max_iter = ",
+            "solver.step_tol = ",
+            "solver.step_max_iter = ",
+            "solver.step_mix = ",
+            "solver.residual_tol = ",
+            "solver.residual_stride = ",
+            "solver.step_anderson = ",
+        ];
+        let rest = |config: &Config| -> Vec<String> {
+            config
+                .to_string()
+                .lines()
+                .filter(|line| !echoed.iter().any(|key| line.starts_with(key)))
+                .map(String::from)
+                .collect()
+        };
+        assert_eq!(rest(&config), rest(&ok(MINIMAL)));
     }
 
     /// `solver.method` accepts the three names and reports other values.
@@ -2411,6 +2830,16 @@ mod tests {
                 "solver.anderson",
                 "expected integer, found string",
             ),
+            (
+                "residual_stride = -1",
+                "solver.residual_stride",
+                "expected an integer >= 0, found -1",
+            ),
+            (
+                "step_anderson = -1",
+                "solver.step_anderson",
+                "expected an integer >= 0, found -1",
+            ),
         ];
         for (line, path, message) in cases {
             let diags = errs(&format!("{MINIMAL}{line}\n"));
@@ -2496,6 +2925,70 @@ mod tests {
         assert_eq!(resolve_text(text).unwrap().solver.ntau, 6);
     }
 
+    /// The drives and the field of the merged instance are checked against
+    /// the grid: a ramp that ends after `tmax`, a step after `tmax`, a
+    /// negative `t0` and a field without a positive width are reported at
+    /// the lines of the merged values; a preset that shortens `tmax`
+    /// under a ramp of the base file makes the drive leave the grid.
+    #[test]
+    fn drives_and_field_are_checked_against_the_grid() {
+        let errors = |text: &str| resolve_as(text, Model::Lattice).unwrap_err();
+        let lattice = "[lattice]\nnk = [2]\nu = [1.0]\n";
+        let solver = "\n[solver]\nnt = 200\nntau = 200\ntmax = 5.0\nbeta = 10.0\norder = 5\n";
+        let ramp = |t0: &str, t1: &str| {
+            format!(
+                "[[lattice.drive]]\ntarget = \"u.0\"\nv1 = 2.0\nt0 = {t0}\nt1 = {t1}\nshape = \"linear\"\n"
+            )
+        };
+        let diags = errors(&format!("{lattice}{}{solver}", ramp("1.0", "6.0")));
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert_eq!(
+            (diags[0].path.as_str(), diags[0].line),
+            ("lattice.drive.0.t1", Some(8))
+        );
+        assert!(
+            diags[0].message.contains("expected t1 <= tmax"),
+            "{diags:?}"
+        );
+        let diags = errors(&format!(
+            "{lattice}[[lattice.drive]]\ntarget = \"u.0\"\nv1 = 2.0\nt0 = 6.0\n{solver}"
+        ));
+        assert_eq!(
+            (diags.len(), diags[0].path.as_str(), diags[0].line),
+            (1, "lattice.drive.0.t0", Some(7))
+        );
+        let diags = errors(&format!("{lattice}{}{solver}", ramp("-0.5", "1.0")));
+        assert_eq!(
+            (diags.len(), diags[0].path.as_str(), diags[0].line),
+            (1, "lattice.drive.0.t0", Some(7))
+        );
+        let diags = errors(&format!(
+            "{lattice}[lattice.field]\ne0 = 1.0\nomega = 8.0\nt0 = 1.0\nwidth = 0.0\n{solver}"
+        ));
+        assert_eq!(
+            (diags.len(), diags[0].path.as_str(), diags[0].line),
+            (1, "lattice.field.width", Some(8))
+        );
+        // inside the grid: a ramp up to `tmax` and a step at `tmax`
+        resolve_as(
+            &format!(
+                "{lattice}{}[[lattice.drive]]\ntarget = \"mu\"\nv1 = 1.0\nt0 = 5.0\n{solver}",
+                ramp("0.0", "5.0")
+            ),
+            Model::Lattice,
+        )
+        .unwrap();
+        // the quick preset is selected by default and shortens `tmax`
+        let diags = errors(&format!(
+            "{lattice}{}{solver}\n[profile.quick.solver]\ntmax = 1.0\n",
+            ramp("1.0", "4.0")
+        ));
+        assert_eq!(
+            (diags.len(), diags[0].path.as_str(), diags[0].line),
+            (1, "lattice.drive.0.t1", Some(8))
+        );
+    }
+
     /// The `[observables]` table resolves with its parameters and the
     /// summary lists it; nothing is enabled by default and the empty
     /// list is allowed.
@@ -2506,7 +2999,8 @@ mod tests {
         assert!(!config.to_string().contains("observables"));
         let text = format!(
             "{MINIMAL}[observables]\nlist = [\"spin_density\", \"ldos\"]\n\
-             [observables.ldos]\nt = 100\nwindow = 40\nnfft = 512\nomega_max = 8\n"
+             [observables.ldos]\nt = [100, 120]\nwindow = 40\nnfft = 512\nomega_max = 8\n\
+             window_shape = \"rect\"\n"
         );
         let config = ok(&text);
         let names: Vec<&str> = config
@@ -2517,22 +3011,23 @@ mod tests {
             .collect();
         assert_eq!(names, ["spin_density", "ldos"]);
         assert!(config.to_string().ends_with(
-            "output.dir = out\nobservables = spin_density ldos\nobservables.ldos.t = 100\n\
+            "output.dir = out\nobservables = spin_density ldos\nobservables.ldos.t = 100 120\n\
              observables.ldos.window = 40\nobservables.ldos.nfft = 512\n\
-             observables.ldos.omega_max = 8\n"
+             observables.ldos.window_shape = rect\nobservables.ldos.omega_max = 8\n"
         ));
         let text = format!("{MINIMAL}[observables]\nlist = []\n");
         assert!(ok(&text).observables.list.is_empty());
     }
 
     /// The checks against the grid and the model: the probe step outside
-    /// the window, an observable of another model, the single-orbital
-    /// condition and a k point out of range, at the lines of the values.
+    /// the window, an observable of another model, a k point and a
+    /// site-orbital out of range, at the lines of the values (the
+    /// momentum-resolved spectra take several orbitals since V6b).
     #[test]
     fn observables_range_and_model_errors() {
         let text = format!(
             "{MINIMAL}[observables]\nlist = [\"ldos\", \"momentum_density\"]\n\
-             [observables.ldos]\nt = 5\nwindow = 40\nnfft = 128\n"
+             [observables.ldos]\nt = [5]\nwindow = 40\nnfft = 128\n"
         );
         let texts: Vec<String> = errs(&text).iter().map(|d| d.to_string()).collect();
         assert_eq!(
@@ -2545,7 +3040,7 @@ mod tests {
         let two_orbitals = "[lattice]\nnk = [2]\nbasis = [[0.0], [0.5]]\n\
                            [solver]\nnt = 20\nntau = 8\ntmax = 1.0\nbeta = 5.0\norder = 2\n\
                            [observables]\nlist = [\"tr_arpes\"]\n[observables.tr_arpes]\n\
-                           t = [10]\nwindow = 4\nnfft = 16\nk = [0, 2]\n";
+                           t = [10]\nwindow = 4\nnfft = 16\nk = [0, 2]\norbs = [0, 2]\n";
         let texts: Vec<String> = resolve_as(two_orbitals, Model::Lattice)
             .unwrap_err()
             .iter()
@@ -2554,7 +3049,8 @@ mod tests {
         assert_eq!(
             texts,
             [
-                "observables.list.0 (line 11): tr_arpes needs a single orbital: the model has 2 site-orbitals"
+                "observables.tr_arpes.k.1 (line 16): k point 2 out of range: the model has 2 k point(s)",
+                "observables.tr_arpes.orbs.1 (line 17): site-orbital 2 out of range: the model has 2 site-orbital(s)"
             ]
         );
         let one_orbital = "[lattice]\nnk = [2]\nhopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\n\

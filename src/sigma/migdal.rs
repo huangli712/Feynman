@@ -60,26 +60,25 @@ use kadanoffbaym::types::MATSUBARA;
 
 use kadanoffbaym::convolution::{conv_mat, convolution_timestep};
 use kadanoffbaym::equilibrium::green_single_pole;
-use kadanoffbaym::vie2::{vie2_mat, vie2_start, vie2_timestep_ws};
+use kadanoffbaym::vie2::{vie2_start, vie2_timestep_ws};
 
 use crate::driver::SolverContext;
+use crate::driver::Vie2Failure;
 use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
 use crate::kernels::Pair;
 use crate::model::Holstein;
 use crate::sigma::kpoint_hf::{Core, check_layout};
-use crate::sigma::{SelfEnergy, SolveError};
+use crate::sigma::{AuxBasis, AuxQuantity, Auxiliary, SelfEnergy, SolveError};
 
 use crate::greens::SPIN;
 
-use crate::driver::{for_chunks, for_chunks_with, n_chunks};
+use crate::driver::{for_chunks, n_chunks, try_for_chunks_with};
+
+use crate::driver::solve_vie2_mat;
 use crate::kernels::{bubble1_step, bubble2_lines_step, clear_step};
 use crate::model::index;
 use crate::observables::cell_particle_number;
 use crate::sigma::ladder::{block, block_mut, step_blocks};
-
-/// The number of preconditioned residual corrections of `vie2_mat`: the
-/// Matsubara residual of the phonon propagator is at the rounding level.
-const NFIXPOINT: i64 = 12;
 
 /// The stage of the VIE2 solve.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -194,7 +193,9 @@ impl Workspace {
     /// alone). `extra` adds a polarization per q point to `Pi_q` after the
     /// vertex product (`None` in the plain approximation); its correlation
     /// term `D_q * Pi_q` with the solved propagator is kept apart for the
-    /// energy of the Hubbard-Holstein cross diagram.
+    /// energy of the Hubbard-Holstein cross diagram. On the Matsubara
+    /// stage every solve is repeated until its residual meets `residual_tol`
+    /// (`solve_vie2_mat`).
     #[allow(clippy::too_many_arguments)]
     fn channels(
         &mut self,
@@ -205,7 +206,7 @@ impl Workspace {
         g: &[Vec<f64>],
         pairs: &[Pair],
         extra: Option<&[ContourGreen]>,
-    ) {
+    ) -> Result<(), SolveError> {
         let Workspace {
             free,
             polarization,
@@ -229,39 +230,39 @@ impl Workspace {
             .zip(correlation.as_mut_slice())
             .zip(extra_correlation.as_mut_slice())
             .collect();
-        for_chunks_with(
-            ctx.solver.threads,
-            &mut blocks,
-            tools,
-            |q0, chunk, tools| {
-                for (offset, ((((((p, f), fcc), d), wd), cd), xd)) in chunk.iter_mut().enumerate() {
-                    let q = q0 + offset;
-                    let d0 = &free[q];
-                    // the polarization of the whole block first: the
-                    // convolution of a step below the order reads the
-                    // polarization at the step of the order
-                    for tstp in tstps.clone() {
-                        polarize(tstp, core, pairs, cell, q, p);
-                        scale_step(tstp, p, g, q);
-                        if let Some(extra) = extra {
-                            p.incr_scaled_at(tstp, &extra[q], Complex::ONE);
-                        }
-                    }
-                    for tstp in tstps.clone() {
-                        kernel_forward(tstp, ctx, d0, p, f, &mut tools.forward);
-                        kernel_forward(tstp, ctx, p, d0, fcc, &mut tools.backward);
-                    }
-                    solve(*tstps.end(), ctx, stage, d, f, fcc, d0, &mut tools.vie2);
-                    for tstp in tstps.clone() {
-                        screen(tstp, d, g, q, wd);
-                        correlation_step(tstp, ctx, d, p, cd, &mut tools.mixed);
-                        if let Some(extra) = extra {
-                            correlation_step(tstp, ctx, d, &extra[q], xd, &mut tools.mixed);
-                        }
+        let (threads, tol) = (ctx.solver.threads, ctx.solver.residual_tol);
+        try_for_chunks_with(threads, &mut blocks, tools, |q0, chunk, tools| {
+            for (offset, ((((((p, f), fcc), d), wd), cd), xd)) in chunk.iter_mut().enumerate() {
+                let q = q0 + offset;
+                let d0 = &free[q];
+                // the polarization of the whole block first: the
+                // convolution of a step below the order reads the
+                // polarization at the step of the order
+                for tstp in tstps.clone() {
+                    polarize(tstp, core, pairs, cell, q, p);
+                    scale_step(tstp, p, g, q);
+                    if let Some(extra) = extra {
+                        p.incr_scaled_at(tstp, &extra[q], Complex::ONE);
                     }
                 }
-            },
-        );
+                for tstp in tstps.clone() {
+                    kernel_forward(tstp, ctx, d0, p, f, &mut tools.forward);
+                    kernel_forward(tstp, ctx, p, d0, fcc, &mut tools.backward);
+                }
+                solve(*tstps.end(), ctx, stage, d, f, fcc, d0, &mut tools.vie2).map_err(
+                    |failure| SolveError::residual(format!("D (q = {q})"), failure, tol),
+                )?;
+                for tstp in tstps.clone() {
+                    screen(tstp, d, g, q, wd);
+                    correlation_step(tstp, ctx, d, p, cd, &mut tools.mixed);
+                    if let Some(extra) = extra {
+                        correlation_step(tstp, ctx, d, &extra[q], xd, &mut tools.mixed);
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        Ok(())
     }
 }
 
@@ -546,7 +547,7 @@ impl KPointMigdal {
             couplings,
             polarization,
             extra.map(GreenSet::as_slice),
-        );
+        )?;
         for tstp in tstps {
             // the self-energy in the cell-periodic gauge into the scratch,
             // the scratch back into the gauge of the solver, then added to
@@ -637,6 +638,28 @@ impl KPointMigdal {
 }
 
 impl SelfEnergy for KPointMigdal {
+    fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+        let Some(ws) = self.workspace.as_ref() else {
+            return Vec::new();
+        };
+        // the polarization `Pi_q` of every mode as stored, scaled by the
+        // coupling at its two times; a scalar without a channel
+        ws.polarization
+            .as_slice()
+            .iter()
+            .enumerate()
+            .map(|(q, polarization)| {
+                Auxiliary::new(
+                    AuxQuantity::Chi,
+                    None,
+                    Some(q),
+                    None,
+                    AuxBasis::Scalar,
+                    polarization,
+                )
+            })
+            .collect()
+    }
     fn name(&self) -> &'static str {
         "migdal (k)"
     }
@@ -799,7 +822,9 @@ fn correlation_step(
     }
 }
 
-/// The phonon propagator `D_q` of the step: one VIE2 of the library.
+/// The phonon propagator `D_q` of the step: one VIE2 of the library; on
+/// the Matsubara stage it is the fixed-point solve of `solve_vie2_mat`,
+/// whose failure is returned.
 #[allow(clippy::too_many_arguments)]
 fn solve(
     tstp: i64,
@@ -810,27 +835,18 @@ fn solve(
     fcc: &ContourGreen,
     d0: &ContourGreen,
     vie2: &mut Vie2Workspace,
-) {
+) -> Result<(), Vie2Failure> {
     let (beta, h) = (ctx.solver.beta, ctx.hstep());
     match stage {
-        Solve::Matsubara => {
-            vie2_mat(
-                d,
-                f,
-                fcc,
-                d0,
-                beta,
-                ctx.integ,
-                ctx.method(),
-                NFIXPOINT,
-                ctx.solver.mats_max_iter,
-                ctx.solver.mats_tol,
-            );
+        Solve::Matsubara => solve_vie2_mat(d, f, fcc, d0, ctx.integ, beta, ctx.solver.residual_tol),
+        Solve::Start => {
+            vie2_start(d, f, fcc, d0, tstp, beta, h);
+            Ok(())
         }
-        Solve::Start => vie2_start(d, f, fcc, d0, tstp, beta, h),
         Solve::Step => {
             vie2.reset();
             vie2_timestep_ws(tstp, d, f, fcc, d0, ctx.integ, beta, h, vie2);
+            Ok(())
         }
     }
 }
@@ -951,6 +967,8 @@ mod tests {
             step_max_iter: 200,
             step_mix: 1.0,
             residual_tol: 1e-10,
+            residual_stride: 1,
+            step_anderson: 0,
         };
         (contour, Integrator::new(k), solver)
     }
@@ -1096,7 +1114,8 @@ mod tests {
                 &fcc,
                 &d0,
                 &mut tools.vie2,
-            );
+            )
+            .unwrap();
             solve(
                 2,
                 &ctx,
@@ -1106,7 +1125,8 @@ mod tests {
                 &fcc,
                 &d0,
                 &mut tools.vie2,
-            );
+            )
+            .unwrap();
             for tstp in 3..=4 {
                 solve(
                     tstp,
@@ -1117,7 +1137,8 @@ mod tests {
                     &fcc,
                     &d0,
                     &mut tools.vie2,
-                );
+                )
+                .unwrap();
             }
             let r = vie2_residual(Rows::All, &d, &f, &fcc, &d0, &integ, 5.0, 0.1);
             residual = residual.max(r.mat).max(r.ret).max(r.less).max(r.lmix);
@@ -1270,7 +1291,8 @@ mod tests {
                 &fcc,
                 &d0,
                 &mut tools.vie2,
-            );
+            )
+            .unwrap();
             solve(
                 2,
                 &ctx,
@@ -1280,7 +1302,8 @@ mod tests {
                 &fcc,
                 &d0,
                 &mut tools.vie2,
-            );
+            )
+            .unwrap();
             for tstp in 3..=6 {
                 solve(
                     tstp,
@@ -1291,7 +1314,8 @@ mod tests {
                     &fcc,
                     &d0,
                     &mut tools.vie2,
-                );
+                )
+                .unwrap();
             }
             // the Born term `D0 * Pi * D0`
             let (mut c1, mut c2, mut born) = (new(), new(), new());

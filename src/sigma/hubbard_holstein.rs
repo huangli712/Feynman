@@ -34,7 +34,9 @@
 //! (`KPointSecondBorn`) and `U = 0` leaves the Migdal approximation alone
 //! (`KPointMigdal`); the cross diagram vanishes at `U = 0` and at
 //! `g = 0` and takes the lattice with one site-orbital per cell alone. A
-//! lattice with a non-local `V` term is rejected by the second Born part.
+//! lattice with a non-local `V` term is rejected by the configuration and
+//! by `new` (the Migdal part has no `V`); the second Born part takes
+//! bonds.
 //!
 
 use std::ops::RangeInclusive;
@@ -49,7 +51,7 @@ use crate::model::Holstein;
 use crate::sigma::cross::Cross;
 use crate::sigma::kpoint_born2::KPointSecondBorn;
 use crate::sigma::migdal::KPointMigdal;
-use crate::sigma::{SelfEnergy, SolveError};
+use crate::sigma::{Auxiliary, SelfEnergy, SolveError};
 
 use crate::kernels::clear_step;
 
@@ -85,8 +87,8 @@ pub struct KPointHubbardHolstein {
 
 impl KPointHubbardHolstein {
     /// The approximation for `model` on a grid with `nt` real-time steps
-    /// of `hstep`; panics when the lattice carries a non-local bond, which
-    /// the second Born part does not take.
+    /// of `hstep`; panics when the lattice carries a non-local bond (the
+    /// configuration rejects it before).
     pub fn new(model: &Holstein, nt: i64, hstep: f64) -> KPointHubbardHolstein {
         assert!(
             nt >= 1,
@@ -94,7 +96,7 @@ impl KPointHubbardHolstein {
         );
         assert!(
             !model.lattice().has_v(),
-            "KPointHubbardHolstein: the second Born part in momentum space takes the on-site U only"
+            "KPointHubbardHolstein: the Migdal part takes the on-site U alone, no non-local V term"
         );
         KPointHubbardHolstein {
             born: KPointSecondBorn::new(model.lattice(), nt, hstep),
@@ -201,6 +203,11 @@ impl KPointHubbardHolstein {
 }
 
 impl SelfEnergy for KPointHubbardHolstein {
+    fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+        // the phonon polarization of the Migdal part; the second Born and
+        // the cross diagram keep no block of their own here
+        self.migdal.auxiliaries()
+    }
     fn name(&self) -> &'static str {
         if self.cross.is_some() {
             "2b+migdal+cross (k)"
@@ -388,6 +395,8 @@ mod tests {
             step_max_iter: 200,
             step_mix: 1.0,
             residual_tol: 1e-10,
+            residual_stride: 1,
+            step_anderson: 0,
         };
         let hh = HamiltonianSet::new(
             &contour,

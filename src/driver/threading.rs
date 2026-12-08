@@ -26,6 +26,7 @@
 //!
 
 use std::ops::Range;
+use std::sync::Mutex;
 
 /// Number of chunks: at most `threads`, at most one per item, at least
 /// one.
@@ -82,6 +83,31 @@ pub fn for_chunks_with<T: Send, W: Send>(
             s.spawn(move || f(start, chunk, w));
         }
     });
+}
+
+/// `for_chunks_with` whose work may fail: `f` returns the failure of its
+/// chunk, and the failure of the first chunk in the order of the blocks
+/// is returned once every chunk has run (the other chunks are not
+/// interrupted); a single chunk runs inline.
+pub fn try_for_chunks_with<T: Send, W: Send, E: Send>(
+    threads: usize,
+    states: &mut [T],
+    workspaces: &mut [W],
+    f: impl Fn(usize, &mut [T], &mut W) -> Result<(), E> + Sync + Send,
+) -> Result<(), E> {
+    let failure = Mutex::new(None);
+    for_chunks_with(threads, states, workspaces, |start, chunk, workspace| {
+        if let Err(err) = f(start, chunk, workspace) {
+            let mut first = failure.lock().unwrap();
+            if first.as_ref().is_none_or(|(s, _)| start < *s) {
+                *first = Some((start, err));
+            }
+        }
+    });
+    match failure.into_inner().unwrap() {
+        Some((_, err)) => Err(err),
+        None => Ok(()),
+    }
 }
 
 /// Runs `f(start, chunk, ws)` for every chunk on a thread per chunk,
@@ -185,6 +211,49 @@ mod tests {
                     .position(|r| r.contains(&i))
                     .unwrap();
                 assert_eq!(x, owner + 1);
+            }
+        }
+    }
+
+    /// The fallible loop returns the failure of the first chunk in the
+    /// order of the blocks and runs every chunk.
+    #[test]
+    fn try_for_chunks_with_returns_the_first_failure() {
+        let len = 12;
+        for threads in [1, 3, 4] {
+            for fail_from in [0, 5, 9, len] {
+                let mut states = vec![0usize; len];
+                let mut workspaces = vec![(); n_chunks(threads, len)];
+                let result = try_for_chunks_with(
+                    threads,
+                    &mut states,
+                    &mut workspaces,
+                    |start, chunk, _| {
+                        for (offset, x) in chunk.iter_mut().enumerate() {
+                            *x = start + offset + 1;
+                        }
+                        if start >= fail_from {
+                            Err(start)
+                        } else {
+                            Ok(())
+                        }
+                    },
+                );
+                // every chunk ran, and the failure is the first failing chunk
+                assert_eq!(
+                    states,
+                    (1..=len).collect::<Vec<_>>(),
+                    "threads {threads}, fail from {fail_from}"
+                );
+                let expected = chunks(threads, len)
+                    .iter()
+                    .find(|r| r.start >= fail_from)
+                    .map(|r| r.start);
+                assert_eq!(
+                    result.err(),
+                    expected,
+                    "threads {threads}, fail from {fail_from}"
+                );
             }
         }
     }

@@ -20,7 +20,9 @@ mod value;
 pub use cluster::{ClusterSpec, DriveSpec, Target};
 pub use holstein::HolsteinSpec;
 pub use lattice::{LatticeSpec, LatticeTerm, PulseSpec};
-pub use observables::{ObservableKind, ObservableSpec, Observables, WignerSpec};
+pub use observables::{
+    ObservableKind, ObservableSpec, Observables, PadeSpec, TwoParticleSpec, WignerSpec,
+};
 pub use typed::{Config, ElementSpec, MatsubaraSolver};
 pub use typed::{Mode, Model, Output, Overrides, Preset, Solver};
 pub use value::Diag;

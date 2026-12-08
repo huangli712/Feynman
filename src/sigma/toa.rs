@@ -58,10 +58,11 @@ use crate::greens::{GreenSet, HamiltonianSet};
 use crate::kernels::Pair;
 use crate::model::Cluster;
 use crate::model::Vertex;
-use crate::sigma::{SecondBorn, SelfEnergy, SolveError};
+use crate::sigma::{AuxBasis, AuxChannel, Auxiliary, SecondBorn, SelfEnergy, SolveError};
 
 use crate::kernels::clear_step;
 use crate::model::index;
+use crate::sigma::channel_pair;
 use crate::sigma::ladder::{
     add_hartree, block, block_contour, block_mut, screen, step_blocks, vertex_spin_diagonal,
 };
@@ -150,6 +151,17 @@ impl Blocks {
             ladder: zeros(),
             screened: zeros(),
         }
+    }
+
+    /// The auxiliary pair of the blocks (V6e of the v4 plan): `chi`, the
+    /// truncated ladder, and `screened`, of the channel `channel` of a
+    /// cluster on the basis `basis`.
+    pub(crate) fn auxiliaries<'a>(
+        &'a self,
+        channel: AuxChannel,
+        basis: AuxBasis,
+    ) -> [Auxiliary<'a>; 2] {
+        channel_pair(channel, None, None, basis, &self.ladder, &self.screened)
     }
 }
 
@@ -254,6 +266,16 @@ impl Truncated {
 }
 
 impl SelfEnergy for Truncated {
+    fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+        let Some(blocks) = self.blocks.as_ref() else {
+            return Vec::new();
+        };
+        let channel = match self.channel {
+            Channel::Pair => AuxChannel::Pair,
+            Channel::Hole => AuxChannel::Hole,
+        };
+        Vec::from(blocks.auxiliaries(channel, AuxBasis::SpinOrbital))
+    }
     fn name(&self) -> &'static str {
         match self.channel {
             Channel::Pair => "TPP(3)",
@@ -410,6 +432,12 @@ impl Toa {
 }
 
 impl SelfEnergy for Toa {
+    fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+        // the two truncated ladders; the second Born part keeps none
+        let mut out = self.pp.auxiliaries();
+        out.extend(self.ph.auxiliaries());
+        out
+    }
     fn name(&self) -> &'static str {
         "TOA"
     }
@@ -529,6 +557,8 @@ mod tests {
             step_max_iter: 200,
             step_mix: 1.0,
             residual_tol: 1e-10,
+            residual_stride: 1,
+            step_anderson: 0,
         };
         (contour, Integrator::new(2), solver)
     }

@@ -162,6 +162,27 @@ impl ClusterApproximation {
         }
     }
 
+    /// The self-energy object for the observables, after the solve: the
+    /// auxiliary two-time blocks of the approximation.
+    pub(super) fn reference(&self) -> &dyn SelfEnergy {
+        match self {
+            ClusterApproximation::HartreeFock(a) => a.as_ref(),
+            ClusterApproximation::SecondBorn(a) => a.as_ref(),
+            ClusterApproximation::GW(a) => a.as_ref(),
+            ClusterApproximation::TMatrixPP(a) => a.as_ref(),
+            ClusterApproximation::TMatrixPH(a) => a.as_ref(),
+            ClusterApproximation::Flex(a) => a.as_ref(),
+            ClusterApproximation::Toa(a) => a.as_ref(),
+            ClusterApproximation::KanamoriHartreeFock(a) => a.as_ref(),
+            ClusterApproximation::KanamoriSecondBorn(a) => a.as_ref(),
+            ClusterApproximation::KanamoriGW(a) => a.as_ref(),
+            ClusterApproximation::KanamoriTPP(a) => a.as_ref(),
+            ClusterApproximation::KanamoriTPH(a) => a.as_ref(),
+            ClusterApproximation::KanamoriToa(a) => a.as_ref(),
+            ClusterApproximation::KanamoriFlex(a) => a.as_ref(),
+        }
+    }
+
     /// The instantaneous self-energy `Sigma^HF` of the step `tstp` of the
     /// latest evaluation.
     pub(super) fn sigma_at(&self, tstp: i64) -> &DenseMat {
@@ -251,6 +272,20 @@ impl LatticeApproximation {
             LatticeApproximation::TMatrixPH(a) => a.as_mut(),
             LatticeApproximation::Toa(a) => a.as_mut(),
             LatticeApproximation::Flex(a) => a.as_mut(),
+        }
+    }
+
+    /// The self-energy object for the observables, after the solve: the
+    /// auxiliary two-time blocks of the approximation.
+    pub(super) fn reference(&self) -> &dyn SelfEnergy {
+        match self {
+            LatticeApproximation::HartreeFock(a) => a.as_ref(),
+            LatticeApproximation::SecondBorn(a) => a.as_ref(),
+            LatticeApproximation::GW(a) => a.as_ref(),
+            LatticeApproximation::TMatrixPP(a) => a.as_ref(),
+            LatticeApproximation::TMatrixPH(a) => a.as_ref(),
+            LatticeApproximation::Toa(a) => a.as_ref(),
+            LatticeApproximation::Flex(a) => a.as_ref(),
         }
     }
 

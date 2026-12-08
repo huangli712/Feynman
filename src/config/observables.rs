@@ -19,6 +19,9 @@ use kadanoffbaym::io::fmt_g17;
 
 use crate::config::Model;
 use crate::config::value::{Diag, Entry, Table, Value};
+use crate::sigma::{AuxChannel, AuxQuantity};
+
+use crate::observables::WindowShape;
 
 use crate::config::value::join_path;
 
@@ -41,10 +44,10 @@ pub enum ObservableKind {
     /// `continuity`: the continuity residual of a cluster.
     Continuity,
 
-    /// `ldos`: the local spectral function at one probe step.
+    /// `ldos`: the local spectral function at the probe steps.
     Ldos,
 
-    /// `dos`: the trace of the spectral function at one probe step.
+    /// `dos`: the trace of the spectral function at the probe steps.
     Dos,
 
     /// `quasiparticle`: `Z`, `Re Sigma` and `Im Sigma` at the spectral peak.
@@ -84,11 +87,20 @@ pub enum ObservableKind {
     /// `tr_pes`: the photoemission intensity `I (k, omega, t)`, the
     /// probe-weighted correlation function of the lesser component.
     TrPes,
+
+    /// `matsubara_spectrum`: the equilibrium spectral function of the
+    /// Matsubara component, by Pade continuation.
+    MatsubaraSpectrum,
+
+    /// `two_particle`: the Wigner spectra of the auxiliary two-time
+    /// blocks of the approximation (the susceptibility, the screened
+    /// interaction, the phonon polarization).
+    TwoParticle,
 }
 
 impl ObservableKind {
     /// Every observable, in the order of the contract.
-    pub const ALL: [ObservableKind; 18] = [
+    pub const ALL: [ObservableKind; 20] = [
         ObservableKind::SpinDensity,
         ObservableKind::DoubleOccupancy,
         ObservableKind::DoubleOccupancyTotal,
@@ -107,6 +119,8 @@ impl ObservableKind {
         ObservableKind::EnergyTerms,
         ObservableKind::SelfEnergy,
         ObservableKind::TrPes,
+        ObservableKind::MatsubaraSpectrum,
+        ObservableKind::TwoParticle,
     ];
 
     /// Name in the configuration file.
@@ -130,6 +144,8 @@ impl ObservableKind {
             ObservableKind::EnergyTerms => "energy_terms",
             ObservableKind::SelfEnergy => "self_energy",
             ObservableKind::TrPes => "tr_pes",
+            ObservableKind::MatsubaraSpectrum => "matsubara_spectrum",
+            ObservableKind::TwoParticle => "two_particle",
         }
     }
 
@@ -163,6 +179,8 @@ impl ObservableKind {
             ObservableKind::EnergyTerms => "energy_split.txt",
             ObservableKind::SelfEnergy => "self_energy.txt",
             ObservableKind::TrPes => "tr_pes.txt",
+            ObservableKind::MatsubaraSpectrum => "matsubara_spectrum.txt",
+            ObservableKind::TwoParticle => "two_particle.txt",
         }
     }
 
@@ -186,13 +204,27 @@ impl ObservableKind {
     pub fn takes_t_array(self) -> bool {
         matches!(
             self,
-            ObservableKind::FdtTemperature
+            ObservableKind::Ldos
+                | ObservableKind::Dos
+                | ObservableKind::Quasiparticle
+                | ObservableKind::FdtTemperature
                 | ObservableKind::TrArpes
                 | ObservableKind::DosTime
                 | ObservableKind::OpticalConductivity
                 | ObservableKind::PhononSpectrum
                 | ObservableKind::SelfEnergy
                 | ObservableKind::TrPes
+                | ObservableKind::TwoParticle
+        )
+    }
+
+    /// Whether `t` also takes a single step next to the list (`ldos`,
+    /// `dos` and `quasiparticle`, whose files had one probe step before
+    /// V6a of the v4 plan).
+    pub fn takes_single_t(self) -> bool {
+        matches!(
+            self,
+            ObservableKind::Ldos | ObservableKind::Dos | ObservableKind::Quasiparticle
         )
     }
 
@@ -200,8 +232,16 @@ impl ObservableKind {
     pub fn takes_k(self) -> bool {
         matches!(
             self,
-            ObservableKind::TrArpes | ObservableKind::SelfEnergy | ObservableKind::TrPes
+            ObservableKind::TrArpes
+                | ObservableKind::SelfEnergy
+                | ObservableKind::TrPes
+                | ObservableKind::MatsubaraSpectrum
         )
+    }
+
+    /// Whether `q` selects the q points (`two_particle`).
+    pub fn takes_q(self) -> bool {
+        self == ObservableKind::TwoParticle
     }
 
     /// The smallest window: `2` for the phonon spectrum, whose
@@ -252,6 +292,8 @@ impl ObservableKind {
                             | ObservableKind::Dos
                             | ObservableKind::Quasiparticle
                             | ObservableKind::FdtTemperature
+                            | ObservableKind::MatsubaraSpectrum
+                            | ObservableKind::TwoParticle
                             | ObservableKind::DosTime
                     )
             }
@@ -261,21 +303,17 @@ impl ObservableKind {
         }
     }
 
-    /// Whether the observable needs a single orbital on the model: the
-    /// momentum-resolved spectra (`tr_arpes`, `self_energy`, `tr_pes`),
-    /// whose files have no orbital column, and `quasiparticle` on a
-    /// lattice-type model (the file of a cluster is per site-orbital).
-    /// `dos_t` takes the trace and `optical_conductivity` the full bubble
-    /// of the cell orbitals, so they take several orbitals per site.
-    pub fn needs_single_orbital(self, model: Model) -> bool {
-        match self {
-            ObservableKind::TrArpes | ObservableKind::SelfEnergy | ObservableKind::TrPes => true,
-            ObservableKind::Quasiparticle => matches!(
-                model,
-                Model::Lattice | Model::Holstein | Model::HubbardHolstein
-            ),
-            _ => false,
-        }
+    /// Whether the observable needs a single orbital on the model
+    /// (nothing since V6b of the v4 plan: the momentum-resolved spectra
+    /// carry an orbital column).
+    pub fn takes_orbs(self) -> bool {
+        matches!(
+            self,
+            ObservableKind::TrArpes
+                | ObservableKind::SelfEnergy
+                | ObservableKind::TrPes
+                | ObservableKind::Quasiparticle
+        )
     }
 
     /// The observables of the lattice-type models.
@@ -297,6 +335,8 @@ impl ObservableKind {
                 | ObservableKind::OpticalConductivity
                 | ObservableKind::SelfEnergy
                 | ObservableKind::TrPes
+                | ObservableKind::MatsubaraSpectrum
+                | ObservableKind::TwoParticle
         )
     }
 
@@ -323,8 +363,42 @@ pub struct WignerSpec {
     /// The even padded length of the transform.
     pub nfft: usize,
 
+    /// The window of the transform (`hann` by default).
+    pub window_shape: WindowShape,
+
     /// The output cutoff `| omega | <= omega_max`, when given.
     pub omega_max: Option<f64>,
+}
+
+/// The parameters of the Pade spectrum `matsubara_spectrum` (V6d of the
+/// v4 plan).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PadeSpec {
+    /// The output cutoff `omega_max`.
+    pub omega_max: f64,
+
+    /// The number of output frequencies `n_omega`.
+    pub n_omega: usize,
+}
+
+/// The parameters of `two_particle` (V6e of the v4 plan).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TwoParticleSpec {
+    /// The quantities of the selection; `chi` alone when the key is
+    /// absent.
+    pub quantities: Vec<AuxQuantity>,
+
+    /// The channels of the electronic blocks: required for an electronic
+    /// table, absent for a phonon one.
+    pub channels: Vec<AuxChannel>,
+
+    /// The selected q points of a lattice-type model (every one when
+    /// empty).
+    pub qs: Vec<usize>,
+
+    /// The selected elements `(i, j)` of the blocks (every diagonal one
+    /// when empty).
+    pub elements: Vec<(usize, usize)>,
 }
 
 /// One entry of `observables.list` with its parameters.
@@ -337,8 +411,20 @@ pub struct ObservableSpec {
     /// sub-table.
     pub wigner: Option<WignerSpec>,
 
+    /// The parameters of the Pade spectrum, present for
+    /// `matsubara_spectrum` alone.
+    pub pade: Option<PadeSpec>,
+
+    /// The parameters of `two_particle`, present for that observable
+    /// alone.
+    pub two_particle: Option<TwoParticleSpec>,
+
     /// The selected k points of `tr_arpes` (every k point when empty).
     pub ks: Vec<usize>,
+
+    /// The selected site-orbitals of the momentum-resolved spectra and
+    /// of the quasiparticle rows (every one when empty).
+    pub orbs: Vec<usize>,
 }
 
 /// The effective `[observables]` values; empty by default.
@@ -359,18 +445,53 @@ impl Observables {
         let names: Vec<&str> = self.list.iter().map(|spec| spec.kind.name()).collect();
         writeln!(f, "observables = {}", names.join(" "))?;
         for spec in &self.list {
-            let Some(w) = &spec.wigner else {
-                continue;
-            };
             let name = spec.kind.name();
             if !spec.ks.is_empty() {
                 let ks: Vec<String> = spec.ks.iter().map(|k| k.to_string()).collect();
                 writeln!(f, "observables.{name}.k = {}", ks.join(" "))?;
             }
+            if !spec.orbs.is_empty() {
+                let orbs: Vec<String> = spec.orbs.iter().map(|o| o.to_string()).collect();
+                writeln!(f, "observables.{name}.orbs = {}", orbs.join(" "))?;
+            }
+            if let Some(p) = &spec.pade {
+                writeln!(f, "observables.{name}.omega_max = {}", fmt_g17(p.omega_max))?;
+                writeln!(f, "observables.{name}.n_omega = {}", p.n_omega)?;
+            }
+            if let Some(tp) = &spec.two_particle {
+                let names: Vec<&str> = tp.quantities.iter().map(|q| q.name()).collect();
+                writeln!(f, "observables.{name}.quantity = {}", names.join(" "))?;
+                if !tp.channels.is_empty() {
+                    let names: Vec<&str> = tp.channels.iter().map(|c| c.name()).collect();
+                    writeln!(f, "observables.{name}.channel = {}", names.join(" "))?;
+                }
+                if !tp.qs.is_empty() {
+                    let qs: Vec<String> = tp.qs.iter().map(|q| q.to_string()).collect();
+                    writeln!(f, "observables.{name}.q = {}", qs.join(" "))?;
+                }
+                if !tp.elements.is_empty() {
+                    let pairs: Vec<String> = tp
+                        .elements
+                        .iter()
+                        .flat_map(|&(i, j)| [i.to_string(), j.to_string()])
+                        .collect();
+                    writeln!(f, "observables.{name}.elements = {}", pairs.join(" "))?;
+                }
+            }
+            let Some(w) = &spec.wigner else {
+                continue;
+            };
             let ts: Vec<String> = w.t.iter().map(|t| t.to_string()).collect();
             writeln!(f, "observables.{name}.t = {}", ts.join(" "))?;
             writeln!(f, "observables.{name}.window = {}", w.window)?;
             writeln!(f, "observables.{name}.nfft = {}", w.nfft)?;
+            if w.window_shape != WindowShape::Hann {
+                writeln!(
+                    f,
+                    "observables.{name}.window_shape = {}",
+                    w.window_shape.name()
+                )?;
+            }
             if let Some(omega_max) = w.omega_max {
                 writeln!(f, "observables.{name}.omega_max = {}", fmt_g17(omega_max))?;
             }
@@ -447,7 +568,10 @@ pub fn read_observables(table: &Table, path: &str, diags: &mut Vec<Diag>) -> Opt
         out.list.push(ObservableSpec {
             kind,
             wigner: None,
+            two_particle: None,
+            pade: None,
             ks: Vec::new(),
+            orbs: Vec::new(),
         });
     }
     // the sub-tables, in the order of the file
@@ -462,10 +586,28 @@ pub fn read_observables(table: &Table, path: &str, diags: &mut Vec<Diag>) -> Opt
             Some(spec) if spec.kind.has_parameters() => {
                 attempted.push(spec.kind);
                 let kind = spec.kind;
+                if kind == ObservableKind::MatsubaraSpectrum {
+                    match read_pade_parameters(sub, &key_path, diags) {
+                        Some((pade, ks)) => {
+                            spec.pade = Some(pade);
+                            spec.ks = ks;
+                        }
+                        None => ok = false,
+                    }
+                    continue;
+                }
                 match read_parameters(sub, &key_path, kind, diags) {
-                    Some((wigner, ks)) => {
+                    Some((wigner, ks, orbs)) => {
                         spec.wigner = Some(wigner);
                         spec.ks = ks;
+                        spec.orbs = orbs;
+                        // the selection of the two-particle quantities
+                        if kind == ObservableKind::TwoParticle {
+                            match read_two_particle(sub, &key_path, diags) {
+                                Some(tp) => spec.two_particle = Some(tp),
+                                None => ok = false,
+                            }
+                        }
                     }
                     None => ok = false,
                 }
@@ -493,19 +635,23 @@ fn read_parameters(
     path: &str,
     kind: ObservableKind,
     diags: &mut Vec<Diag>,
-) -> Option<(WignerSpec, Vec<usize>)> {
+) -> Option<(WignerSpec, Vec<usize>, Vec<usize>)> {
     let mut t = None;
     let mut window = None;
     let mut nfft = None;
     let mut omega_max = None;
+    let mut window_shape = None;
     let mut ks = None;
+    let mut orbs = None;
     let mut present: Vec<&str> = Vec::new();
     for entry in &table.entries {
         let key_path = join_path(path, &entry.key);
         match entry.key.as_str() {
             "t" => {
-                t = if kind.takes_t_array() {
+                t = if kind.takes_t_array() && !kind.takes_single_t() {
                     integer_array(entry, &key_path, diags)
+                } else if kind.takes_t_array() {
+                    integer_or_array(entry, &key_path, diags)
                 } else {
                     integer_at_least(entry, &key_path, 0, diags).map(|t| vec![t])
                 };
@@ -513,7 +659,14 @@ fn read_parameters(
             "window" => window = integer_at_least(entry, &key_path, kind.min_window(), diags),
             "nfft" => nfft = even_integer(entry, &key_path, 2, diags),
             "omega_max" => omega_max = positive_float(entry, &key_path, diags),
+            "window_shape" if kind != ObservableKind::TrPes => {
+                window_shape = window_shape_value(entry, &key_path, diags);
+            }
             "k" if kind.takes_k() => ks = integer_array(entry, &key_path, diags),
+            "orbs" if kind.takes_orbs() => orbs = integer_array(entry, &key_path, diags),
+            // the other keys of `two_particle` are read, or reported, by
+            // `read_two_particle`
+            _ if kind.takes_q() => {}
             _ => diags.push(Diag::at(&key_path, entry.line, "unknown key")),
         }
         if matches!(entry.key.as_str(), "t" | "window" | "nfft") {
@@ -545,6 +698,216 @@ fn read_parameters(
             window: usize::try_from(window?).ok()?,
             nfft: usize::try_from(nfft?).ok()?,
             omega_max,
+            window_shape: window_shape.unwrap_or(WindowShape::Hann),
+        },
+        ks.map(|list| {
+            list.iter()
+                .filter_map(|&x| usize::try_from(x).ok())
+                .collect()
+        })
+        .unwrap_or_default(),
+        orbs.map(|list| {
+            list.iter()
+                .filter_map(|&x| usize::try_from(x).ok())
+                .collect()
+        })
+        .unwrap_or_default(),
+    ))
+}
+
+/// Reads the selection of `two_particle` in its sub-table: the
+/// quantities, the channels, the q points and the elements; `None` when
+/// a value is invalid. The quantities are `chi` alone when the key is
+/// absent; the channels and the elements are checked against the model
+/// and the approximation by `typed::resolve`.
+fn read_two_particle(table: &Table, path: &str, diags: &mut Vec<Diag>) -> Option<TwoParticleSpec> {
+    let mut quantities = None;
+    let mut channels = None;
+    let mut qs = None;
+    let mut elements = None;
+    // whether a value was invalid: its diagnostic is written
+    let mut valid = true;
+    for entry in &table.entries {
+        let key_path = join_path(path, &entry.key);
+        // the diagnostics written for the key
+        let before = diags.len();
+        match entry.key.as_str() {
+            "quantity" => {
+                quantities = name_list(
+                    entry,
+                    &key_path,
+                    "chi or screened",
+                    AuxQuantity::from_name,
+                    diags,
+                );
+            }
+            "channel" => {
+                channels = name_list(
+                    entry,
+                    &key_path,
+                    "gw, pp, ph, charge or spin",
+                    AuxChannel::from_name,
+                    diags,
+                );
+            }
+            "q" => qs = integer_array(entry, &key_path, diags),
+            "elements" => elements = element_array(entry, &key_path, diags),
+            // the Wigner parameters, read by `read_parameters`
+            "t" | "window" | "nfft" | "omega_max" | "window_shape" => {}
+            _ => diags.push(Diag::at(&key_path, entry.line, "unknown key")),
+        }
+        valid &= diags.len() == before;
+    }
+    valid.then_some(TwoParticleSpec {
+        quantities: quantities.unwrap_or_else(|| vec![AuxQuantity::Chi]),
+        channels: channels.unwrap_or_default(),
+        qs: qs
+            .map(|list| {
+                list.iter()
+                    .filter_map(|&x| usize::try_from(x).ok())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        elements: elements.unwrap_or_default(),
+    })
+}
+
+/// A quoted string (a list of one) or an array of quoted strings, the
+/// values of a selection through `parse`; the diagnostic names the
+/// expected values when a name is unknown.
+fn name_list<T>(
+    entry: &Entry,
+    path: &str,
+    expected: &str,
+    parse: fn(&str) -> Option<T>,
+    diags: &mut Vec<Diag>,
+) -> Option<Vec<T>> {
+    let items: Vec<&Value> = match &entry.value {
+        Value::String(_) => vec![&entry.value],
+        Value::Array(items) => items.iter().collect(),
+        _ => {
+            diags.push(Diag::at(
+                path,
+                entry.line,
+                format!(
+                    "expected a string or an array, found {}",
+                    entry.value.type_name()
+                ),
+            ));
+            return None;
+        }
+    };
+    let mut out = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for (n, item) in items.iter().enumerate() {
+        let Value::String(name) = item else {
+            diags.push(Diag::at(
+                &join_path(path, &n.to_string()),
+                entry.line,
+                format!("expected string, found {}", item.type_name()),
+            ));
+            ok = false;
+            continue;
+        };
+        let Some(value) = parse(name) else {
+            diags.push(Diag::at(
+                &join_path(path, &n.to_string()),
+                entry.line,
+                format!("expected {expected}, found \"{name}\""),
+            ));
+            ok = false;
+            continue;
+        };
+        out.push(value);
+    }
+    ok.then_some(out)
+}
+
+/// An array of inline tables `{ i = .., j = .. }`: the elements of a
+/// selection.
+fn element_array(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Vec<(usize, usize)>> {
+    let Value::Array(items) = &entry.value else {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected array, found {}", entry.value.type_name()),
+        ));
+        return None;
+    };
+    let mut out = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for (n, item) in items.iter().enumerate() {
+        let item_path = join_path(path, &n.to_string());
+        let Value::Table(sub) = item else {
+            diags.push(Diag::at(
+                &item_path,
+                entry.line,
+                "expected a table of `i` and `j`",
+            ));
+            ok = false;
+            continue;
+        };
+        let (mut i, mut j) = (None, None);
+        for element in &sub.entries {
+            let element_path = join_path(&item_path, &element.key);
+            match element.key.as_str() {
+                "i" => i = integer_at_least(element, &element_path, 0, diags),
+                "j" => j = integer_at_least(element, &element_path, 0, diags),
+                _ => diags.push(Diag::at(&element_path, element.line, "unknown key")),
+            }
+        }
+        for key in ["i", "j"] {
+            if sub.entry(key).is_none() {
+                diags.push(Diag::nowhere(
+                    &join_path(&item_path, key),
+                    "missing required key",
+                ));
+            }
+        }
+        match (i, j) {
+            (Some(i), Some(j)) => out.push((i as usize, j as usize)),
+            _ => ok = false,
+        }
+    }
+    ok.then_some(out)
+}
+
+/// Reads the sub-table `[observables.matsubara_spectrum]`: the cutoff
+/// `omega_max`, the number of output frequencies `n_omega` (`400` by
+/// default) and the k points; `None` when a value is invalid or the
+/// cutoff is absent.
+fn read_pade_parameters(
+    table: &Table,
+    path: &str,
+    diags: &mut Vec<Diag>,
+) -> Option<(PadeSpec, Vec<usize>)> {
+    let mut omega_max = None;
+    let mut n_omega = None;
+    let mut ks = None;
+    let mut present = false;
+    for entry in &table.entries {
+        let key_path = join_path(path, &entry.key);
+        match entry.key.as_str() {
+            "omega_max" => {
+                present = true;
+                omega_max = positive_float(entry, &key_path, diags);
+            }
+            "n_omega" => n_omega = integer_at_least(entry, &key_path, 2, diags),
+            "k" => ks = integer_array(entry, &key_path, diags),
+            _ => diags.push(Diag::at(&key_path, entry.line, "unknown key")),
+        }
+    }
+    if !present {
+        diags.push(Diag::nowhere(
+            &join_path(path, "omega_max"),
+            "missing required key",
+        ));
+    }
+    let n_omega = usize::try_from(n_omega.unwrap_or(400)).ok()?;
+    Some((
+        PadeSpec {
+            omega_max: omega_max?,
+            n_omega,
         },
         ks.map(|list| {
             list.iter()
@@ -553,6 +916,40 @@ fn read_parameters(
         })
         .unwrap_or_default(),
     ))
+}
+
+/// A list of integers or a single integer (a list of one): the probe
+/// steps of the observables that had a single step before.
+fn integer_or_array(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Vec<i64>> {
+    if matches!(entry.value, Value::Array(_)) {
+        integer_array(entry, path, diags)
+    } else {
+        integer_at_least(entry, path, 0, diags).map(|t| vec![t])
+    }
+}
+
+/// A window shape by name (`hann`, `blackman` or `rect`); the
+/// diagnostic names the three names.
+fn window_shape_value(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<WindowShape> {
+    let Value::String(name) = &entry.value else {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!(
+                "expected hann, blackman or rect, found {}",
+                entry.value.type_name()
+            ),
+        ));
+        return None;
+    };
+    WindowShape::from_name(name).or_else(|| {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected hann, blackman or rect, found \"{name}\""),
+        ));
+        None
+    })
 }
 
 /// An integer of at least `min`; the diagnostic names the bound.
@@ -658,19 +1055,78 @@ mod tests {
 
     use crate::config::toml::parse;
 
-    /// A valid table with a parameter-less observable, a single-step
-    /// one and an array-step one with k points.
+    /// The sub-table of `two_particle` with the Wigner parameters alone.
+    const TWO_PARTICLE_MINIMAL: &str = "[observables]\nlist = [\"two_particle\"]\n[observables.two_particle]\nt = [10]\nwindow = 8\nnfft = 512\n";
+
+    /// The selection of `two_particle` (V6e of the v4 plan): the
+    /// quantities, the channels, the q points and the elements, a single
+    /// name or an array; the defaults are `chi` alone, no channel, every q
+    /// point and every diagonal element; an unknown name and a key of the
+    /// other tables are diagnostics.
+    #[test]
+    fn two_particle_selection_is_read() {
+        let root = parse(
+            "[observables]\nlist = [\"two_particle\"]\n[observables.two_particle]\nt = [10]\n\
+             window = 8\nnfft = 512\nquantity = [\"chi\", \"screened\"]\nchannel = \"charge\"\n\
+             q = [0, 3]\nelements = [{ i = 0, j = 1 }, { i = 2, j = 2 }]\n",
+        )
+        .unwrap();
+        let table = root.get("observables").and_then(Value::as_table).unwrap();
+        let mut diags = Vec::new();
+        let observables = read_observables(table, "observables", &mut diags)
+            .unwrap_or_else(|| panic!("{diags:?}"));
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = observables.list[0].two_particle.as_ref().unwrap();
+        assert_eq!(spec.quantities, [AuxQuantity::Chi, AuxQuantity::Screened]);
+        assert_eq!(spec.channels, [AuxChannel::Charge]);
+        assert_eq!(spec.qs, [0, 3]);
+        assert_eq!(spec.elements, [(0, 1), (2, 2)]);
+        // the defaults
+        let root = parse(TWO_PARTICLE_MINIMAL).unwrap();
+        let table = root.get("observables").and_then(Value::as_table).unwrap();
+        let mut diags = Vec::new();
+        let observables = read_observables(table, "observables", &mut diags)
+            .unwrap_or_else(|| panic!("{diags:?}"));
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = observables.list[0].two_particle.as_ref().unwrap();
+        assert_eq!(spec.quantities, [AuxQuantity::Chi]);
+        assert!(spec.channels.is_empty());
+        assert!(spec.qs.is_empty());
+        assert!(spec.elements.is_empty());
+        // an unknown quantity and the key `k` of the other tables
+        let root = parse(
+            "[observables]\nlist = [\"two_particle\"]\n[observables.two_particle]\nt = [10]\n\
+             window = 8\nnfft = 512\nquantity = \"flux\"\nk = [0]\n",
+        )
+        .unwrap();
+        let table = root.get("observables").and_then(Value::as_table).unwrap();
+        let mut diags = Vec::new();
+        assert!(read_observables(table, "observables", &mut diags).is_none());
+        let texts: Vec<String> = diags.iter().map(|d| d.to_string()).collect();
+        assert_eq!(
+            texts,
+            [
+                "observables.two_particle.quantity.0 (line 7): expected chi or screened, found \"flux\"",
+                "observables.two_particle.k (line 8): unknown key",
+            ]
+        );
+    }
+
+    /// A valid table with a parameter-less observable, one with a
+    /// single probe step (an array) and one with several steps, the
+    /// Blackman window and k points.
     #[test]
     fn names_round_trip_and_parameters_are_read() {
         for kind in ObservableKind::ALL {
             assert_eq!(ObservableKind::from_name(kind.name()), Some(kind));
         }
         assert_eq!(ObservableKind::from_name("none"), None);
-        assert_eq!(ObservableKind::ALL.len(), 18);
+        assert_eq!(ObservableKind::ALL.len(), 20);
         let root = parse(
             "[observables]\nlist = [\"spin_density\", \"ldos\", \"tr_arpes\"]\n\
-             [observables.ldos]\nt = 10\nwindow = 8\nnfft = 512\nomega_max = 8\n\
-             [observables.tr_arpes]\nk = [0, 3]\nt = [10, 20]\nwindow = 8\nnfft = 512\n",
+             [observables.ldos]\nt = [10]\nwindow = 8\nnfft = 512\nomega_max = 8\n\
+             [observables.tr_arpes]\nk = [0, 3]\norbs = [1]\nt = [10, 20]\nwindow = 8\nnfft = 512\n\
+             window_shape = \"blackman\"\n",
         )
         .unwrap();
         let table = root.get("observables").and_then(Value::as_table).unwrap();
@@ -694,11 +1150,81 @@ mod tests {
                 window: 8,
                 nfft: 512,
                 omega_max: Some(8.0),
+                window_shape: WindowShape::Hann,
             })
         );
         assert_eq!(observables.list[2].ks, [0, 3]);
+        assert_eq!(observables.list[2].orbs, [1]);
         assert_eq!(observables.list[2].wigner.as_ref().unwrap().t, [10, 20]);
         assert_eq!(observables.list[2].wigner.as_ref().unwrap().omega_max, None);
+        assert_eq!(
+            observables.list[2].wigner.as_ref().unwrap().window_shape,
+            WindowShape::Blackman
+        );
+    }
+
+    /// `ldos`, `dos` and `quasiparticle` take a list of probe steps or a
+    /// single step (V6a of the v4 plan); a float is rejected in both forms.
+    #[test]
+    fn single_probe_step_stays_usable() {
+        for kind in [
+            ObservableKind::Ldos,
+            ObservableKind::Dos,
+            ObservableKind::Quasiparticle,
+        ] {
+            let name = kind.name();
+            for (t, expected) in [("10", vec![10]), ("[10, 20]", vec![10, 20])] {
+                let text = format!(
+                    "[observables]\nlist = [\"{name}\"]\n[observables.{name}]\nt = {t}\nwindow = 8\nnfft = 512\n"
+                );
+                let root = parse(&text).unwrap();
+                let table = root.get("observables").and_then(Value::as_table).unwrap();
+                let mut diags = Vec::new();
+                let observables = read_observables(table, "observables", &mut diags).unwrap();
+                assert!(diags.is_empty(), "{name} {t}: {diags:?}");
+                assert_eq!(observables.list[0].wigner.as_ref().unwrap().t, expected);
+            }
+            // a float is not a step, in either form
+            for t in ["1.5", "[1.5]"] {
+                let text = format!(
+                    "[observables]\nlist = [\"{name}\"]\n[observables.{name}]\nt = {t}\nwindow = 8\nnfft = 512\n"
+                );
+                let root = parse(&text).unwrap();
+                let table = root.get("observables").and_then(Value::as_table).unwrap();
+                let mut diags = Vec::new();
+                assert!(read_observables(table, "observables", &mut diags).is_none());
+                assert!(
+                    diags
+                        .iter()
+                        .all(|d| d.to_string().contains("expected integer, found float")),
+                    "{name} {t}: {diags:?}"
+                );
+            }
+        }
+    }
+
+    /// `window_shape` takes `hann`, `blackman` or `rect` and is not a key
+    /// of `tr_pes`, whose window is the probe envelope (V6c).
+    #[test]
+    fn window_shape_names_and_tr_pes() {
+        for name in ["hann", "blackman", "rect"] {
+            assert_eq!(WindowShape::from_name(name).unwrap().name(), name);
+        }
+        assert_eq!(WindowShape::from_name("Hamming"), None);
+        let root = parse(
+            "[observables]\nlist = [\"tr_arpes\", \"tr_pes\"]\n\
+             [observables.tr_arpes]\nt = [10]\nwindow = 8\nnfft = 512\nwindow_shape = \"rect\"\n\
+             [observables.tr_pes]\nt = [10]\nwindow = 8\nnfft = 512\nwindow_shape = \"rect\"\n",
+        )
+        .unwrap();
+        let table = root.get("observables").and_then(Value::as_table).unwrap();
+        let mut diags = Vec::new();
+        read_observables(table, "observables", &mut diags);
+        let texts: Vec<String> = diags.iter().map(|d| d.to_string()).collect();
+        assert_eq!(
+            texts,
+            ["observables.tr_pes.window_shape (line 12): unknown key"]
+        );
     }
 
     /// The summary lists the names and one line per given parameter.
@@ -787,7 +1313,7 @@ mod tests {
         let root = parse(
             "[observables]\nlist = [\"dos\", \"phonon_spectrum\"]\n\
              [observables.dos]\nt = 1.5\nk = [0]\nwindow = 0\nnfft = 3\n\
-             [observables.phonon_spectrum]\nwindow = 1\nnfft = 4\nomega_max = -1\nfoo = 1\n",
+             [observables.phonon_spectrum]\nwindow = 1\nnfft = 4\nomega_max = -1\nfoo = 1\nwindow_shape = 2\n",
         )
         .unwrap();
         let table = root.get("observables").and_then(Value::as_table).unwrap();
@@ -804,12 +1330,13 @@ mod tests {
                 "observables.phonon_spectrum.window (line 9): expected an integer >= 2, found 1",
                 "observables.phonon_spectrum.omega_max (line 11): expected a float > 0, found -1",
                 "observables.phonon_spectrum.foo (line 12): unknown key",
+                "observables.phonon_spectrum.window_shape (line 13): expected hann, blackman or rect, found integer",
                 "observables.phonon_spectrum.t: missing required key",
             ]
         );
         // the padded length must hold the window
         let root = parse(
-            "[observables]\nlist = [\"dos\"]\n[observables.dos]\nt = 1\nwindow = 8\nnfft = 16\n",
+            "[observables]\nlist = [\"dos\"]\n[observables.dos]\nt = [1]\nwindow = 8\nnfft = 16\n",
         )
         .unwrap();
         let table = root.get("observables").and_then(Value::as_table).unwrap();
@@ -853,24 +1380,62 @@ mod tests {
         assert!(supports("optical_conductivity", Model::HubbardHolstein));
         // the single-orbital condition: the momentum-resolved spectrum on
         // every model, `quasiparticle` on a lattice-type model alone
-        assert!(ObservableKind::TrArpes.needs_single_orbital(Model::Lattice));
-        assert!(ObservableKind::TrArpes.needs_single_orbital(Model::Holstein));
-        assert!(!ObservableKind::Ldos.needs_single_orbital(Model::Cluster));
-        assert!(ObservableKind::Quasiparticle.needs_single_orbital(Model::Lattice));
-        assert!(ObservableKind::Quasiparticle.needs_single_orbital(Model::HubbardHolstein));
-        assert!(!ObservableKind::Quasiparticle.needs_single_orbital(Model::Cluster));
-        assert!(!ObservableKind::DosTime.needs_single_orbital(Model::Lattice));
-        assert!(!ObservableKind::OpticalConductivity.needs_single_orbital(Model::Holstein));
+        // V6b: the momentum-resolved spectra and the quasiparticle rows take
+        // several orbitals and select them with `orbs`
+        for kind in [
+            ObservableKind::TrArpes,
+            ObservableKind::SelfEnergy,
+            ObservableKind::TrPes,
+            ObservableKind::Quasiparticle,
+        ] {
+            assert!(kind.takes_orbs(), "{}", kind.name());
+        }
+        for kind in [
+            ObservableKind::Ldos,
+            ObservableKind::DosTime,
+            ObservableKind::OpticalConductivity,
+        ] {
+            assert!(!kind.takes_orbs(), "{}", kind.name());
+        }
         // W3: `dos_t` and `quasiparticle` on the cluster and Kanamori tables
         assert!(supports("dos_t", Model::Cluster));
         assert!(supports("dos_t", Model::Kanamori));
         assert!(supports("quasiparticle", Model::Cluster));
         assert!(supports("quasiparticle", Model::Kanamori));
         assert!(!supports("tr_arpes", Model::Cluster));
+        // V6d: the Pade spectrum on every model
+        for model in [
+            Model::Cluster,
+            Model::Kanamori,
+            Model::Lattice,
+            Model::Holstein,
+            Model::HubbardHolstein,
+        ] {
+            assert!(supports("matsubara_spectrum", model), "{:?}", model);
+        }
+        assert!(ObservableKind::MatsubaraSpectrum.has_parameters());
+        assert!(ObservableKind::MatsubaraSpectrum.takes_k());
+        assert!(!ObservableKind::MatsubaraSpectrum.takes_t_array());
+        // V6e: the two-particle quantities on every model, `q` and not `k`
+        for model in [
+            Model::Cluster,
+            Model::Kanamori,
+            Model::Lattice,
+            Model::Holstein,
+            Model::HubbardHolstein,
+        ] {
+            assert!(supports("two_particle", model), "{:?}", model);
+        }
+        assert!(ObservableKind::TwoParticle.takes_q());
+        assert!(!ObservableKind::TwoParticle.takes_k());
+        assert!(ObservableKind::TwoParticle.takes_t_array());
         assert!(ObservableKind::PhononSpectrum.has_parameters());
         assert!(!ObservableKind::PhononOccupation.has_parameters());
         assert!(ObservableKind::TrArpes.takes_t_array());
-        assert!(!ObservableKind::Quasiparticle.takes_t_array());
+        assert!(ObservableKind::Quasiparticle.takes_t_array());
+        assert!(ObservableKind::Ldos.takes_t_array());
+        assert!(ObservableKind::Dos.takes_t_array());
+        assert!(!ObservableKind::PhononOccupation.has_parameters());
         assert!(ObservableKind::TrArpes.takes_k());
         assert_eq!(ObservableKind::PhononSpectrum.file(), "phonon_spectrum.txt");
         // the total double occupancy: the electron tables with the on-site U alone
@@ -911,7 +1476,7 @@ mod tests {
         assert!(supports("self_energy", Model::HubbardHolstein));
         assert!(!supports("self_energy", Model::Cluster));
         assert!(!supports("self_energy", Model::Kanamori));
-        assert!(ObservableKind::SelfEnergy.needs_single_orbital(Model::Holstein));
+        assert!(ObservableKind::SelfEnergy.takes_orbs());
         assert!(ObservableKind::SelfEnergy.takes_k());
         assert!(ObservableKind::SelfEnergy.takes_t_array());
         assert!(ObservableKind::SelfEnergy.has_parameters());
@@ -921,7 +1486,7 @@ mod tests {
         assert!(supports("tr_pes", Model::Lattice));
         assert!(supports("tr_pes", Model::Holstein));
         assert!(!supports("tr_pes", Model::Cluster));
-        assert!(ObservableKind::TrPes.needs_single_orbital(Model::Lattice));
+        assert!(ObservableKind::TrPes.takes_orbs());
         assert!(ObservableKind::TrPes.takes_k());
         assert!(ObservableKind::TrPes.takes_t_array());
         assert_eq!(ObservableKind::TrPes.file(), "tr_pes.txt");

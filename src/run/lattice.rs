@@ -14,21 +14,21 @@ use kadanoffbaym::linalg::DenseMat;
 use kadanoffbaym::types::MATSUBARA;
 
 use crate::config::Config;
-use crate::driver::LogEvent;
+use crate::driver::{Diagnostics, LogEvent};
 use crate::greens::GreenSet;
 use crate::model::Lattice;
 use crate::run::RunError;
 use crate::run::RunReport;
 use crate::run::observables::ObservableInput;
 
-use crate::observables::{cell_particle_number, current_peierls, current_plain, drift};
+use crate::observables::{cell_particle_number, current_peierls, current_plain, drift, drift_from};
 use crate::observables::{occupation, potential_energy, total_kinetic_energy};
 
 use crate::run::approximation::LatticeApproximation;
 use crate::run::execute::{drive, one_shot};
 use crate::run::grid::LatticeGrid;
 use crate::run::observables::write_all;
-use crate::run::output::{components, prepare_dir, table};
+use crate::run::output::{components, failure, prepare_dir, summary, table};
 
 /// The equilibrium particle number per cell of the Matsubara slot.
 fn matsubara_number(lattice: &Lattice, g: &GreenSet) -> f64 {
@@ -36,7 +36,11 @@ fn matsubara_number(lattice: &Lattice, g: &GreenSet) -> f64 {
 }
 
 /// The run of the `lattice` table.
-pub(super) fn run(config: &Config, log: &mut dyn FnMut(&LogEvent)) -> Result<RunReport, RunError> {
+pub(super) fn run(
+    config: &Config,
+    diagnostics: Diagnostics,
+    log: &mut dyn FnMut(&LogEvent),
+) -> Result<RunReport, RunError> {
     let spec = config
         .lattice
         .as_ref()
@@ -50,14 +54,25 @@ pub(super) fn run(config: &Config, log: &mut dyn FnMut(&LogEvent)) -> Result<Run
     let mut approx = LatticeApproximation::new(&spec.approximation, &lattice, nt, dt)?;
     let (mut g, mut sigma) = (grid.greens(), grid.greens());
     let mut g0 = one_shot(config).then(|| grid.greens());
-    drive(
+    // the directory and its first file exist before the solve: a failed
+    // solve leaves its diagnostic there
+    let dir = prepare_dir(&config.output.dir)?;
+    let mut files = vec![summary(&dir, config)?];
+    let statistics = match drive(
         &grid.ctx(&config.solver),
         approx.solver(),
         g0.as_mut(),
         &mut g,
         &mut sigma,
+        diagnostics,
         log,
-    )?;
+    ) {
+        Ok(statistics) => statistics,
+        Err(error) => {
+            failure(&dir, &config.output, &g, &error, dt);
+            return Err(error.into());
+        }
+    };
 
     // the series on the library steps 0..=nt
     let n_m = matsubara_number(&lattice, &g);
@@ -107,8 +122,6 @@ pub(super) fn run(config: &Config, log: &mut dyn FnMut(&LogEvent)) -> Result<Run
         ]);
     }
 
-    let dir = prepare_dir(&config.output.dir)?;
-    let mut files = Vec::new();
     let header: Vec<String> = (0..nk)
         .map(|k| format!("n_k{k}"))
         .chain(std::iter::once("n_cell".to_string()))
@@ -128,7 +141,8 @@ pub(super) fn run(config: &Config, log: &mut dyn FnMut(&LogEvent)) -> Result<Run
         &["t", "j_plain", "j_peierls"],
         currents,
     )?);
-    let (observable_files, double_occupancy_total_rows) = write_all(
+    let drift_n = drift_from(&n, n_m);
+    let (observable_files, double_occupancy_total_rows, fdt_failed) = write_all(
         &dir,
         &config.observables,
         &ObservableInput {
@@ -139,7 +153,7 @@ pub(super) fn run(config: &Config, log: &mut dyn FnMut(&LogEvent)) -> Result<Run
             dt,
             beta: config.solver.beta,
             order: config.solver.order,
-            accuracy: drift(&n, 0, norm),
+            accuracy: drift_n,
             sites: 1,
             orb: lattice.n_site_orbitals(),
             lattice: Some(&lattice),
@@ -149,15 +163,37 @@ pub(super) fn run(config: &Config, log: &mut dyn FnMut(&LogEvent)) -> Result<Run
             e_pot: &e_pot,
             uniform_u: &|t| lattice.uniform_hubbard_u(t),
             phonon_field: &[],
+            approximation: approx.reference(),
         },
     )?;
     files.extend(observable_files);
-    files.extend(components(&dir, &config.output, &g, dt, dtau)?);
+    let output = &config.output;
+    files.extend(components(
+        &dir,
+        "g",
+        &output.blocks,
+        &output.elements,
+        &g,
+        dt,
+        dtau,
+    )?);
+    files.extend(components(
+        &dir,
+        "sigma",
+        &output.sigma_blocks,
+        &output.sigma_elements,
+        &sigma,
+        dt,
+        dtau,
+    )?);
     Ok(RunReport {
         files,
         n_matsubara: n_m,
-        drift_n: drift(&n, 0, norm),
+        n_initial: n[0],
+        drift_n,
         drift_e: drift(&etot, 0, norm),
+        fdt_failed,
         double_occupancy_total_rows,
+        statistics: diagnostics.on.then_some(statistics),
     })
 }

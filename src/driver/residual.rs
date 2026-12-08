@@ -51,7 +51,13 @@
 //! components use the left form. The lesser start-up block is not
 //! covered, as above.
 //!
+//! The Matsubara component alone, `vie2_mat_residual`, is the convergence
+//! check of the auxiliary solves of the approximations: `solve_vie2_mat`
+//! solves them with the fixed-point solver of the library and repeats the
+//! solve with more corrections while the residual exceeds the threshold.
+//!
 
+use kadanoffbaym::base::MatsubaraMethod;
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::linalg::DenseMat;
 use kadanoffbaym::types::{Contour, ContourGreen, MatComp, TimeFunction};
@@ -63,6 +69,10 @@ use kadanoffbaym::convolution::{
 };
 use kadanoffbaym::equilibrium::from_ham_mat;
 use kadanoffbaym::math::{deriv1_element, deriv1_lmix};
+use kadanoffbaym::vie2::vie2_mat;
+
+use crate::driver::SolverContext;
+use crate::greens::{GreenSet, HamiltonianSet};
 
 /// The real-time rows a residual covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +117,16 @@ pub struct DysonResidual {
     /// `G^{<}(0,n) = -G^{\rceil}(n,0)^{\dagger}` and
     /// `G^{\rceil}(0,\tau) = i \xi G^M(\beta - \tau)`.
     pub boundary: f64,
+}
+
+impl DysonResidual {
+    /// The residual of the real-time equations: the largest of the
+    /// retarded, left-mixing, lesser and boundary residuals. The
+    /// Matsubara component and the lesser start-up block are not solved
+    /// equations and are reported apart.
+    pub fn equation(&self) -> f64 {
+        self.ret.max(self.lmix).max(self.less).max(self.boundary)
+    }
 }
 
 /// Residuals of the VIE2, each the largest absolute element of one
@@ -411,6 +431,37 @@ pub fn dyson_residual(
     r
 }
 
+/// The equation residual of the Dyson equation `(g, sigma)` on the rows
+/// of `rows` over every block of the sets: the largest
+/// equation residual of the blocks. `h_eff` holds the effective
+/// Hamiltonian the approximation wrote last.
+pub fn equation_residual(
+    ctx: &SolverContext,
+    rows: Rows,
+    g: &GreenSet,
+    sigma: &GreenSet,
+    h_eff: &HamiltonianSet,
+) -> f64 {
+    g.as_slice()
+        .iter()
+        .zip(sigma.as_slice())
+        .zip(h_eff.as_slice())
+        .map(|((g, sigma), h)| {
+            dyson_residual(
+                rows,
+                g,
+                sigma,
+                ctx.mu,
+                h,
+                ctx.integ,
+                ctx.contour.beta,
+                ctx.hstep(),
+            )
+            .equation()
+        })
+        .fold(0.0, f64::max)
+}
+
 /// Residuals of the VIE2 `(x, f, fcc, q)` on the rows of `rows`.
 ///
 /// `x` is the solution, `f` the kernel `F`, `fcc` its Hermitian conjugate
@@ -488,6 +539,94 @@ pub fn vie2_residual(
         }
     }
     r
+}
+
+/// The Matsubara component of the VIE2 residual of a solution of
+/// `vie2_mat`: `max |X + F * X - Q|`, with `x` the solution, `f` the
+/// kernel, `q` the source, `integ` the integrator and `beta` the inverse
+/// temperature; `x` is its own Hermitian conjugate partner.
+pub fn vie2_mat_residual(
+    x: &ContourGreen,
+    f: &ContourGreen,
+    q: &ContourGreen,
+    integ: &Integrator,
+    beta: f64,
+) -> f64 {
+    let d = x.size1;
+    let mut fx = MatComp::new(x.ntau, d, d, Complex::ZERO);
+    conv_mat(&mut fx, &f.mat, &x.mat, integ, beta, x.sign);
+    sum_residual(fx.raw(), x.mat.raw(), q.mat.raw())
+}
+
+/// The numbers of preconditioned residual corrections of the successive
+/// solves of one auxiliary quantity: `12`, the number every approximation
+/// took before the check of the solves, then doubled while the residual
+/// exceeds the threshold; `96` is the largest number.
+const CORRECTIONS: [i64; 4] = [12, 24, 48, 96];
+
+/// A Matsubara solve of the VIE2 whose residual stays above the threshold.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Vie2Failure {
+    /// The residual after the last solve.
+    pub residual: f64,
+
+    /// The number of preconditioned residual corrections of the last
+    /// solve.
+    pub corrections: i64,
+
+    /// Whether the residual stopped decreasing (`false` when the largest
+    /// number of corrections was reached while it still decreased).
+    pub stalled: bool,
+}
+
+/// Solves the Matsubara component of the VIE2 `(x, f, fcc, q)` with the
+/// fixed-point solver of the library, whatever the Matsubara method of
+/// the Dyson equation: a solve of `12` preconditioned residual
+/// corrections, then solves with the number doubled while the residual
+/// [`vie2_mat_residual`] exceeds `tol`, until the residual stops
+/// decreasing or `96` corrections are reached. Every solve starts from
+/// the seed of the library again, so a solve that needs the second level
+/// costs `12 + 24` corrections.
+pub fn solve_vie2_mat(
+    x: &mut ContourGreen,
+    f: &ContourGreen,
+    fcc: &ContourGreen,
+    q: &ContourGreen,
+    integ: &Integrator,
+    beta: f64,
+    tol: f64,
+) -> Result<(), Vie2Failure> {
+    let mut previous = f64::INFINITY;
+    let mut level = 0;
+    loop {
+        let corrections = CORRECTIONS[level];
+        vie2_mat(
+            x,
+            f,
+            fcc,
+            q,
+            beta,
+            integ,
+            MatsubaraMethod::Fixpoint,
+            corrections,
+            0,
+            0.0,
+        );
+        let residual = vie2_mat_residual(x, f, q, integ, beta);
+        let stalled = residual >= previous;
+        if residual <= tol {
+            return Ok(());
+        }
+        if stalled || level == CORRECTIONS.len() - 1 {
+            return Err(Vie2Failure {
+                residual,
+                corrections,
+                stalled,
+            });
+        }
+        previous = residual;
+        level += 1;
+    }
 }
 
 #[cfg(test)]
@@ -684,6 +823,45 @@ mod tests {
         }
     }
 
+    /// The solve takes one call of `12` corrections when the residual
+    /// meets the threshold (the solution is the one of the library, bit
+    /// for bit), and reports a threshold no residual can meet once the
+    /// residual stops decreasing at the round-off level.
+    #[test]
+    fn solve_vie2_mat_levels() {
+        let (nt, ntau, beta) = test_grid();
+        let c = contour(nt, ntau, beta);
+        let integ = Integrator::new(4);
+        let f = test_sigma(&c);
+        let fcc = f.clone();
+        let mut q = ContourGreen::new(&c, Sign::Fermi, Complex::ZERO);
+        from_ham(&mut q, MU, &ham_a(), c.beta, HSTEP);
+
+        let mut x = ContourGreen::new(&c, Sign::Fermi, Complex::ZERO);
+        solve_vie2_mat(&mut x, &f, &fcc, &q, &integ, c.beta, 1e-8).unwrap();
+        let mut reference = ContourGreen::new(&c, Sign::Fermi, Complex::ZERO);
+        vie2_mat(
+            &mut reference,
+            &f,
+            &fcc,
+            &q,
+            c.beta,
+            &integ,
+            MatsubaraMethod::Fixpoint,
+            12,
+            0,
+            0.0,
+        );
+        assert_eq!(x.mat.raw(), reference.mat.raw());
+
+        let failure =
+            solve_vie2_mat(&mut x, &f, &fcc, &q, &integ, c.beta, f64::MIN_POSITIVE).unwrap_err();
+        eprintln!("solve_vie2_mat: {failure:?}");
+        assert!(failure.stalled, "{failure:?}");
+        assert!(CORRECTIONS.contains(&failure.corrections), "{failure:?}");
+        assert!(failure.residual < 1e-12, "{failure:?}");
+    }
+
     /// On the solution of the VIE2 of the library the covered residuals
     /// sit at the round-off level for every order (case L).
     #[test]
@@ -710,6 +888,7 @@ mod tests {
 
             let all = vie2_residual(Rows::All, &x, &f, &fcc, &q, &integ, c.beta, HSTEP);
             eprintln!("k={k} vie2 all: {all:?}");
+            assert_eq!(vie2_mat_residual(&x, &f, &q, &integ, c.beta), all.mat);
             assert!(
                 all.mat <= 1e-10 && all.ret <= 1e-10 && all.lmix <= 1e-10 && all.less <= 1e-10,
                 "k={k}: {all:?}"

@@ -35,7 +35,7 @@ use crate::greens::{GreenSet, HamiltonianSet};
 use crate::model::Lattice;
 use crate::sigma::kpoint_ladder::{Channel, Ladder};
 use crate::sigma::kpoint_pairs::PairLadder;
-use crate::sigma::{SelfEnergy, SolveError};
+use crate::sigma::{Auxiliary, SelfEnergy, SolveError};
 
 /// The equations of the approximation: the on-site ladder, or the pair
 /// basis in momentum space for a lattice with non-local bonds.
@@ -81,6 +81,12 @@ impl KPointTPH {
 }
 
 impl SelfEnergy for KPointTPH {
+    fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+        match &self.ladder {
+            Equations::Onsite(ladder) => ladder.auxiliaries(),
+            Equations::Pairs(ladder) => ladder.auxiliaries(),
+        }
+    }
     fn name(&self) -> &'static str {
         "tph (k)"
     }

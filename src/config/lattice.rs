@@ -307,6 +307,7 @@ pub fn read_lattice(
         check_targets(
             drives,
             path,
+            n.unwrap_or(1),
             onsite.as_deref(),
             u.as_deref(),
             None,

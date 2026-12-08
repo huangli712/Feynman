@@ -21,7 +21,10 @@ mod holstein;
 mod lattice;
 mod observables;
 mod output;
+mod statistics;
 
 pub use error::RunError;
 
-pub use execute::{RunReport, execute};
+pub use execute::{RunReport, execute, execute_with};
+
+pub use statistics::Statistics;
