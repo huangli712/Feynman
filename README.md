@@ -82,25 +82,48 @@ release test suite.
 ```
 feynman <cluster|lattice|holstein|hubbard-holstein|kanamori> <config.toml>
         [--profile quick|release] [--threads N] [--output-dir DIR] [--dry-run]
+        [--diagnostics]
 ```
 
 The binary prints the summary of the effective configuration (appendix C.6 of
 `PLAN.md`: the model, the preset, the approximation, the solver settings and
-the output directory), then runs the configuration and prints the report of
-the run; the tables go to `output.dir`. `--dry-run` stops after the summary.
-The residual events of the driver go to stderr, one line per accepted stage.
+the output directory) and flushes it before the run starts, so the summary is
+on stdout also when the run fails; then it runs the configuration and prints
+the report of the run; the tables go to `output.dir`. `--dry-run` stops after
+the summary. The residual events of the driver go to stderr, one line per
+accepted stage. `--opt=value` is the same as `--opt value`; `--help` (`-h`)
+prints the usage and `--version` (`-V`) the version, both with exit code 0.
+
+With `--diagnostics` every event of the driver goes to stderr (the
+iterations, the predictor of every step, the residuals), among them the
+equation residual `dyson_residual(Rows::Step(n))` of every tenth propagation
+step and of the last one; it costs about `O(nt^3 / 10)` on top of the run. The
+report then carries the wall-clock seconds of the three stages and the
+iteration counts of the solve (`run.time_*`, `run.iter_*`). Without the
+option the output is the same as before.
 
 Exit codes: 0 success, 1 configuration error (diagnostics with the key path
 and the line), 2 usage error, 3 a failed run (the driver did not converge,
-a residual above `residual_tol`, or an output that could not be written).
+a residual above `residual_tol`, or an output that could not be written). A
+failed run leaves `failure.txt` and the Green's blocks of `[output] blocks`
+in the output directory (see Output files).
 
 The report lines are
 
 ```
 run.n_matsubara = <N^M>        # equilibrium particle number, per cell on a lattice
-run.drift_n = <|dN|/N>         # max_t |N(t) - N^M| / N^M
+run.n_initial = <N(0)>         # particle number of the first step of the real axis
+run.drift_n = <|dN|/N>         # max_t |N(t) - N^M| / N^M (absolute when N^M <= 0)
 run.drift_e = <|dE|/N>         # max_t |E_tot(t) - E_tot(0)| / N^M
-run.file = <name>              # one line per file written
+run.fdt_failed = <probe steps> # only when the FDT fit of a probe step has no solution
+run.time_matsubara = <s>       # only with --diagnostics: the wall-clock seconds of the
+run.time_start = <s>           #   three stages, then the iteration counts
+run.time_propagate = <s>       #   of the solve
+run.iter_matsubara = <n>
+run.iter_start = <n>
+run.iter_step_max = <n>
+run.iter_step_mean = <mean>
+run.file = <name>              # one line per file written, summary.txt first
 ```
 
 The drifts are diagnostics of the conservation: they are meaningful for a run
@@ -138,6 +161,8 @@ order = 5                      # 1..5
 dir = "out/run"
 blocks = [0]                   # optional: the k point 0 as g_k0_s{spin}.txt, the library format
 elements = [{ k = 0, spin = 0, i = 0, j = 0 }]   # optional: four tables of the element
+sigma_blocks = [0]             # optional: the self-energy block as sigma_k0_s{spin}.txt
+sigma_elements = [{ k = 0, spin = 0, i = 0, j = 0 }]   # optional: its four tables
 
 [profile.release.solver]       # optional presets: --profile release
 nt = 200
@@ -157,26 +182,70 @@ optional `[cluster.field]` table (the keys `e0`, `omega`, `t0`, `width` of
 site `j` carries `t exp(-i A . r)` with `A = -int E dt`, and `h_ji` the
 conjugate (`docs/theory/lattice.md`, section 8).
 
+The Matsubara solver of the Dyson equation is `solver.method`: `fixpoint`
+(the default), `cg` or `fourier`. The last two solvers of the library are
+accurate to first order in the Matsubara step only (on the free dimer at
+`ntau = 64`: `1.1e-3` and `3.8e-4` against the exact equilibrium Green's
+function, the fixed-point solver `1.4e-12`), and with `cg` the Matsubara
+loop of the GW dimer at `ntau = 32` stagnates at `4.6e-9` (exit code 3).
+The auxiliary equations of GW, of the ladders and of Migdal always take
+the fixed-point solver, in solves of `12`, `24`, `48` and `96`
+preconditioned corrections until the residual meets `residual_tol`; a
+run whose auxiliary solve does not converge stops with the code 3 and
+names the quantity. `start_tol` at its default lies below the rounding
+floor of the start-up loop on fine Matsubara grids (`ntau = 256` with
+`fourier`, `512` with `fixpoint` on the dimer quench under the second
+Born): such a run stops with the code 3 and its diagnostic; raise
+`start_tol` there.
+
+`residual_stride` (default `1`) sets the cadence of the nonlinear residual
+check of the propagation: every `n`-th step from the first propagation
+step, no step with `0`. The Matsubara stage and the start-up block are
+always checked; a step the stride skips is not validated.
+
+`step_anderson` (default `0`) keeps `n` iterations of the Anderson
+acceleration in the corrector loop of every propagation step, on the
+basis of the linear mixing `step_mix`. It pays when `step_mix < 1` (the
+dimer under GW at `step_mix = 0.5`: `23` corrector iterations in the
+slowest step without, `7` with `step_anderson = 3`) and changes nothing
+at `step_mix = 1`, where the plain corrector converges in `4` to `6`
+iterations.
+
 ### Observables
 
-The optional `[observables]` table enables the v2 observables; nothing is
+The optional `[observables]` table enables the v2 and v4 observables; nothing is
 enabled without it, and the standard files are unchanged:
 
 ```toml
 [observables]
-list = ["spin_density", "ldos", "tr_arpes"]
+list = ["spin_density", "ldos", "tr_arpes", "matsubara_spectrum", "two_particle"]
 
 [observables.ldos]               # the Wigner parameters of a spectroscopic observable
-t = 10                           # the probe step, window <= t <= nt - window
+t = [10, 20]                     # the probe steps (window <= t <= nt - window): one value or an array for ldos, dos and quasiparticle
 window = 8                       # the half-length of the window
 nfft = 64                        # the even padded length of the transform
 omega_max = 8.0                  # optional cutoff of the output
+window_shape = "hann"            # hann (the default), blackman or rect
+
+[observables.matsubara_spectrum] # the Pade spectrum of the Matsubara component: no probe step and no window
+omega_max = 8.0                  # required: the output covers - omega_max ..= omega_max
+n_omega = 400                    # the number of output frequencies (400 by default)
 
 [observables.tr_arpes]
-t = [5, 10]                      # an array for fdt_temperature, tr_arpes, dos_t, optical_conductivity, phonon_spectrum, self_energy, tr_pes
+t = [5, 10]                      # an array for fdt_temperature, tr_arpes, dos_t, optical_conductivity, phonon_spectrum, self_energy, tr_pes, two_particle
 window = 4
 nfft = 64
-k = [0, 5, 10, 15]               # the k points of tr_arpes, self_energy and tr_pes (every k point when absent)
+k = [0, 5, 10, 15]               # the k points of tr_arpes, self_energy, tr_pes and matsubara_spectrum (every k point when absent)
+orbs = [0]                       # the site-orbitals of tr_arpes, self_energy, tr_pes and quasiparticle (every one when absent)
+
+[observables.two_particle]      # the Wigner spectra of the auxiliary two-time blocks of the approximation
+t = [10]
+window = 8
+nfft = 64
+quantity = ["chi", "screened"]  # chi alone when absent
+channel = ["pp", "ph"]          # required for an electronic table: gw, pp, ph, charge, spin as the approximation keeps them; absent for the phonon polarization
+# q = [0, 1]                     # the q points of a lattice (every one when absent)
+# elements = [{ i = 0, j = 1 }]  # the elements of a block (every diagonal one when absent)
 ```
 
 | name | file | columns | content |
@@ -186,20 +255,55 @@ k = [0, 5, 10, 15]               # the k points of tr_arpes, self_energy and tr_
 | `double_occupancy_total` | `double_occupancy_total.txt` | `t d_U` | the total double occupancy of a correlated trajectory, `sum_i < n_iup n_idown > = e_pot / U (t)`: a row for every step with a uniform, non-zero on-site `U` alone (the cluster and lattice tables without bonds `v`, without Kanamori couplings), no file when there is none; the report prints `run.double_occupancy_total_rows` |
 | `momentum_density` | `momentum_density.txt` | `t k spin n` | the occupation of every k point |
 | `continuity` | `continuity.txt` | `t site residual` | the residual of the continuity equation (clusters) |
-| `ldos`, `dos` | `ldos.txt`, `dos.txt` | `omega site orb A` or `omega orb A`, `omega A` | the local spectral function and its trace at a probe step |
-| `quasiparticle` | `quasiparticle.txt` | `t k spin Z ReSigma ImSigma` (a lattice-type model with a single orbital), `t site eps height Z ReSigma ImSigma` (a cluster, one row per site-orbital) | the weight and the self-energy at the spectral peak of a block, or at the peak of the spin sum of the local spectrum of a site-orbital; the self-energy carries its instantaneous block (the Hartree-Fock block, the phonon field `g x` included), `Z` comes from the frequency derivative of the two-time part |
+| `ldos`, `dos` | `ldos.txt`, `dos.txt` | `t omega site orb A` (cluster), `t omega orb A` (lattice-type), `t omega A` | the local spectral function and its trace at every probe step |
+| `quasiparticle` | `quasiparticle.txt` | `t k orb spin Z ReSigma ImSigma` (a lattice-type model, one row per k point, site-orbital and spin; `orbs` selects the site-orbitals), `t site eps height Z ReSigma ImSigma` (a cluster, one row per site-orbital) | the weight and the self-energy at the spectral peak of a block, or at the peak of the spin sum of the local spectrum of a site-orbital; the self-energy carries its instantaneous block (the Hartree-Fock block, the phonon field `g x` included), `Z` comes from the frequency derivative of the two-time part |
 | `fdt_temperature` | `fdt.txt`, `fdt_peaks.txt` | `t T_eff mu n_fit`, `t eps height occupation` | the effective temperature through the FDT, and the peaks of the spectra it is fitted over |
-| `tr_arpes`, `dos_t` | `tr_arpes.txt`, `dos_t.txt` | `t k omega A`, `t omega A` | the time-resolved spectral function of a single orbital and the time-resolved density of states (the trace of the spectrum, several orbitals per site included, every model) |
-| `self_energy` | `self_energy.txt` | `t k omega ReSigma ImSigma` | the retarded self-energy per k point: the instantaneous block (the Hartree-Fock block, the phonon field `g x` included) and the Wigner transform of the two-time part, averaged over the spins (a single orbital, the lattice-type models; `k` selects the k points as for `tr_arpes`) |
-| `tr_pes` | `tr_pes.txt` | `t k omega I` | the photoemission intensity per k point: the probe-weighted correlation function of the lesser component with the Hann probe envelope of the window, whose frequency integral is the probe-weighted mean of `n_k (t)` (a single orbital, the lattice-type models; `nfft >= 4 window + 2`, the frequency axis `2 pi k / (nfft h)`) |
+| `tr_arpes`, `dos_t` | `tr_arpes.txt`, `dos_t.txt` | `t k orb omega A`, `t omega A` | the time-resolved spectral function per k point and site-orbital (the spin sum; `orbs` selects the site-orbitals) and the time-resolved density of states (the trace of the spectrum, several orbitals per site included, every model) |
+| `self_energy` | `self_energy.txt` | `t k orb omega ReSigma ImSigma` | the retarded self-energy per k point and site-orbital: the instantaneous block (the Hartree-Fock block, the phonon field `g x` included) and the Wigner transform of the two-time part, averaged over the spins (several orbitals per site included, the lattice-type models; `k` and `orbs` select as for `tr_arpes`) |
+| `tr_pes` | `tr_pes.txt` | `t k orb omega I` | the photoemission intensity per k point and site-orbital: the probe-weighted correlation function of the lesser component with the Hann probe envelope of the window, whose frequency integral is the probe-weighted mean of `n_k (t)` (several orbitals per site included, the lattice-type models; `nfft >= 4 window + 2`, the frequency axis `2 pi k / (nfft h)`) |
 | `phonon_occupation`, `phonon_spectrum`, `phonon_fluctuation` | `phonon_occupation.txt`, `phonon_spectrum.txt`, `phonon_fluctuation.txt` | `t q n_ph`, `t q omega A` (every probe step), `t q x2 p2` | the phonon number per mode, the phonon spectral function and the second moments of every mode (Holstein, Hubbard-Holstein) |
 | `energy_terms` | `kinetic_site.txt` or `kinetic_k.txt`, `energy_split.txt` | `t site e_kin` (cluster), `t k e_kin` (lattice-type), `t e_h e_corr` | the kinetic energy per site (the terms of a bond split between its two ends) or per k point, and the potential energy split into its Hartree-Fock part `1/2 Re Tr[Sigma^HF rho]` and the correlation part (every model but Holstein) |
 | `optical_conductivity` | `optical_conductivity.txt` | `t omega ReSigma ImSigma` | the optical conductivity at the RPA level: the Kubo bubble of the paramagnetic current and the diamagnetic term of the cell orbitals, no vertex correction; several orbitals per site included |
+| `matsubara_spectrum` | `matsubara_spectrum.txt` | `site orb omega A` (cluster), `k orb omega A` (lattice-type) | the equilibrium spectral function of the Matsubara component by Pade continuation: `A = - Im G (omega + i eta) / pi`, `G` the Vidberg-Serene continued fraction of the lowest 64 Matsubara frequencies of the Fourier transform of `G^M (tau)`, `eta` four output spacings; the spin block 0 of a cluster, the spin sum on a lattice-type model; every model |
+| `two_particle` | `two_particle.txt` | `t quantity channel i j omega re im` (a cluster, Kanamori included), `t quantity channel q spin i j omega re im` (the electronic blocks of a lattice-type model), `t quantity q omega re im` (the phonon polarization) | the Wigner transform of the retarded component of the auxiliary two-time blocks the approximation keeps: `chi` (`quantity` 0), the solution of its ladder or GW equation (the truncated ladder of TOA, the phonon polarization of Migdal), and `screened` (`quantity` 1), the dynamic screened interaction `V chi V` without the bare vertex; `channel` is the code of `gw` (0), `pp` (1), `ph` (2), `charge` (3) or `spin` (4); `q` and `spin` are `-1` where the model has no such index or the block does not depend on it; `quantity`, `channel`, `q` and `elements` select the rows; every model, the channels of the approximation (`docs/acceptance/v4-contracts.md`, section 5) |
 
 The files are written after the model files; an observable that cannot be
-evaluated (the FDT of a single pole) fails the run with the code 3 and
-names the probe step. The acceptance is `docs/acceptance/v2-observables.md`
-and `docs/acceptance/v2-optical.md`.
+evaluated fails the run with the code 3 and names the cause. A probe step
+of the FDT whose fit has no solution is the exception: it gets no row of
+`fdt.txt` and is named in the report (`run.fdt_failed`), and `fdt.txt` is
+left out when every probe step fails. The window of every Wigner transform
+is the Hann window by default; `window_shape` selects `blackman` or
+`rect` (not for `tr_pes`, whose window is the probe envelope).
+
+`matsubara_spectrum` is for equilibrium states. The continuation reads
+`G^M (i omega_n)` off the Fourier transform of the Matsubara component
+on the imaginary-time grid, so the spectrum depends on `ntau` (the
+error of the transform shrinks by sixteen per doubling) and is sensitive
+to any noise of `G^M`. A finite sum of levels (an atom, the bands of a
+finite lattice at Hartree-Fock) is reproduced to the rounding, with the
+unit weight per spin and site-orbital; a continuum is not resolved at
+the accuracy of the transform (the unit test
+`a_small_continuum_is_not_resolved` measures it). The acceptance is
+`docs/acceptance/v2-observables.md`, `docs/acceptance/v2-optical.md`
+and `docs/acceptance/v4-contracts.md`.
+
+`two_particle` writes what the approximation keeps besides the
+self-energy, on the probe steps and with the Wigner parameters of the
+spectroscopic observables: on a cluster and on a Kanamori vertex `gw` keeps
+the `gw` channel, `tpp` and `tph` the `pp` and the `ph` channel, `flex`
+and `toa` the ladders (and `gw` for `flex`), one block on the
+spin-orbitals, or on the pair basis of a cluster with bonds `v`; in
+momentum space `gw` keeps the `charge` and the `spin` susceptibility and
+the synthesized screened interaction of the `gw` channel, one block per q
+point without a spin index, `tpp` and `tph` keep their ladder per
+`(q, spin)` block (per q point on the pair basis with bonds `v`), and the
+phonon tables keep the polarization of every mode, a scalar without a
+channel. `channel` is required for an electronic table and must be one the
+approximation keeps (`chi` on a lattice has `charge` and `spin`, `gw` is
+the screened interaction alone), the phonon polarization has no
+`screened` part, no channel and no elements; a `q` point is in range and
+a cluster has none; `hf` and `2b` keep no block. The acceptance is
+`tests/two_particle.rs` and `docs/acceptance/v4-contracts.md`, section 5.
 
 ## Examples
 
@@ -413,15 +517,20 @@ Every file is written atomically (a temporary file renamed over the target)
 and starts with a `#` header line naming the columns; the cells are printed
 with 17 significant digits, the first column is the time `t` on the steps
 `0..=nt` (the equilibrium values are in the report as `N^M`).
+`summary.txt` and `failure.txt` are `key = value` lines, not tables.
 
 | file | columns | written by |
 |---|---|---|
+| `summary.txt` | the summary of the dry run and `feynman.version`; the first file | every run |
 | `density.txt` | `t`, `n{i}` per site-orbital (cluster) or `n_k{i}` per k point and `n_cell` (lattice, phonons) | every run |
 | `energy.txt` | `t`, `e_kin`, `e_pot`, `e_tot` (electrons); `t`, `e_0`, `e_ep`, `e_ph`, `e_tot` (Holstein); `t`, `e_0`, `e_u`, `e_ep`, `e_ph`, `e_tot` (Hubbard-Holstein) | every run |
 | `current.txt` | `t`, `j_{i}_{j}` per bond (cluster, when the cluster has a hopping); `t`, `j_plain`, `j_peierls` (lattice) | clusters with bonds, lattices |
 | `phonon.txt` | `t`, `x`, `p`, `n_ph` | Holstein, Hubbard-Holstein |
 | `g_k{k}_s{spin}.txt` | the Green's function block in the text format of KadanoffBaym | `[output] blocks` |
 | `g_k{k}_s{spin}_{i}{j}_{mat,ret,less,lmix}.dat` | the four components of the element over the stored triangles | `[output] elements` |
+| `sigma_k{k}_s{spin}.txt` | the self-energy block in the text format of KadanoffBaym | `[output] sigma_blocks` |
+| `sigma_k{k}_s{spin}_{i}{j}_{mat,ret,less,lmix}.dat` | the four components of the element of the self-energy | `[output] sigma_elements` |
+| `failure.txt` | `error`, `stage`, `kb_step` and `t` of the failed solve, next to the Green's blocks of `blocks` (the iterate of the last completed iteration) | a failed run only |
 | the files of `[observables]` | see the table of the Configuration section | `[observables]` |
 
 The cluster energies are those of `observables::energy` (the kinetic energy

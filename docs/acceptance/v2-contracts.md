@@ -364,17 +364,20 @@ point (at least two at distinct energies with that weight). `b < 0`
 (population inversion) is a legitimate result and is reported as a
 negative `T_eff`.
 
-- `fdt.txt`: `# t T_eff mu n_fit`, one row per probe step; `n_fit`
-  is the number of peaks of the fit.
+- `fdt.txt`: `# t T_eff mu n_fit`, one row per probe step whose fit
+  has a solution; `n_fit` is the number of peaks of the fit.
 - `fdt_peaks.txt` (W4 of the v3 plan): `# t eps height occupation`, one
   row per peak of the spectra of every probe step (`observables::fdt_peaks`:
   the maxima of every diagonal element, with the occupation
-  `Im G~^<_aa / ( 2 pi A_aa )` there); written after `fdt.txt`, nothing
-  is written when the fit fails.
+  `Im G~^<_aa / ( 2 pi A_aa )` there); written after `fdt.txt`.
 - Fewer than two peaks at distinct energies (the probe step is not
   identifiable), fewer than two of them with an occupation resolved at
   the accuracy of the run, a fit that does not converge, or `|s| <
-  1e-12` fails the run with `RunError::Observable` naming the probe
+  1e-12` leaves the probe step without a row (V2d of the v4 plan,
+  2026-12-07): the probe step is named in the report
+  (`run.fdt_failed = <probe steps>`), `fdt.txt` is not written when
+  every probe step is, and the run succeeds with the code 0. Until that
+  date the run failed with `RunError::Observable` naming the probe
   step.
 
 Acceptance (S4): a free lattice propagation without a drive at
@@ -770,3 +773,4 @@ unchanged. The v2 index records S10 as cancelled at S10A.
 | W4 | `phonon_spectrum` takes an array of probe steps and writes `# t q omega A` (the golden `v2-phonon-spectrum-ring.txt` regenerated); new `phonon_fluctuation` (section 7.3), `energy_terms` (section 4.3) and `fdt_peaks.txt` (section 5.1); the `density.txt` of the phonon tables carries the k points (section 4.1) | W4 of the v3 plan, 2026-12-04 |
 | W1 | `self_energy.txt` (`# t k omega ReSigma ImSigma`, `Sigma^inst + Sigma~^R_dyn`), the lattice-type models with a single orbital; the `ReSigma` column of `quasiparticle.txt` carries the instantaneous block, its `Z` keeps the frequency derivative of the two-time part (the free-ring golden is unchanged: the block vanishes at `U = 0`) | W1 of the v3 plan, 2026-12-04 |
 | W2 | `tr_pes.txt` (`# t k omega I`), the probe-weighted correlation function of the lesser component, lattice-type models with a single orbital; `nfft >= 4 window + 2` and the frequency axis `2 pi k / (nfft h)` of the step | W2 of the v3 plan, 2026-12-04 |
+| V2d | FDT: a probe step whose fit has no solution gets no row of `fdt.txt` and is named in the report (`run.fdt_failed = <probe steps>`); `fdt.txt` is left out when every probe step fails and `fdt_peaks.txt` is always written; the run succeeds with the code 0 (until 2026-12-07 it failed with `RunError::Observable`). S1-3, S1-5, S4-1b and S4-2 revised, S4-5 added | V2d of the v4 plan (2026-12-07): the failure of one probe step is not a failure of the run |

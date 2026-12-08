@@ -92,10 +92,13 @@ approximation and for a free trajectory only.
 the quick grid. Columns: `t`, `N`, `E_kin`, `E_pot`, `E_tot`,
 `Re G^R_00(t, 0)` and `Im G^<_00(t, t)` of the spin-orbital `(0, up)`,
 `fmt_g17`. The regression `golden_2b_chain_quench` compares every cell
-of the quick profile within `1e-12` (absolute); in the release profile
-the golden case must run and converge (`golden_2b_chain_quench_converges`).
-Regeneration: `cargo test --test born2 write_golden_2b_chain_quench -- --ignored`,
-only with the consent of the user.
+within `1e-12` (absolute) against the golden of the profile since
+2026-12-07: `p3-2b-chain-quench.txt` in the quick profile and
+`p3-2b-chain-quench-release.txt` in the release profile (the
+`*_converges` case of the release profile no longer exists).
+Regeneration: `cargo test --test born2 write_golden_2b_chain_quench -- --ignored`
+in the quick profile, only with the consent of the user; the release file
+is written by the command of `docs/acceptance/v4-index.md` 1.1.
 
 ## 5. Development script against `chain_2b` (report only)
 
