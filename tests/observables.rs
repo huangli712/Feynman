@@ -34,13 +34,25 @@ use feynman::config::{Overrides, Preset};
 use feynman::ed::{HubbardModel, RealTimeEvolution, ThermalState};
 use feynman::observables::Spectrum;
 
-use feynman::config::{parse, resolve};
-use feynman::observables::{cell_occupation, phonon_number, spectrum_occupation};
-use feynman::run::execute;
-use util::{read_table, scratch};
+use feynman::greens::KPointIdx;
 
-/// Exit code of a failed run.
-const EXIT_RUN: i32 = 3;
+use feynman::sigma::KPointHartreeFock;
+
+use util::LatticeRun;
+
+use feynman::config::{parse, resolve};
+use feynman::driver::{Diagnostics, Phase};
+use feynman::observables::{cell_occupation, phonon_number, spectrum_occupation};
+
+use feynman::observables::{spectral_diagonal, spectral_function, tr_arpes_rows_with};
+
+use feynman::greens::SPIN;
+
+use feynman::greens::cluster_index;
+
+use feynman::run::{RunReport, execute, execute_with};
+use util::two_site_cell;
+use util::{read_table, scratch};
 
 /// A free ring of two cells with the hopping `- 1` and `mu = 0.5`, on
 /// a grid of 20 steps; lines 1-11, the `[solver]` table is the open
@@ -49,8 +61,9 @@ const RING: &str = "[lattice]\nnk = [2]\nhopping = [{ oi = 0, oj = 0, r = [1], t
                     mu = 0.5\n[solver]\nnt = 20\nntau = 8\ntmax = 1.0\nbeta = 5.0\norder = 2\n\
                     threads = 2\n";
 
-/// The files of the lattice run without observables.
-const MODEL_FILES: [&str; 3] = ["density.txt", "energy.txt", "current.txt"];
+/// The files of the lattice run without observables; `summary.txt` is
+/// the first file of every run (V3b of the v4 plan).
+const MODEL_FILES: [&str; 4] = ["summary.txt", "density.txt", "energy.txt", "current.txt"];
 
 /// Resolves `text` as the lattice model with the output directory `dir`.
 fn config(text: &str, dir: &Path, preset: Preset) -> Result<Config, Vec<Diag>> {
@@ -66,28 +79,32 @@ fn config(text: &str, dir: &Path, preset: Preset) -> Result<Config, Vec<Diag>> {
 }
 
 /// Case S1-1: an empty `list` changes nothing: the same files, byte
-/// for byte, and the same report as a configuration without the table.
+/// for byte, and the same report as a configuration without the table;
+/// `summary.txt` carries the summary of each configuration.
 #[test]
 fn s1_1_empty_list_leaves_the_default_output_unchanged() {
     let (plain_dir, empty_dir) = (scratch("plain"), scratch("empty"));
-    let plain = execute(
-        &config(RING, &plain_dir, Preset::Default).unwrap(),
-        &mut |_| {},
+    let plain_config = config(RING, &plain_dir, Preset::Default).unwrap();
+    let empty_config = config(
+        &format!("{RING}[observables]\nlist = []\n"),
+        &empty_dir,
+        Preset::Default,
     )
     .unwrap();
-    let empty = execute(
-        &config(
-            &format!("{RING}[observables]\nlist = []\n"),
-            &empty_dir,
-            Preset::Default,
-        )
-        .unwrap(),
-        &mut |_| {},
-    )
-    .unwrap();
+    let plain = execute(&plain_config, &mut |_| {}).unwrap();
+    let empty = execute(&empty_config, &mut |_| {}).unwrap();
     assert_eq!(plain.files, MODEL_FILES);
     assert_eq!(plain.files, empty.files);
-    for name in &plain.files {
+    // `summary.txt` is the summary of its own configuration (the empty
+    // `list` is echoed) and the version of the crate
+    for (dir, config) in [(&plain_dir, &plain_config), (&empty_dir, &empty_config)] {
+        let expected = format!("{config}feynman.version = {}\n", env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            fs::read_to_string(dir.join("summary.txt")).unwrap(),
+            expected
+        );
+    }
+    for name in plain.files.iter().filter(|name| **name != "summary.txt") {
         assert_eq!(
             fs::read(plain_dir.join(name)).unwrap(),
             fs::read(empty_dir.join(name)).unwrap(),
@@ -97,6 +114,64 @@ fn s1_1_empty_list_leaves_the_default_output_unchanged() {
     assert_eq!(plain.to_string(), empty.to_string());
     let _ = fs::remove_dir_all(&plain_dir);
     let _ = fs::remove_dir_all(&empty_dir);
+}
+
+/// Case S1-1b (V3e of the v4 plan): the timing and the iteration counts
+/// of the stages are in the report with `execute_with` and the equation
+/// residual is reported among the events, every tenth propagation step
+/// and the last one; `execute` has neither, and the rest of the two
+/// reports is the same.
+#[test]
+fn s1_1b_statistics_only_with_the_diagnostics() {
+    let (on_dir, off_dir) = (scratch("statistics-on"), scratch("statistics-off"));
+    let mut events = Vec::new();
+    let on = execute_with(
+        &config(RING, &on_dir, Preset::Default).unwrap(),
+        &mut |event| events.push(*event),
+        Diagnostics { on: true },
+    )
+    .unwrap();
+    let off = execute(
+        &config(RING, &off_dir, Preset::Default).unwrap(),
+        &mut |_| {},
+    )
+    .unwrap();
+    let _ = fs::remove_dir_all(&on_dir);
+    let _ = fs::remove_dir_all(&off_dir);
+    let text = on.to_string();
+    for key in [
+        "run.time_matsubara",
+        "run.time_start",
+        "run.time_propagate",
+        "run.iter_matsubara",
+        "run.iter_start",
+        "run.iter_step_max",
+        "run.iter_step_mean",
+    ] {
+        assert!(
+            text.lines()
+                .any(|line| line.starts_with(&format!("{key} = "))),
+            "{key} missing from {text}"
+        );
+    }
+    let reported: Vec<i64> = events
+        .iter()
+        .filter(|event| event.phase == Phase::EquationResidual)
+        .map(|event| event.step)
+        .collect();
+    assert_eq!(reported, [10, 20]);
+    assert!(on.statistics.is_some() && off.statistics.is_none());
+    // the rest of the two reports is the same
+    let strip = |report: &RunReport| -> Vec<String> {
+        report
+            .to_string()
+            .lines()
+            .filter(|line| !(line.starts_with("run.time_") || line.starts_with("run.iter_")))
+            .map(String::from)
+            .collect()
+    };
+    assert_eq!(strip(&on), strip(&off));
+    assert_eq!(on.files, off.files);
 }
 
 /// Case S1-2: an unknown name, an observable of another model, a
@@ -120,7 +195,7 @@ fn s1_2_observable_errors_report_path_and_line() {
         ),
         (
             format!(
-                "{RING}[observables]\nlist = [\"dos\"]\n[observables.dos]\nt = 30\nwindow = 4\nnfft = 16\n"
+                "{RING}[observables]\nlist = [\"dos\"]\n[observables.dos]\nt = [30]\nwindow = 4\nnfft = 16\n"
             ),
             "observables.dos.t.0 (line 15): expected an integer in 4..=16, found 30",
         ),
@@ -140,33 +215,37 @@ const SINGLE: &str = "[lattice]\nnk = [1]\nhopping = [{ oi = 0, oj = 0, r = [1],
                       mu = -2.0\n[solver]\nnt = 20\nntau = 8\ntmax = 1.0\nbeta = 5.0\n\
                       order = 2\nthreads = 2\n";
 
-/// The observables of the failing run: the spin densities, then the FDT
-/// of the single pole (not identifiable), then the density of states.
+/// The observables of the run with a failed probe step: the spin
+/// densities, then the FDT of the single pole (not identifiable), then the
+/// density of states.
 const FAILING: &str = "[observables]\nlist = [\"spin_density\", \"fdt_temperature\", \"dos\"]\n\
                        [observables.fdt_temperature]\nt = [10]\nwindow = 4\nnfft = 64\n\
-                       [observables.dos]\nt = 10\nwindow = 4\nnfft = 64\n";
+                       [observables.dos]\nt = [10]\nwindow = 4\nnfft = 64\n";
 
-/// Case S1-3 (revised on 2026-12-04 with S14): an observable that cannot
-/// be evaluated, the FDT of a single pole, fails the run after the files
-/// of the model; the observables before it in the list are written, it
-/// writes nothing of its own and the run stops there. Until that date
-/// the case took `optical_conductivity`, the last kind without an
-/// implementation; every kind of the contract has its writer since S14.
+/// Case S1-3 (revised on 2026-12-07 with V2d of the v4 plan): a probe
+/// step of the FDT without a solution, the FDT of a single pole, does
+/// not fail the run: the probe step is named in the report, `fdt.txt`
+/// is left out when every probe step is, and the peaks, the files of the
+/// model and the observables after it in the list are written. Until
+/// that date the run failed with the diagnostic of the probe step; until
+/// 2026-12-04 the case took `optical_conductivity`, the last kind
+/// without an implementation.
 #[test]
-fn s1_3_failing_observable_fails_the_run() {
+fn s1_3_failed_probe_step_does_not_fail_the_run() {
     let dir = scratch("failing");
     let resolved = config(&format!("{SINGLE}{FAILING}"), &dir, Preset::Default).unwrap();
-    let error = execute(&resolved, &mut |_| {}).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "observable: fdt_temperature at the probe step 10: fewer than two peaks at distinct energies: not identifiable"
-    );
+    let report = execute(&resolved, &mut |_| {}).unwrap();
+    assert_eq!(report.fdt_failed, [10]);
+    let text = report.to_string();
+    assert!(text.contains("run.fdt_failed = 10\n"), "{text}");
+    assert!(!text.contains("run.file = fdt.txt\n"), "{text}");
     for name in MODEL_FILES {
         assert!(dir.join(name).is_file(), "{name}");
     }
     assert!(dir.join("spin_density.txt").is_file());
+    assert!(dir.join("fdt_peaks.txt").is_file());
     assert!(!dir.join("fdt.txt").exists());
-    assert!(!dir.join("dos.txt").exists());
+    assert!(dir.join("dos.txt").is_file());
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -178,7 +257,7 @@ fn s1_4_preset_merges_the_observables_table() {
     let text = format!(
         "{RING}[observables]\nlist = [\"spin_density\"]\n\
          [profile.release.observables]\nlist = [\"ldos\"]\n\
-         [profile.release.observables.ldos]\nt = 10\nwindow = 4\nnfft = 64\n"
+         [profile.release.observables.ldos]\nt = [10]\nwindow = 4\nnfft = 64\n"
     );
     let base = config(&text, &dir, Preset::Default).unwrap();
     let names: Vec<&str> = base
@@ -208,8 +287,9 @@ fn s1_4_preset_merges_the_observables_table() {
 }
 
 /// Case S1-5: the binary prints the enabled observables in the
-/// `--dry-run` summary (the k points of `tr_arpes` included), and a run
-/// with an observable that cannot be evaluated exits with code 3.
+/// `--dry-run` summary (the k points of `tr_arpes` included); a run
+/// with a probe step of the FDT without a solution exits with code 0 and
+/// names the probe step in its report (V2d of the v4 plan).
 #[test]
 fn s1_5_binary_summary_and_exit_code() {
     let path = env::temp_dir().join(format!("feynman-observables-{}.toml", process::id()));
@@ -232,22 +312,24 @@ fn s1_5_binary_summary_and_exit_code() {
          observables.tr_arpes.t = 10 12\nobservables.tr_arpes.window = 4\n\
          observables.tr_arpes.nfft = 64\nobservables.tr_arpes.omega_max = 8\n"
     ));
-    // a run with an observable that cannot be evaluated (the FDT of a
-    // single pole) exits with the code of a failed run
+    // a run with a probe step of the FDT without a solution (the FDT of a
+    // single pole) exits with 0 and names the probe step in its report
     let path_run = env::temp_dir().join(format!("feynman-observables-run-{}.toml", process::id()));
     fs::write(&path_run, format!("{SINGLE}{FAILING}")).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_feynman"))
         .args(["lattice", path_run.to_str().unwrap(), "--threads", "2"])
         .output()
         .unwrap();
-    let stderr = String::from_utf8(out.stderr).unwrap();
-    assert_eq!(out.status.code(), Some(EXIT_RUN), "{stderr}");
-    assert!(
-        stderr.contains(
-            "run failed: observable: fdt_temperature at the probe step 10: fewer than two peaks at distinct energies: not identifiable"
-        ),
-        "{stderr}"
+    let report = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8(out.stderr).unwrap()
     );
+    assert!(report.contains("run.fdt_failed = 10\n"), "{report}");
+    assert!(!report.contains("run.file = fdt.txt\n"), "{report}");
+    assert!(report.contains("run.file = dos.txt\n"), "{report}");
     let _ = fs::remove_dir_all("out");
     let _ = fs::remove_file(&path);
     let _ = fs::remove_file(&path_run);
@@ -433,9 +515,9 @@ const SPECTRUM_RING: &str = "[lattice]\nnk = [2]\nhopping = [{ oi = 0, oj = 0, r
                             mu = 0.5\n[solver]\nnt = 100\nntau = 128\ntmax = 5.0\nbeta = 5.0\n\
                             order = 4\nthreads = 2\n[observables]\n\
                             list = [\"ldos\", \"dos\", \"quasiparticle\"]\n\
-                            [observables.ldos]\nt = 50\nwindow = 40\nnfft = 256\n\
-                            [observables.dos]\nt = 50\nwindow = 40\nnfft = 256\n\
-                            [observables.quasiparticle]\nt = 50\nwindow = 40\nnfft = 256\n";
+                            [observables.ldos]\nt = [50]\nwindow = 40\nnfft = 256\n\
+                            [observables.dos]\nt = [50]\nwindow = 40\nnfft = 256\n\
+                            [observables.quasiparticle]\nt = [50]\nwindow = 40\nnfft = 256\n";
 
 /// The Hubbard dimer `t = 2` without interaction at `mu = 0` on the
 /// spectrum grid, with its local spectrum.
@@ -443,7 +525,7 @@ const DIMER: &str = "[cluster]\nsites = 2\norbitals = 1\nonsite = [0.0, 0.0]\n\
                      hopping = [{ i = 0, j = 1, t = 2.0 }]\nu = [0.0, 0.0]\nmu = 0.0\n\
                      [solver]\nnt = 100\nntau = 128\ntmax = 5.0\nbeta = 5.0\norder = 4\n\
                      threads = 2\n[observables]\nlist = [\"ldos\"]\n\
-                     [observables.ldos]\nt = 50\nwindow = 40\nnfft = 256\n";
+                     [observables.ldos]\nt = [50]\nwindow = 40\nnfft = 256\n";
 
 /// The frequency spacing of the spectrum grid, `pi / (256 * 0.05)`.
 const DOMEGA: f64 = PI / (256.0 * 0.05);
@@ -458,13 +540,14 @@ fn spectrum_ring(dir: &Path) {
 }
 
 /// The frequency of the largest value in the column `column` of `rows`
-/// among the rows whose first column is within `1` of `target`.
+/// among the rows whose frequency column (the second, after the probe
+/// step) is within `1` of `target`.
 fn peak_near(rows: &[Vec<f64>], column: usize, target: f64) -> f64 {
     let (mut best, mut value) = (f64::NAN, f64::NEG_INFINITY);
     for row in rows {
-        if (row[0] - target).abs() <= 1.0 && row[column] > value {
+        if (row[1] - target).abs() <= 1.0 && row[column] > value {
             value = row[column];
-            best = row[0];
+            best = row[1];
         }
     }
     best
@@ -507,13 +590,14 @@ fn s3_1_sum_rule_and_first_moment() {
     // the single orbital: the local spectrum is the density of states
     for (a, b) in ldos.iter().zip(&dos) {
         assert_eq!(a[0], b[0]);
+        assert_eq!(a[1], b[1]);
         // the two sums associate differently: equal to rounding
-        assert!((a[2] - b[1]).abs() <= 1e-15, "{} vs {}", a[2], b[1]);
+        assert!((a[3] - b[2]).abs() <= 1e-15, "{} vs {}", a[3], b[2]);
     }
     let (mut sum, mut moment) = (0.0f64, 0.0f64);
     for row in &ldos {
-        sum += row[2] * DOMEGA;
-        moment += row[0] * row[2] * DOMEGA;
+        sum += row[3] * DOMEGA;
+        moment += row[1] * row[3] * DOMEGA;
     }
     // 2 sum_k w_k (eps_k - mu) with eps_k = -2 cos k, k = 0, pi
     let want = 2.0 * 0.5 * ((-2.0 - 0.5) + (2.0 - 0.5));
@@ -534,12 +618,12 @@ fn s3_2_free_quasiparticles_and_peaks() {
     assert_eq!(rows.len(), 4);
     for row in &rows {
         assert_eq!(row[0], 2.5, "{row:?}");
-        assert_eq!(row[3], 1.0, "{row:?}");
-        assert_eq!(row[4], 0.0, "{row:?}");
+        assert_eq!(row[4], 1.0, "{row:?}");
         assert_eq!(row[5], 0.0, "{row:?}");
+        assert_eq!(row[6], 0.0, "{row:?}");
     }
     let ldos = read_table(&dir.join("ldos.txt"));
-    let (minus, plus) = (peak_near(&ldos, 2, -2.5), peak_near(&ldos, 2, 1.5));
+    let (minus, plus) = (peak_near(&ldos, 3, -2.5), peak_near(&ldos, 3, 1.5));
     eprintln!("S3-2: peaks {minus} / {plus} (-2.5 / 1.5), spacing {DOMEGA:.4}");
     assert!((minus + 2.5).abs() <= DOMEGA, "{minus}");
     assert!((plus - 1.5).abs() <= DOMEGA, "{plus}");
@@ -558,11 +642,11 @@ fn s3_3_free_dimer_local_spectrum() {
     for site in 0..2 {
         let rows: Vec<Vec<f64>> = ldos
             .iter()
-            .filter(|r| r[1] == site as f64)
+            .filter(|r| r[2] == site as f64)
             .cloned()
             .collect();
-        let (minus, plus) = (peak_near(&rows, 3, -2.0), peak_near(&rows, 3, 2.0));
-        let sum: f64 = rows.iter().map(|r| r[3] * DOMEGA).sum();
+        let (minus, plus) = (peak_near(&rows, 4, -2.0), peak_near(&rows, 4, 2.0));
+        let sum: f64 = rows.iter().map(|r| r[4] * DOMEGA).sum();
         eprintln!("S3-3: site {site}: peaks {minus} / {plus}, weight {sum:.6}");
         assert!((minus + 2.0).abs() <= DOMEGA, "{minus}");
         assert!((plus - 2.0).abs() <= DOMEGA, "{plus}");
@@ -646,40 +730,79 @@ fn s4_1_equilibrium_recovers_the_temperature() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Case S4-1b (revision of 2026-12-04): neither pole of the deep ring
-/// has an occupation resolved at the accuracy of the run (`1 - n =
-/// e^{- 12.5}` at the lower pole, `n = e^{- 7.5}` at the upper one, both
-/// below ten times the particle-number drift `1.1e-4`): the run fails
-/// and the diagnostic names the probe step.
-/// Until that date the saturated pole entered the fit and the single
-/// informative peak returned `T_eff = 0.2238`, `mu = - 0.206`.
+/// Case S4-1b (revision of 2026-12-04; V2d of the v4 plan on
+/// 2026-12-07): neither pole of the deep ring has an occupation resolved
+/// at the accuracy of the run (`1 - n = e^{- 12.5}` at the lower pole, `n
+/// = e^{- 7.5}` at the upper one, both below ten times the particle-number
+/// drift `1.1e-4`): the probe step is named in the report, `fdt.txt` is
+/// not written and `fdt_peaks.txt` is. Until 2026-12-07 the run failed
+/// with the diagnostic of the probe step; until 2026-12-04 the saturated
+/// pole entered the fit and the single informative peak returned
+/// `T_eff = 0.2238`, `mu = - 0.206`.
 #[test]
 fn s4_1b_saturated_pole_is_not_resolved() {
     let dir = scratch("fdt-deep");
     let deep = config(DEEP_RING, &dir, Preset::Default).unwrap();
-    let error = execute(&deep, &mut |_| {}).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "observable: fdt_temperature at the probe step 50: fewer than two peaks at distinct energies with an occupation resolved at the accuracy of the run"
-    );
+    let report = execute(&deep, &mut |_| {}).unwrap();
+    assert_eq!(report.fdt_failed, [50]);
     assert!(!dir.join("fdt.txt").exists());
+    assert!(dir.join("fdt_peaks.txt").is_file());
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Case S4-2: a single pole is not identifiable; the run fails after the
-/// files of the model, the diagnostic names the probe step, and nothing
-/// of the observable is written.
+/// Case S4-2 (V2d of the v4 plan on 2026-12-07): a single pole is not
+/// identifiable; the run succeeds and names the probe step in its
+/// report, `fdt.txt` is not written and `fdt_peaks.txt` is. Until that
+/// date the run failed after the files of the model with the diagnostic
+/// of the probe step.
 #[test]
 fn s4_2_single_pole_is_not_identifiable() {
     let dir = scratch("atom");
     let config = config_model(ATOM, &dir, Model::Cluster, Preset::Default).unwrap();
-    let error = execute(&config, &mut |_| {}).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "observable: fdt_temperature at the probe step 50: fewer than two peaks at distinct energies: not identifiable"
-    );
+    let report = execute(&config, &mut |_| {}).unwrap();
+    assert_eq!(report.fdt_failed, [50]);
     assert!(dir.join("density.txt").is_file());
     assert!(!dir.join("fdt.txt").exists());
+    assert!(dir.join("fdt_peaks.txt").is_file());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The ring of two cells with the hopping `- 0.5` (the poles at `+- 1`,
+/// unsaturated at `beta = 5`) and a linear drive of the hopping to zero
+/// between `t = 2.0` and `t = 2.5`, on the grid of `FDT_RING`, with the
+/// FDT at `T = 16` (the window before the drive: the four poles) and at
+/// `T = 84` (the window after it: one pole at `0` in every block, not
+/// identifiable).
+const DRIVEN_RING: &str = "[lattice]\nnk = [2]\nhopping = [{ oi = 0, oj = 0, r = [1], t = -0.5 }]\n\
+                        mu = 0.0\n\n[[lattice.drive]]\ntarget = \"hopping.0\"\nv1 = 0.0\n\
+                        t0 = 2.0\nt1 = 2.5\nshape = \"linear\"\n\n[solver]\nnt = 100\nntau = 128\n\
+                        tmax = 5.0\nbeta = 5.0\norder = 4\nthreads = 2\n[observables]\n\
+                        list = [\"fdt_temperature\"]\n[observables.fdt_temperature]\n\
+                        t = [16, 84]\nwindow = 16\nnfft = 128\n";
+
+/// Case S4-5 (V2d of the v4 plan): a probe step of the FDT without a
+/// solution costs its row alone. The probe step before the drive keeps
+/// its row of `fdt.txt` (the temperature of the bath within `1e-2`), the
+/// one after the drive is the only entry of `run.fdt_failed`, and
+/// `fdt_peaks.txt` carries the peaks of both probe steps.
+#[test]
+fn s4_5_failed_probe_step_costs_its_row_alone() {
+    let dir = scratch("fdt-driven");
+    let ring = config(DRIVEN_RING, &dir, Preset::Default).unwrap();
+    let report = execute(&ring, &mut |_| {}).unwrap();
+    assert_eq!(report.fdt_failed, [84]);
+    let rows = read_table(&dir.join("fdt.txt"));
+    assert_eq!(rows.len(), 1);
+    eprintln!(
+        "S4-5: T 0.8: T_eff {}, mu {}, n_fit {}",
+        rows[0][1], rows[0][2], rows[0][3]
+    );
+    assert!((rows[0][0] - 0.8).abs() <= 1e-15, "{}", rows[0][0]);
+    assert!((rows[0][1] - 0.2).abs() <= 1e-2, "T_eff {}", rows[0][1]);
+    assert_eq!(rows[0][3], 4.0);
+    let peaks = read_table(&dir.join("fdt_peaks.txt"));
+    let at = |t: f64| peaks.iter().any(|row| (row[0] - t).abs() <= 1e-12);
+    assert!(at(0.8) && at(4.2), "{peaks:?}");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -1365,6 +1488,7 @@ fn n3_2_free_reference_state() {
     assert_eq!(
         report.files,
         [
+            "summary.txt",
             "density.txt",
             "energy.txt",
             "current.txt",
@@ -1527,8 +1651,8 @@ fn n4_thread_equivalence_over_every_file() {
     let solver = "[solver]\nnt = 20\nntau = 24\ntmax = 1.0\nbeta = 5.0\norder = 2\n";
     let observables = "[observables]\nlist = [\"spin_density\", \"double_occupancy\", \
                        \"double_occupancy_total\", \"ldos\", \"dos\"]\n\
-                       [observables.ldos]\nt = 10\nwindow = 4\nnfft = 64\n\
-                       [observables.dos]\nt = 10\nwindow = 4\nnfft = 64\n";
+                       [observables.ldos]\nt = [10]\nwindow = 4\nnfft = 64\n\
+                       [observables.dos]\nt = [10]\nwindow = 4\nnfft = 64\n";
     let lattice = format!(
         "[lattice]\nnk = [2, 2]\n\
          hopping = [{{ oi = 0, oj = 0, r = [1, 0], t = -1.0 }}]\nu = [1.0]\nmu = 0.5\n\
@@ -1551,9 +1675,11 @@ fn n4_thread_equivalence_over_every_file() {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         files.sort();
-        // the three model files and the five observables
-        assert_eq!(files.len(), 8, "{name}: {files:?}");
-        for file in &files {
+        // `summary.txt`, the three model files and the five observables
+        assert_eq!(files.len(), 9, "{name}: {files:?}");
+        // `summary.txt` carries the number of threads and the directory
+        // of its own run
+        for file in files.iter().filter(|file| file.as_str() != "summary.txt") {
             assert_eq!(
                 fs::read(one.join(file)).unwrap(),
                 fs::read(two.join(file)).unwrap(),
@@ -1562,7 +1688,7 @@ fn n4_thread_equivalence_over_every_file() {
         }
         eprintln!(
             "N4: {name}: {} files identical with one and two threads",
-            files.len()
+            files.len() - 1
         );
         let _ = fs::remove_dir_all(&one);
         let _ = fs::remove_dir_all(&two);
@@ -1596,7 +1722,7 @@ fn w3_1_two_orbital_lattice_takes_dos_t_and_optics() {
     let dir = scratch("w3-lattice");
     let observables = format!(
         "[observables]\nlist = [\"ldos\", \"dos_t\", \"optical_conductivity\"]\n\
-         [observables.ldos]\nt = 50\n{SPECTRUM_WINDOW}\
+         [observables.ldos]\nt = [50]\n{SPECTRUM_WINDOW}\
          [observables.dos_t]\nt = [50]\n{SPECTRUM_WINDOW}\
          [observables.optical_conductivity]\nt = [50]\n{SPECTRUM_WINDOW}"
     );
@@ -1628,13 +1754,13 @@ fn w3_1_two_orbital_lattice_takes_dos_t_and_optics() {
     assert_eq!(dos_t.len(), 256);
     // the rows of a band (an orbital), by the frequency
     let of_orbital =
-        |orb: f64| -> Vec<Vec<f64>> { ldos.iter().filter(|row| row[1] == orb).cloned().collect() };
+        |orb: f64| -> Vec<Vec<f64>> { ldos.iter().filter(|row| row[2] == orb).cloned().collect() };
     let (band0, band1) = (of_orbital(0.0), of_orbital(1.0));
     let mut worst = 0.0f64;
     for p in 0..256 {
         assert_eq!(dos_t[p][0], 2.5);
-        assert_eq!(dos_t[p][1], band0[p][0]);
-        let sum = band0[p][2] + band1[p][2];
+        assert_eq!(dos_t[p][1], band0[p][1]);
+        let sum = band0[p][3] + band1[p][3];
         worst = worst.max((dos_t[p][2] - sum).abs());
     }
     eprintln!("W3-1: |dos_t - sum_orb ldos| {worst:.3e}");
@@ -1642,7 +1768,7 @@ fn w3_1_two_orbital_lattice_takes_dos_t_and_optics() {
     // the poles of the bands (the window of 40 steps resolves them)
     for (rows, poles) in [(&band0, [-2.5, 1.5]), (&band1, [-1.0, 1.0])] {
         for pole in poles {
-            let found = peak_near(rows, 2, pole);
+            let found = peak_near(rows, 3, pole);
             eprintln!("W3-1: the pole {pole} of a band: {found}");
             assert!((found - pole).abs() <= DOMEGA, "{pole}: {found}");
         }
@@ -1656,23 +1782,75 @@ fn w3_1_two_orbital_lattice_takes_dos_t_and_optics() {
     assert_eq!(optical[0][1], 0.0);
     assert_eq!(optical[0][2], 0.0);
     assert!(optical[0][3] > 0.0, "{}", optical[0][3]);
-    // the momentum-resolved spectra need a single orbital
-    for name in ["quasiparticle", "tr_arpes"] {
-        // `tr_arpes` takes an array of probe steps
-        let t = if name == "tr_arpes" { "[50]" } else { "50" };
-        let text = format!(
-            "{TWO_BAND_RING}[observables]\nlist = [\"{name}\"]\n\
-             [observables.{name}]\nt = {t}\n{SPECTRUM_WINDOW}"
-        );
-        let diags = config(&text, &dir, Preset::Default).unwrap_err();
-        assert!(
-            diags.iter().any(|d| d.path == "observables.list.0"
-                && d.message
-                    == format!("{name} needs a single orbital: the model has 2 site-orbitals")),
-            "{name}: {diags:?}"
-        );
-    }
+    // V6b: the momentum-resolved spectra take the two orbitals and carry
+    // the orbital column after the k point
+    let text = format!(
+        "{TWO_BAND_RING}[observables]\nlist = [\"tr_arpes\", \"quasiparticle\"]\n\
+         [observables.tr_arpes]\nt = [50]\n{SPECTRUM_WINDOW}\
+         [observables.quasiparticle]\nt = [50]\n{SPECTRUM_WINDOW}"
+    );
+    let dir = scratch("w3-lattice-orbitals");
+    execute(&config(&text, &dir, Preset::Default).unwrap(), &mut |_| {}).unwrap();
+    let rows = read_table(&dir.join("tr_arpes.txt"));
+    assert_eq!(rows.len(), 2 * 2 * 256);
+    assert!(
+        rows.iter()
+            .all(|r| r.len() == 5 && (r[2] == 0.0 || r[2] == 1.0))
+    );
+    let rows = read_table(&dir.join("quasiparticle.txt"));
+    assert_eq!(rows.len(), 2 * 2 * 2);
+    assert!(
+        rows.iter()
+            .all(|r| r.len() == 7 && (r[2] == 0.0 || r[2] == 1.0))
+    );
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case W3-4 (V6b of the v4 plan): on the lattice with a two-site cell
+/// the momentum-resolved spectra carry the two site-orbitals, and the
+/// sum of their values is the trace of the full matrix spectrum of the
+/// spin sum of the k point, frequency by frequency (the same `G`).
+#[test]
+fn w3_4_orbital_spectra_sum_to_the_trace() {
+    let (lattice, _) = two_site_cell(2, 0.4, false);
+    let (nt, ntau, beta, h) = (100i64, 128i64, 5.0, 0.05);
+    let run = LatticeRun::with_grid(&lattice, 4, 0.5, nt, ntau, beta, h);
+    let (g, _) = run.solve(&mut KPointHartreeFock::new(&lattice, nt));
+    let (t, window, nfft) = (50i64, 40usize, 256usize);
+    let rows = tr_arpes_rows_with(
+        |k| {
+            (0..SPIN)
+                .map(|spin| spectral_diagonal(g.get(KPointIdx(k), spin), t, window, nfft, h))
+                .collect()
+        },
+        2,
+        &[],
+        &[],
+        2.5,
+        None,
+        |mat, o| mat.get(o, o).re,
+    );
+    assert_eq!(rows.len(), 2 * 2 * nfft);
+    assert!(rows.iter().all(|r| r.len() == 5));
+    let mut worst = 0.0f64;
+    for k in 0..2 {
+        let full: Vec<Spectrum> = (0..SPIN)
+            .map(|spin| spectral_function(g.get(KPointIdx(k), spin), t, window, nfft, h))
+            .collect();
+        for o in 0..2 {
+            let block = &rows[(k * 2 + o) * nfft..(k * 2 + o + 1) * nfft];
+            assert!(block.iter().all(|r| r[1] == k as f64 && r[2] == o as f64));
+        }
+        for p in 0..nfft {
+            let trace: f64 = (0..SPIN)
+                .map(|spin| (0..2).map(|o| full[spin].a[p].get(o, o).re).sum::<f64>())
+                .sum();
+            let sum: f64 = (0..2).map(|o| rows[(k * 2 + o) * nfft + p][4]).sum();
+            worst = worst.max((sum - trace).abs());
+        }
+    }
+    eprintln!("W3-4: |sum_orb A_oo - tr A| {worst:.3e}");
+    assert!(worst <= 1e-12, "{worst:.3e}");
 }
 
 /// The Hubbard dimer `t = 2` without interaction at `mu = 0` on the
@@ -1684,7 +1862,7 @@ const DIMER_TWO_TIME: &str = "[cluster]\nsites = 2\norbitals = 1\nonsite = [0.0,
                               [solver]\nnt = 100\nntau = 128\ntmax = 5.0\nbeta = 5.0\norder = 4\n\
                               threads = 2\n[observables]\nlist = [\"dos_t\", \"quasiparticle\"]\n\
                               [observables.dos_t]\nt = [50]\nwindow = 40\nnfft = 256\n\
-                              [observables.quasiparticle]\nt = 50\nwindow = 40\nnfft = 256\n";
+                              [observables.quasiparticle]\nt = [50]\nwindow = 40\nnfft = 256\n";
 
 /// Case W3-2: `dos_t.txt` of the free dimer, `# t omega A` at `T = 50`,
 /// has its peaks at `- t` and `t` within one frequency spacing.
@@ -2061,5 +2239,373 @@ fn w4e_4_hubbard_holstein_and_kanamori() {
     );
     assert!(sum <= 1e-12 && total <= 1e-12);
     assert!(corr <= 1e-14, "{corr:.3e}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case S3-5 (V6a and V6c of the v4 plan): `ldos.txt`, `dos.txt` and
+/// `quasiparticle.txt` carry one block of rows per probe step, the
+/// column `t` first, and the rows of the first step are those of the
+/// single-step run; the dimer does the same for its quasiparticle rows.
+/// The window `blackman` or `rect` keeps the row counts and the
+/// integrated weight of the local spectrum (the spin sum `2`, to
+/// `1e-6`), and the summary echoes a window that is not the default.
+#[test]
+fn s3_5_several_probe_steps_and_windows() {
+    let single = scratch("spectra-single");
+    spectrum_ring(&single);
+    let single_rows = read_table(&single.join("ldos.txt"));
+    let base = SPECTRUM_RING.split("[observables]").next().unwrap();
+    for (shape, echoed) in [("hann", false), ("blackman", true), ("rect", true)] {
+        let dir = scratch(&format!("spectra-steps-{shape}"));
+        let table = |name: &str| {
+            format!(
+                "[observables.{name}]\nt = [50, 60]\nwindow = 40\nnfft = 256\n\
+                 window_shape = \"{shape}\"\n"
+            )
+        };
+        let observables = format!(
+            "[observables]\nlist = [\"ldos\", \"dos\", \"quasiparticle\"]\n{}{}{}",
+            table("ldos"),
+            table("dos"),
+            table("quasiparticle")
+        );
+        let config = config(&format!("{base}{observables}"), &dir, Preset::Default).unwrap();
+        // the summary of the configuration carries the window
+        let report = config.to_string();
+        execute(&config, &mut |_| {}).unwrap();
+        assert_eq!(
+            report.contains(&format!("observables.ldos.window_shape = {shape}\n")),
+            echoed,
+            "{report}"
+        );
+        let ldos = read_table(&dir.join("ldos.txt"));
+        let dos = read_table(&dir.join("dos.txt"));
+        let qp = read_table(&dir.join("quasiparticle.txt"));
+        assert_eq!((ldos.len(), dos.len(), qp.len()), (512, 512, 8), "{shape}");
+        assert_eq!(
+            (ldos[0].len(), dos[0].len(), qp[0].len()),
+            (4, 3, 7),
+            "{shape}"
+        );
+        assert!(
+            ldos.iter()
+                .chain(&dos)
+                .chain(&qp)
+                .all(|row| (row[0] - 2.5).abs() <= 1e-12 || (row[0] - 3.0).abs() <= 1e-12),
+            "{shape}"
+        );
+        // the spin sum integrates to 2 at every step, whatever the window
+        for (n, t) in [2.5, 3.0].into_iter().enumerate() {
+            let sum: f64 = ldos
+                .iter()
+                .skip(n * 256)
+                .take(256)
+                .map(|row| row[3] * DOMEGA)
+                .sum();
+            eprintln!("S3-5: {shape}, t = {t}: sum rule {sum:.9}");
+            assert!((sum - 2.0).abs() <= 1e-6, "{shape}: {sum:.9}");
+        }
+        // the Hann window is the default: the rows of the first step are
+        // those of the single-step run
+        if shape == "hann" {
+            for (a, b) in ldos.iter().take(256).zip(&single_rows) {
+                assert_eq!(&a[1..], &b[1..]);
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // the dimer: one row per site-orbital and probe step
+    let dir = scratch("quasiparticle-steps");
+    let base = DIMER.split("[observables]").next().unwrap();
+    let observables = "[observables]\nlist = [\"quasiparticle\"]\n\
+                       [observables.quasiparticle]\nt = [50, 60]\nwindow = 40\nnfft = 256\n";
+    let config = config_model(
+        &format!("{base}{observables}"),
+        &dir,
+        Model::Cluster,
+        Preset::Default,
+    )
+    .unwrap();
+    execute(&config, &mut |_| {}).unwrap();
+    let rows = read_table(&dir.join("quasiparticle.txt"));
+    assert_eq!(rows.len(), 4);
+    for (n, row) in rows.iter().enumerate() {
+        assert_eq!(row.len(), 7);
+        assert!(
+            (row[0] - if n < 2 { 2.5 } else { 3.0 }).abs() <= 1e-12,
+            "{row:?}"
+        );
+        assert_eq!(row[1], (n % 2) as f64, "{row:?}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&single);
+}
+
+// --- V6d of the v4 plan: the Pade spectrum of the Matsubara component ---
+
+/// The frequency spacing of the Pade grid `omega_max = 8` with the
+/// default `400` frequencies.
+const PADE_STEP: f64 = 16.0 / 399.0;
+
+/// The broadening of the Pade spectrum: four output spacings.
+const PADE_ETA: f64 = 4.0 * PADE_STEP;
+
+/// The frequency of the largest `A` (the last column) among the rows
+/// whose frequency column `column` is within `1` of `target`.
+fn pade_peak(rows: &[Vec<f64>], column: usize, target: f64) -> f64 {
+    rows.iter()
+        .filter(|r| (r[column] - target).abs() <= 1.0)
+        .max_by(|x, y| {
+            let last = x.len() - 1;
+            x[last].total_cmp(&y[last])
+        })
+        .map_or(f64::NAN, |r| r[column])
+}
+
+/// The weight of a spectrum: the trapezoid of the rows (the frequency in
+/// the column `column`, `A` in the last one) and the Lorentzian tails of
+/// the poles beyond `+ / - cutoff` for the broadening `eta`.
+fn pade_weight(
+    rows: &[Vec<f64>],
+    column: usize,
+    poles: &[(f64, f64)],
+    cutoff: f64,
+    eta: f64,
+) -> f64 {
+    let (n, last) = (rows.len(), rows[0].len() - 1);
+    let step = rows[1][column] - rows[0][column];
+    let trapezoid = step
+        * (rows.iter().map(|r| r[last]).sum::<f64>() - 0.5 * (rows[0][last] + rows[n - 1][last]));
+    let tails: f64 = poles
+        .iter()
+        .map(|&(e, w)| {
+            w * (1.0 - ((cutoff - e) / eta).atan() / PI - ((cutoff + e) / eta).atan() / PI)
+        })
+        .sum();
+    trapezoid + tails
+}
+
+/// The rows of the site-orbital `orb` of the site `k` (the first two
+/// columns of a Pade file).
+fn pade_rows(rows: &[Vec<f64>], k: usize, orb: usize) -> Vec<&Vec<f64>> {
+    rows.iter()
+        .filter(|r| r[0] == k as f64 && r[1] == orb as f64)
+        .collect()
+}
+
+/// The free dimer with the Pade spectrum alone.
+const DIMER_PADE: &str = "[cluster]\nsites = 2\norbitals = 1\nonsite = [0.0, 0.0]\n\
+                         hopping = [{ i = 0, j = 1, t = 2.0 }]\nu = [0.0, 0.0]\nmu = 0.0\n\
+                         [solver]\nnt = 20\nntau = 128\ntmax = 1.0\nbeta = 5.0\norder = 2\n\
+                         threads = 2\n[observables]\nlist = [\"matsubara_spectrum\"]\n\
+                         [observables.matsubara_spectrum]\nomega_max = 8\n";
+
+/// Case W3-5: `matsubara_spectrum.txt` of the free dimer is `# site orb
+/// omega A`, one row per site-orbital and frequency; each site has the
+/// poles `- t` and `t` within an output spacing, of the weight `1 / 2`
+/// each (the trapezoid and the analytic tails).
+#[test]
+fn w3_5_free_dimer_pade_spectrum() {
+    let dir = scratch("w3-pade-dimer");
+    execute(&cluster_config(DIMER_PADE, &dir).unwrap(), &mut |_| {}).unwrap();
+    let text = fs::read_to_string(dir.join("matsubara_spectrum.txt")).unwrap();
+    assert_eq!(text.lines().next(), Some("# site orb omega A"));
+    let rows = read_table(&dir.join("matsubara_spectrum.txt"));
+    assert_eq!(rows.len(), 800);
+    assert!(rows.iter().all(|r| r[1] == 0.0));
+    let poles = [(-2.0, 0.5), (2.0, 0.5)];
+    for site in 0..2 {
+        let of_site: Vec<Vec<f64>> = rows
+            .iter()
+            .filter(|r| r[0] == site as f64)
+            .cloned()
+            .collect();
+        assert_eq!(of_site.len(), 400);
+        let (minus, plus) = (pade_peak(&of_site, 2, -2.0), pade_peak(&of_site, 2, 2.0));
+        let weight = pade_weight(&of_site, 2, &poles, 8.0, PADE_ETA);
+        eprintln!("W3-5: site {site}: peaks {minus} / {plus}, weight {weight:.9}");
+        assert!((minus + 2.0).abs() <= PADE_STEP, "{minus}");
+        assert!((plus - 2.0).abs() <= PADE_STEP, "{plus}");
+        assert!((weight - 1.0).abs() <= 1e-6, "{weight:.9}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The Hubbard atom at `U = 0` with the Pade spectrum alone.
+const ATOM_PADE: &str = "[cluster]\nsites = 1\norbitals = 1\nonsite = [0.3]\nu = [0.0]\n\
+                        mu = 0.7\n[solver]\nnt = 20\nntau = 128\ntmax = 1.0\nbeta = 5.0\n\
+                        order = 2\nthreads = 2\n[observables]\nlist = [\"matsubara_spectrum\"]\n\
+                        [observables.matsubara_spectrum]\nomega_max = 8\n";
+
+/// Case W3-6: the Pade spectrum of the Hubbard atom at `U = 0` carries
+/// the Lehmann poles of the exact diagonalization: the poles of the two
+/// sectors, both at `eps - mu`, of the unit total weight.
+#[test]
+fn w3_6_atom_pade_spectrum_matches_the_ed_poles() {
+    let dir = scratch("w3-pade-atom");
+    execute(&cluster_config(ATOM_PADE, &dir).unwrap(), &mut |_| {}).unwrap();
+    let rows = read_table(&dir.join("matsubara_spectrum.txt"));
+    assert_eq!(rows.len(), 400);
+    assert_eq!(
+        fs::read_to_string(dir.join("matsubara_spectrum.txt"))
+            .unwrap()
+            .lines()
+            .next(),
+        Some("# site orb omega A")
+    );
+    let model = HubbardModel::new(1, vec![0.3], vec![], vec![0.0], 0.7);
+    let evolution = RealTimeEvolution::new(&model, &model, 5.0);
+    let a = cluster_index(0, 0, 1, 0);
+    let mut poles = evolution.poles(&model, a);
+    poles.sort_by(|x, y| x.0.total_cmp(&y.0));
+    assert!(
+        poles.iter().all(|p| (p.0 + 0.4).abs() <= 1e-12),
+        "{poles:?}"
+    );
+    let ed_weight: f64 = poles.iter().map(|p| p.1).sum();
+    assert!((ed_weight - 1.0).abs() <= 1e-12, "{ed_weight}");
+    let peak = pade_peak(&rows, 2, -0.4);
+    let weight = pade_weight(&rows, 2, &[(-0.4, 1.0)], 8.0, PADE_ETA);
+    eprintln!("W3-6: Pade peak {peak}, ED poles {poles:?}, weight {weight:.9}");
+    assert!((peak + 0.4).abs() <= PADE_STEP, "{peak}");
+    assert!((weight - 1.0).abs() <= 1e-6, "{weight:.9}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The ring at half filling with the on-site `U` at Hartree-Fock (the
+/// stationary band `- 2 cos k`), the time-resolved spectrum and the Pade
+/// spectrum of its two k points.
+const HF_RING_SPECTRA: &str = "[lattice]\nnk = [2]\nhopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\n\
+                              u = [2.0]\nmu = 1.0\n[solver]\nnt = 20\nntau = 256\ntmax = 1.0\n\
+                              beta = 5.0\norder = 2\nthreads = 2\n[observables]\n\
+                              list = [\"tr_arpes\", \"matsubara_spectrum\"]\n[observables.tr_arpes]\n\
+                              t = [10]\nwindow = 8\nnfft = 512\n\
+                              [observables.matsubara_spectrum]\nomega_max = 8\n";
+
+/// Case W3-7: in the stationary state the peaks of the Pade spectrum
+/// are those of the time-resolved spectrum of the probe step (within its
+/// frequency spacing), at `- 2` and `2` within an output spacing, of
+/// the weight `2` of the spin sum; the summary carries the parameters
+/// of the sub-table.
+#[test]
+fn w3_7_hf_ring_pade_peaks_match_tr_arpes() {
+    let dir = scratch("w3-pade-ring");
+    execute(
+        &config(HF_RING_SPECTRA, &dir, Preset::Default).unwrap(),
+        &mut |_| {},
+    )
+    .unwrap();
+    let summary = fs::read_to_string(dir.join("summary.txt")).unwrap();
+    assert!(
+        summary
+            .lines()
+            .any(|l| l.starts_with("observables.matsubara_spectrum.omega_max = "))
+    );
+    assert!(
+        summary
+            .lines()
+            .any(|l| l == "observables.matsubara_spectrum.n_omega = 400")
+    );
+    let text = fs::read_to_string(dir.join("matsubara_spectrum.txt")).unwrap();
+    assert_eq!(text.lines().next(), Some("# k orb omega A"));
+    let pade = read_table(&dir.join("matsubara_spectrum.txt"));
+    assert_eq!(pade.len(), 800);
+    assert!(pade.iter().all(|r| r.len() == 4 && r[1] == 0.0));
+    let arpes = read_table(&dir.join("tr_arpes.txt"));
+    for k in 0..2 {
+        let target = [-2.0, 2.0][k];
+        let of_k: Vec<Vec<f64>> = pade.iter().filter(|r| r[0] == k as f64).cloned().collect();
+        let peak = pade_peak(&of_k, 2, target);
+        let weight = pade_weight(&of_k, 2, &[(target, 2.0)], 8.0, PADE_ETA);
+        // the time-resolved spectrum at the probe step `T = 10` (the
+        // time `0.5`): `# t k orb omega A`
+        let at: Vec<Vec<f64>> = arpes
+            .iter()
+            .filter(|r| r[0] == 0.5 && r[1] == k as f64)
+            .cloned()
+            .collect();
+        let resolved = pade_peak(&at, 3, target);
+        eprintln!("W3-7: k {k}: Pade peak {peak}, tr_arpes peak {resolved}, weight {weight:.9}");
+        assert!((peak - target).abs() <= PADE_STEP, "{peak}");
+        assert!((resolved - peak).abs() <= 0.25, "{resolved} vs {peak}");
+        assert!((weight - 2.0).abs() <= 1e-6, "{weight:.9}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The free Holstein ring of four cells (`g = 0`) with the Pade spectrum
+/// of the k points `0` and `2`.
+const HOLSTEIN_PADE: &str = "[holstein]\napproximation = \"migdal\"\nnk = [4]\n\
+                             hopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\nu = [0.0]\n\
+                             mu = 1.0\ng = 0.0\nomega = [1.2, 1.0, 0.8, 1.0]\n[solver]\n\
+                             nt = 20\nntau = 256\ntmax = 1.0\nbeta = 5.0\norder = 2\n\
+                             threads = 2\n[observables]\nlist = [\"matsubara_spectrum\"]\n\
+                             [observables.matsubara_spectrum]\nomega_max = 8\nk = [0, 2]\n";
+
+/// Case W3-8: the Pade spectrum on the Holstein table: `# k orb omega A`
+/// for the selected k points alone (the levels `- 2 cos k - mu` of the
+/// free ring, of the weight `2` of the spin sum), and the summary names
+/// the k points.
+#[test]
+fn w3_8_pade_spectrum_on_the_holstein_table() {
+    let dir = run_into(Model::Holstein, HOLSTEIN_PADE, "w3-pade-holstein", 2);
+    let text = fs::read_to_string(dir.join("matsubara_spectrum.txt")).unwrap();
+    assert_eq!(text.lines().next(), Some("# k orb omega A"));
+    let rows = read_table(&dir.join("matsubara_spectrum.txt"));
+    assert_eq!(rows.len(), 800);
+    assert!(rows.iter().all(|r| r[0] == 0.0 || r[0] == 2.0));
+    for (k, target) in [(0usize, -3.0f64), (2, 1.0)] {
+        let of_k: Vec<Vec<f64>> = pade_rows(&rows, k, 0).into_iter().cloned().collect();
+        let peak = pade_peak(&of_k, 2, target);
+        let weight = pade_weight(&of_k, 2, &[(target, 2.0)], 8.0, PADE_ETA);
+        eprintln!("W3-8: k {k}: peak {peak}, weight {weight:.9}");
+        assert!((peak - target).abs() <= PADE_STEP, "{peak}");
+        assert!((weight - 2.0).abs() <= 1e-6, "{weight:.9}");
+    }
+    let summary = fs::read_to_string(dir.join("summary.txt")).unwrap();
+    assert!(summary.contains("observables.matsubara_spectrum.k = 0 2\n"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case W3-9: the sub-table of the Pade spectrum is validated: the
+/// cutoff is required, `n_omega` is at least `2`, the cutoff is
+/// positive, the Wigner keys are unknown here, and the k points are
+/// checked against the model.
+#[test]
+fn w3_9_pade_parameters_are_validated() {
+    let dir = scratch("w3-pade-errors");
+    let sub = "[observables]\nlist = [\"matsubara_spectrum\"]\n[observables.matsubara_spectrum]\n";
+    let cases = [
+        (
+            format!("{RING}[observables]\nlist = [\"matsubara_spectrum\"]\n"),
+            "observables.matsubara_spectrum: missing required table",
+        ),
+        (
+            format!("{RING}{sub}n_omega = 400\n"),
+            "observables.matsubara_spectrum.omega_max: missing required key",
+        ),
+        (
+            format!("{RING}{sub}omega_max = 8\nn_omega = 1\n"),
+            "observables.matsubara_spectrum.n_omega (line 16): expected an integer >= 2, found 1",
+        ),
+        (
+            format!("{RING}{sub}omega_max = 0\n"),
+            "observables.matsubara_spectrum.omega_max (line 15): expected a float > 0, found 0",
+        ),
+        (
+            format!("{RING}{sub}omega_max = 8\nwindow = 4\n"),
+            "observables.matsubara_spectrum.window (line 16): unknown key",
+        ),
+        (
+            format!("{RING}{sub}omega_max = 8\nk = [2]\n"),
+            "observables.matsubara_spectrum.k.0 (line 16): k point 2 out of range: the model has 2 k point(s)",
+        ),
+    ];
+    for (text, expected) in cases {
+        let diags = config(&text, &dir, Preset::Default).unwrap_err();
+        let texts: Vec<String> = diags.iter().map(|d| d.to_string()).collect();
+        assert_eq!(texts, [expected.to_string()], "{text}");
+    }
     let _ = fs::remove_dir_all(&dir);
 }

@@ -9,8 +9,8 @@
 //! (`docs/acceptance/p9-cases.md`): the periodic rings against the
 //! real-space cluster and the exact diagonalization, the Peierls phase,
 //! the conservation, the approximation-error table, the selected
-//! components and the golden standard `tests/golden/p9-2b-ring-quench.txt`,
-//! written by `write_golden_2b_ring_quench` (ignored).
+//! components and the golden standards `tests/golden/p9-2b-ring-quench.txt`
+//! (and `-release.txt`), written by `write_golden_2b_ring_quench` (ignored).
 
 // the shared helpers of `util` are used in full by the other test binaries
 #![allow(dead_code, unused_imports)]
@@ -43,8 +43,8 @@ use feynman::sigma::{
 use crate::util::{HSTEP, K, LatticeRun};
 
 use crate::util::{
-    cluster_run, dense_difference, fourier_to_cluster, fourier_to_cluster_general, is_release,
-    max_abs_difference, ring, ring_cluster,
+    cluster_run, dense_difference, fourier_to_cluster, fourier_to_cluster_general, golden_path,
+    is_release, max_abs_difference, ring, ring_cluster,
 };
 
 /// The quench `U: 0 -> 2` at `t = 0` of the rings.
@@ -507,12 +507,15 @@ const ERROR_DIR: &str = concat!(
     "/docs/acceptance/approximation-error/p9"
 );
 
-/// Case R7 (report): the ring of `N = 4`, `mu = 1`, `U` in
+/// Case R7: the ring of `N = 4`, `mu = 1`, `U` in
 /// `{0.5, 1, 2}`, no drive: the density per site and spin and the
 /// double occupancy of HF, 2B and GW against the exact diagonalization,
 /// written to `docs/acceptance/approximation-error/p9/` by the quick
 /// profile (`U = 3` lies beyond the RPA pole of the half-filled ring
-/// and the GW Matsubara loop does not converge there).
+/// and the GW Matsubara loop does not converge there). The largest errors
+/// of the table are asserted at 1.5 times the documented values
+/// (`docs/acceptance/p9-cases.md`, section 2: the Hartree-Fock theory at
+/// `U = 1` and `U = 2`, the same values in both profiles).
 #[test]
 fn r7_approximation_error_table() {
     let mut rows = Vec::new();
@@ -554,6 +557,28 @@ fn r7_approximation_error_table() {
             row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8]
         );
     }
+    // the largest errors of the table against the exact diagonalization
+    let mut worst = [0.0f64; 2];
+    for r in &rows {
+        for c in 1..4 {
+            worst[0] = worst[0].max((r[c] - r[4]).abs());
+        }
+        for c in 5..8 {
+            worst[1] = worst[1].max((r[c] - r[8]).abs());
+        }
+    }
+    eprintln!(
+        "R7: worst |n_approx - n_exact| {:.4e}, worst |d_approx - d_exact| {:.4e}",
+        worst[0], worst[1]
+    );
+    // the documented values: `0.0324` (the density, HF at `U = 1`) and
+    // `0.1123` (the double occupancy, HF at `U = 2`)
+    assert!(worst[0] <= 1.5 * 0.0324, "density: {:.4e}", worst[0]);
+    assert!(
+        worst[1] <= 1.5 * 0.1123,
+        "double occupancy: {:.4e}",
+        worst[1]
+    );
     if !is_release() {
         let path = PathBuf::from(ERROR_DIR).join("ring-4-equilibrium.txt");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -568,17 +593,12 @@ fn r7_approximation_error_table() {
     }
 }
 
-/// The golden standard of the quick profile.
-const GOLDEN: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/golden/p9-2b-ring-quench.txt"
-);
-
 /// The golden run: the ring of `N = 4` on the quench `U: 0 -> 2`, 2B, the
-/// solver order 4 on the quick grid; the run, `G`, `Sigma` and the series.
+/// solver order 4 on the grid of the active test profile; the run, `G`,
+/// `Sigma` and the series.
 fn golden_run() -> (LatticeRun, GreenSet, GreenSet, Series, KPointSecondBorn) {
     let lattice = ring(4, -1.0, quench_u(), 1.0);
-    let run = LatticeRun::with_grid(&lattice, 4, 0.5, 20, 24, 5.0, HSTEP);
+    let run = LatticeRun::new(&lattice, 4, 0.5);
     let mut born = KPointSecondBorn::new(&lattice, run.contour.nt, HSTEP);
     let (g, s) = run.solve(&mut born);
     let ser = series(&run, &g, &s, &|t, k, spin| {
@@ -609,17 +629,13 @@ fn golden_rows(run: &LatticeRun, g: &GreenSet, s: &Series) -> Vec<Vec<f64>> {
     rows
 }
 
-/// Case R8: the golden standard of the quick profile, the four-site ring
-/// quench with the second Born approximation, is reproduced.
+/// Case R8: the golden standard of the active test profile, the four-site
+/// ring quench with the second Born approximation, is reproduced.
 #[test]
 fn r8_golden_2b_ring_quench() {
     let (run, g, _, ser, _) = golden_run();
     let rows = golden_rows(&run, &g, &ser);
-    if is_release() {
-        // the golden standard is a quick-profile number
-        return;
-    }
-    let text = fs::read_to_string(GOLDEN)
+    let text = fs::read_to_string(golden_path("p9-2b-ring-quench"))
         .expect("the golden standard is missing: run write_golden_2b_ring_quench");
     let expected: Vec<Vec<f64>> = text
         .lines()
@@ -642,13 +658,13 @@ fn r8_golden_2b_ring_quench() {
     assert!(worst <= 1e-12, "golden standard: {worst:.3e}");
 }
 
-/// Writes the golden standard of the quick profile (ignored; the file is
+/// Writes the golden standard of the active test profile (ignored; the file is
 /// updated only with the consent of the user).
 #[test]
 #[ignore]
 fn write_golden_2b_ring_quench() {
     let (run, g, _, ser, _) = golden_run();
-    let path = PathBuf::from(GOLDEN);
+    let path = golden_path("p9-2b-ring-quench");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     write_table(
         &path,
@@ -912,34 +928,24 @@ fn r12_ladders_start_at_the_third_order() {
     }
 }
 
-/// The golden standard of the quick profile for TPP.
-const GOLDEN_TPP: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/golden/p11-tpp-ring-quench.txt"
-);
-
 /// The TPP golden run: the ring of `N = 4` on the quench `U: 0 -> 2`,
-/// TPP, the solver order 4 on the quick grid.
+/// TPP, the solver order 4 on the grid of the active test profile.
 fn golden_tpp() -> (LatticeRun, GreenSet, Series) {
     let lattice = ring(4, -1.0, quench_u(), 1.0);
-    let run = LatticeRun::with_grid(&lattice, 4, 0.5, 20, 24, 5.0, HSTEP);
+    let run = LatticeRun::new(&lattice, 4, 0.5);
     let mut tpp = KPointTPP::new(&lattice, run.contour.nt, HSTEP);
     let (g, s) = run.solve(&mut tpp);
     let ser = series(&run, &g, &s, &|t, k, spin| tpp.sigma_at(t, k, spin).clone());
     (run, g, ser)
 }
 
-/// Case R13: the golden standard of the quick profile, the four-site
+/// Case R13: the golden standard of the active test profile, the four-site
 /// ring quench with TPP, is reproduced.
 #[test]
 fn r13_golden_tpp_ring_quench() {
     let (run, g, ser) = golden_tpp();
     let rows = golden_rows(&run, &g, &ser);
-    if is_release() {
-        // the golden standard is a quick-profile number
-        return;
-    }
-    let text = fs::read_to_string(GOLDEN_TPP)
+    let text = fs::read_to_string(golden_path("p11-tpp-ring-quench"))
         .expect("the golden standard is missing: run write_golden_tpp_ring_quench");
     let expected: Vec<Vec<f64>> = text
         .lines()
@@ -962,13 +968,13 @@ fn r13_golden_tpp_ring_quench() {
     assert!(worst <= 1e-12, "golden standard: {worst:.3e}");
 }
 
-/// Writes the TPP golden standard of the quick profile (ignored; the
+/// Writes the TPP golden standard of the active test profile (ignored; the
 /// file is updated only with the consent of the user).
 #[test]
 #[ignore]
 fn write_golden_tpp_ring_quench() {
     let (run, g, ser) = golden_tpp();
-    let path = PathBuf::from(GOLDEN_TPP);
+    let path = golden_path("p11-tpp-ring-quench");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     write_table(
         &path,
@@ -984,13 +990,15 @@ const ERROR_DIR_LADDER: &str = concat!(
     "/docs/acceptance/approximation-error/p11"
 );
 
-/// Case R15 (report): the ring of `N = 4` at `mu = 1` with TPP and TPH
+/// Case R15: the ring of `N = 4` at `mu = 1` with TPP and TPH
 /// against the exact diagonalization: the quench `U: 0 -> 2` in time (the
 /// density per site and the double occupancy per site against the exact
 /// real-time evolution) and the equilibrium densities and double
 /// occupancies as functions of `U`. The grid is fixed (the quick grid,
 /// solver order 4) so that the tables do not depend on the active
-/// profile; written to `docs/acceptance/approximation-error/p11/`.
+/// profile; written to `docs/acceptance/approximation-error/p11/`. The
+/// largest errors are asserted at 1.5 times the documented values
+/// (`docs/acceptance/p11-cases.md`, case R15 and its equilibrium table).
 #[test]
 fn r15_ladder_approximation_error_tables() {
     let (nt, ntau, beta, hstep) = (20, 24, 5.0, 0.05);
@@ -1047,6 +1055,7 @@ fn r15_ladder_approximation_error_tables() {
     };
     let mut text =
         String::from("# U approximation observable approximation reference difference\n");
+    let mut worst_eq = [0.0f64; 2];
     for u in [0.5, 1.0, 2.0, 3.0] {
         let lattice = ring(4, -1.0, Coupling::constant(u), 1.0);
         let ed = ed_ring(4, -1.0, u, 1.0);
@@ -1059,6 +1068,8 @@ fn r15_ladder_approximation_error_tables() {
         let d_ed = (0..4).map(|i| state.double_occupancy(&ed, i)).sum::<f64>() / 4.0;
         for (name, pp) in [("tpp", true), ("tph", false)] {
             let s = solve(&lattice, pp);
+            worst_eq[0] = worst_eq[0].max((s.n[0] - n_ed).abs());
+            worst_eq[1] = worst_eq[1].max((s.epot[0] / u - d_ed).abs());
             for (observable, x, y) in [("n", s.n[0], n_ed), ("d", s.epot[0] / u, d_ed)] {
                 text.push_str(&format!(
                     "{u} {name} {observable} {} {} {}\n",
@@ -1071,6 +1082,29 @@ fn r15_ladder_approximation_error_tables() {
     }
     fs::write(dir.join("ring-4-equilibrium.txt"), text).unwrap();
     eprintln!("R15: worst |n_approx - n_exact| over the quench {worst:.3e}");
+    eprintln!(
+        "R15: equilibrium ring: worst |n_approx - n_exact| {:.4e}",
+        worst_eq[0]
+    );
+    eprintln!(
+        "R15: equilibrium ring: worst |d_approx - d_exact| {:.4e}",
+        worst_eq[1]
+    );
+    // the documented values: the density of the quench (`2.9e-5`, TPP), the
+    // density (`0.1087`, TPP at `U = 3`) and the double occupancy (`0.0585`,
+    // TPH at `U = 3`) of the equilibrium table; the grid is fixed, so the
+    // thresholds hold in both profiles
+    assert!(worst <= 1.5 * 2.9e-5, "density of the quench: {worst:.3e}");
+    assert!(
+        worst_eq[0] <= 1.5 * 0.1087,
+        "density of the equilibrium ring: {:.4e}",
+        worst_eq[0]
+    );
+    assert!(
+        worst_eq[1] <= 1.5 * 0.0585,
+        "double occupancy of the equilibrium ring: {:.4e}",
+        worst_eq[1]
+    );
 }
 
 /// The largest difference between the `2 x 2` blocks of `two` (two

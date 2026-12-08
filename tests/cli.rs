@@ -18,6 +18,8 @@ use std::process::Output;
 use std::path::Path;
 use std::process::{Command, id};
 
+use kadanoffbaym::io::fmt_g17;
+
 use feynman::config::default_threads;
 
 const BIN: &str = env!("CARGO_BIN_EXE_feynman");
@@ -27,6 +29,9 @@ const EXIT_CONFIG: i32 = 1;
 
 /// Exit code of a command-line usage error.
 const EXIT_USAGE: i32 = 2;
+
+/// Exit code of a failed run.
+const EXIT_RUN: i32 = 3;
 
 const MODELS: [&str; 5] = [
     "cluster",
@@ -114,7 +119,11 @@ fn expected_summary_with(
         "model = {model}\nprofile = {profile}\napproximation = {approximation}\n\
          solver.nt = 200\nsolver.ntau = 200\n\
          solver.tmax = 5\nsolver.beta = 10\nsolver.order = 5\nsolver.threads = {threads}\n\
-         solver.mode = self-consistent\noutput.dir = {dir}\n"
+         solver.mode = self-consistent\n\
+         solver.method = fixpoint\nsolver.mats_tol = 1e-10\nsolver.mats_max_iter = 200\n\
+         solver.mix = 0.5\nsolver.anderson = 5\nsolver.start_tol = 1e-10\n\
+         solver.start_max_iter = 100\nsolver.step_tol = 1e-10\nsolver.step_max_iter = 100\n\
+         solver.step_mix = 1\nsolver.residual_tol = 1e-08\nsolver.residual_stride = 1\nsolver.step_anderson = 0\noutput.dir = {dir}\n"
     )
 }
 
@@ -822,6 +831,38 @@ fn cluster_drive_errors() {
     assert_config_error(&out, &["cluster.drive.0.t1: a sin2 ramp needs t1 > t0"]);
 }
 
+/// A drive of a table the file does not give is reported (V2c of the v4
+/// plan), and a drive that leaves the grid of the run with the line of
+/// its time.
+#[test]
+fn drive_without_a_table_and_outside_the_grid() {
+    let path = scratch(
+        "cluster-no-hopping",
+        &format!(
+            "[cluster]\nsites = 1\nu = [1.0]\n[[cluster.drive]]\ntarget = \"hopping.0\"\n\
+             v1 = 0.0\nt0 = 0.0\n{SOLVER}"
+        ),
+    );
+    let out = dry(&["cluster", path.as_str()]);
+    assert_config_error(
+        &out,
+        &["cluster.drive.0: drive of hopping.0: the table `hopping` is not given"],
+    );
+
+    let path = scratch(
+        "cluster-ramp-beyond-tmax",
+        &format!(
+            "[cluster]\nsites = 1\nu = [1.0]\n[[cluster.drive]]\ntarget = \"u.0\"\n\
+             v1 = 2.0\nt0 = 1.0\nt1 = 6.0\nshape = \"linear\"\n{SOLVER}"
+        ),
+    );
+    let out = dry(&["cluster", path.as_str()]);
+    assert_config_error(
+        &out,
+        &["cluster.drive.0.t1 (line 8): expected t1 <= tmax (5), found t1 = 6"],
+    );
+}
+
 #[test]
 fn profile_may_override_the_cluster_table() {
     let path = scratch(
@@ -1123,4 +1164,586 @@ fn holstein_table_errors() {
             "cluster.drive.0.target (line 3): expected onsite.i | hopping.k | u.i | v.k | mu, found \"g\"",
         ],
     );
+}
+
+// --- exit code 3: the run fails after the configuration was accepted ---
+
+/// A failed run: exit code 3, the summary alone on stdout (it is printed
+/// before the run) and the diagnostic of `fragment` on stderr.
+fn assert_run_failure(out: &Output, fragment: &str) {
+    assert_eq!(exit_code(out), EXIT_RUN, "{}", text(out));
+    assert!(stdout(out).starts_with("model = "), "{}", stdout(out));
+    assert!(!stdout(out).contains("run.file = "), "{}", stdout(out));
+    assert!(
+        stderr(out).contains(&format!("error: run failed: {fragment}")),
+        "{fragment} missing from {}",
+        stderr(out)
+    );
+}
+
+/// The Hubbard dimer `t = -1` at `mu = 1` under GW on a small grid:
+/// `cluster` completes the model table (the couplings and the drives),
+/// `extra` the solver table; the run goes into a fresh directory of the
+/// system temp dir. Returns the output of the binary.
+fn dimer_run(tag: &str, cluster: &str, extra: &str) -> Output {
+    let dir = env::temp_dir().join(format!("feynman-cli-{}-{tag}", id()));
+    let _ = fs::remove_dir_all(&dir);
+    let path = scratch(
+        tag,
+        &format!(
+            "[cluster]\nsites = 2\nhopping = [{{ i = 0, j = 1, t = -1.0 }}]\nmu = 1.0\n\
+             approximation = \"gw\"\n{cluster}\n[solver]\nnt = 4\nntau = 64\ntmax = 0.2\n\
+             beta = 5.0\norder = 2\n{extra}\n[output]\ndir = \"{}\"\n",
+            dir.display()
+        ),
+    );
+    let out = run(&["cluster", path.as_str(), "--threads", "1"]);
+    let _ = fs::remove_dir_all(&dir);
+    out
+}
+
+/// The dimer at the constant coupling `U = 2`.
+const STATIC: &str = "u = [2.0, 2.0]";
+
+/// The dimer at `U = 0` on the quench `U: 0 -> 4` at `t = 0` on both
+/// sites.
+const QUENCH: &str = "u = [0.0, 0.0]\n\n[[cluster.drive]]\ntarget = \"u.0\"\nv1 = 4.0\nt0 = 0.0\n\
+                      \n[[cluster.drive]]\ntarget = \"u.1\"\nv1 = 4.0\nt0 = 0.0";
+
+/// The three names of `solver.method` are accepted and run: the dimer
+/// under GW with every Matsubara solver of the library exits with 0 and
+/// prints its summary; the auxiliary VIE2 of GW takes the fixed-point
+/// solver under all of them (decision D2 of the v4 plan). The grid takes
+/// `ntau = 64`: at 32 the conjugate-gradient solver does not reach the
+/// tolerance of the Matsubara loop on this run.
+#[test]
+fn matsubara_method_names_run() {
+    for method in ["fixpoint", "cg", "fourier"] {
+        let out = dimer_run(
+            &format!("method-{method}"),
+            STATIC,
+            &format!("method = \"{method}\"\n"),
+        );
+        assert_eq!(exit_code(&out), 0, "{method}: {}", text(&out));
+        assert!(
+            stdout(&out).starts_with("model = cluster\n"),
+            "{}",
+            stdout(&out)
+        );
+    }
+}
+
+/// An unknown name of `solver.method` is a configuration error.
+#[test]
+fn unknown_matsubara_method_name() {
+    let path = scratch(
+        "method-name",
+        &format!("[cluster]{SOLVER}method = \"newton\"\n"),
+    );
+    let out = dry(&["cluster", path.as_str()]);
+    assert_config_error(
+        &out,
+        &["solver.method (line 8): expected one of fixpoint, cg, fourier, found \"newton\""],
+    );
+}
+
+/// The Matsubara loop that does not converge within its iteration cap is
+/// a failed run.
+#[test]
+fn matsubara_non_convergence_is_a_run_failure() {
+    let out = dimer_run("mats-iterations", STATIC, "mats_max_iter = 1\n");
+    assert_run_failure(
+        &out,
+        "matsubara loop did not converge within 1 iterations (error ",
+    );
+}
+
+/// The propagation that does not converge within its iteration cap is a
+/// failed run (`step_tol = 1e-16` alone does not trigger it on a small
+/// grid: the corrector reaches it there).
+#[test]
+fn propagation_non_convergence_is_a_run_failure() {
+    let out = dimer_run("step-iterations", QUENCH, "step_max_iter = 1\n");
+    assert_run_failure(
+        &out,
+        "propagation of KB step 4 (library step 3) did not converge within 1 iterations (error ",
+    );
+}
+
+/// An output directory that cannot be created (its path is an existing
+/// file) is a failed run.
+#[test]
+fn unwritable_output_directory_is_a_run_failure() {
+    let file = env::temp_dir().join(format!("feynman-cli-{}-output-file", id()));
+    fs::write(&file, "not a directory").unwrap();
+    let path = scratch(
+        "output-file",
+        &format!(
+            "[cluster]\nsites = 2\nhopping = [{{ i = 0, j = 1, t = -1.0 }}]\n{STATIC}\nmu = 1.0\n\
+             approximation = \"gw\"\n[solver]\nnt = 4\nntau = 64\ntmax = 0.2\nbeta = 5.0\norder = 2\n\
+             \n[output]\ndir = \"{}\"\n",
+            file.display()
+        ),
+    );
+    let out = run(&["cluster", path.as_str(), "--threads", "1"]);
+    fs::remove_file(&file).unwrap();
+    assert_run_failure(&out, &format!("cannot create `{}`: ", file.display()));
+}
+
+// --- v4 V3: the summary, `summary.txt`, the Sigma files, the dump of a
+// --- failed run, the diagnostics and the options ---
+
+/// The solver settings of the summary at their defaults, after the
+/// `solver.mode` line (V3a).
+const SOLVER_LINES: &str = "solver.method = fixpoint\nsolver.mats_tol = 1e-10\n\
+                            solver.mats_max_iter = 200\nsolver.mix = 0.5\n\
+                            solver.anderson = 5\nsolver.start_tol = 1e-10\n\
+                            solver.start_max_iter = 100\nsolver.step_tol = 1e-10\n\
+                            solver.step_max_iter = 100\nsolver.step_mix = 1\n\
+                            solver.residual_tol = 1e-08\nsolver.residual_stride = 1\nsolver.step_anderson = 0\n";
+
+/// The solver table of the small dimer grid: four steps, so that the
+/// propagation solves the library steps 3 and 4.
+const SMALL_SOLVER: &str = "nt = 4\nntau = 64\ntmax = 0.2\nbeta = 5.0\norder = 2\n";
+
+/// A dimer run into an output directory that is kept until the test
+/// removes it.
+struct Kept {
+    /// The output of the binary.
+    out: Output,
+
+    /// The output of the binary with `--dry-run` on the same
+    /// configuration.
+    dry: Output,
+
+    /// The output directory of the run.
+    dir: PathBuf,
+}
+
+/// The Hubbard dimer `t = -1` at `mu = 1` on a small grid, as `dimer_run`,
+/// into a kept directory: `cluster` completes the model table (the
+/// approximation, the couplings and the drives), `solver` is the solver
+/// table, `output` completes the `[output]` table, and `args` follow the
+/// configuration file.
+fn dimer_kept(tag: &str, cluster: &str, solver: &str, output: &str, args: &[&str]) -> Kept {
+    let dir = env::temp_dir().join(format!("feynman-cli-{}-{tag}", id()));
+    let _ = fs::remove_dir_all(&dir);
+    let path = scratch(
+        tag,
+        &format!(
+            "[cluster]\nsites = 2\nhopping = [{{ i = 0, j = 1, t = -1.0 }}]\nmu = 1.0\n\
+             {cluster}\n[solver]\n{solver}\n[output]\ndir = \"{}\"\n{output}\n",
+            dir.display()
+        ),
+    );
+    let mut full = vec!["cluster", path.as_str(), "--threads", "1"];
+    full.extend_from_slice(args);
+    let out = run(&full);
+    let dry = dry(&["cluster", path.as_str(), "--threads", "1"]);
+    Kept { out, dry, dir }
+}
+
+/// The `run.file = <name>` lines of a report, in order.
+fn file_lines(report: &str) -> Vec<&str> {
+    report
+        .lines()
+        .filter_map(|line| line.strip_prefix("run.file = "))
+        .collect()
+}
+
+/// The header lines of a table or of a block in the text format of the
+/// library.
+fn header(text: &str) -> String {
+    text.lines()
+        .take_while(|line| line.starts_with('#'))
+        .collect::<Vec<&str>>()
+        .join("\n")
+}
+
+/// V3a: the summary echoes the thirteen solver settings after
+/// `solver.mode`, with their effective values: the defaults, then values
+/// of the file.
+#[test]
+fn summary_echoes_the_solver_settings() {
+    let path = config("cluster-hf.toml");
+    let out = dry(&["cluster", path.as_str(), "--threads", "3"]);
+    assert_eq!(exit_code(&out), 0, "{}", text(&out));
+    let summary = stdout(&out);
+    assert!(
+        summary.contains(&format!(
+            "solver.mode = self-consistent\n{SOLVER_LINES}output.dir = "
+        )),
+        "{summary}"
+    );
+    let path = scratch(
+        "solver-echo",
+        &format!(
+            "[cluster]\napproximation = \"hf\"\nu = [2.0, 2.0]\n{SOLVER}method = \"cg\"\n\
+             mats_tol = 2e-11\nanderson = 3\nstep_mix = 0.25\nresidual_tol = 1e-9\n"
+        ),
+    );
+    let out = dry(&["cluster", path.as_str()]);
+    assert_eq!(exit_code(&out), 0, "{}", text(&out));
+    // the thirteen lines after `solver.mode`, the floats as `fmt_g17`
+    // prints them
+    let expected = [
+        "solver.method = cg".to_string(),
+        format!("solver.mats_tol = {}", fmt_g17(2e-11)),
+        "solver.mats_max_iter = 200".to_string(),
+        "solver.mix = 0.5".to_string(),
+        "solver.anderson = 3".to_string(),
+        "solver.start_tol = 1e-10".to_string(),
+        "solver.start_max_iter = 100".to_string(),
+        "solver.step_tol = 1e-10".to_string(),
+        "solver.step_max_iter = 100".to_string(),
+        format!("solver.step_mix = {}", fmt_g17(0.25)),
+        format!("solver.residual_tol = {}", fmt_g17(1e-9)),
+        "solver.residual_stride = 1".to_string(),
+        "solver.step_anderson = 0".to_string(),
+    ];
+    let summary = stdout(&out);
+    let lines: Vec<&str> = summary.lines().collect();
+    let start = lines
+        .iter()
+        .position(|line| *line == "solver.mode = self-consistent")
+        .unwrap()
+        + 1;
+    assert_eq!(lines[start..start + expected.len()], expected);
+}
+
+/// V3b: `summary.txt` is the first file of the output directory and the
+/// first `run.file` line: the summary of the dry run and the version of
+/// the crate; the report starts with the summary.
+#[test]
+fn summary_file_is_the_first_file() {
+    let kept = dimer_kept(
+        "summary-file",
+        &format!("approximation = \"hf\"\n{STATIC}"),
+        SMALL_SOLVER,
+        "",
+        &[],
+    );
+    let written = fs::read_to_string(kept.dir.join("summary.txt"));
+    let _ = fs::remove_dir_all(&kept.dir);
+    assert_eq!(exit_code(&kept.out), 0, "{}", text(&kept.out));
+    let report = stdout(&kept.out);
+    assert!(report.starts_with(&stdout(&kept.dry)), "{report}");
+    assert_eq!(
+        written.unwrap(),
+        format!(
+            "{}feynman.version = {}\n",
+            stdout(&kept.dry),
+            env!("CARGO_PKG_VERSION")
+        )
+    );
+    assert_eq!(
+        file_lines(&report),
+        ["summary.txt", "density.txt", "energy.txt", "current.txt"]
+    );
+}
+
+/// V3c: the files of `sigma_blocks` and `sigma_elements` follow the files
+/// of `G` and carry the same headers; under the Hartree-Fock theory the
+/// two-time self-energy is zero.
+#[test]
+fn sigma_files_follow_the_green_files_and_vanish_under_hf() {
+    let kept = dimer_kept(
+        "sigma-files",
+        &format!("approximation = \"hf\"\n{STATIC}"),
+        SMALL_SOLVER,
+        "blocks = [0]\nelements = [{ k = 0, spin = 0, i = 1, j = 0 }]\n\
+         sigma_blocks = [0]\nsigma_elements = [{ k = 0, spin = 0, i = 0, j = 1 }]\n",
+        &[],
+    );
+    let report = stdout(&kept.out);
+    let block = fs::read_to_string(kept.dir.join("sigma_k0_s0.txt"));
+    let mut tables = Vec::new();
+    for component in ["mat", "ret", "less", "lmix"] {
+        let g = fs::read_to_string(kept.dir.join(format!("g_k0_s0_10_{component}.dat")));
+        let sigma = fs::read_to_string(kept.dir.join(format!("sigma_k0_s0_01_{component}.dat")));
+        tables.push((g.unwrap(), sigma.unwrap()));
+    }
+    let _ = fs::remove_dir_all(&kept.dir);
+    assert_eq!(exit_code(&kept.out), 0, "{}", text(&kept.out));
+    assert_eq!(
+        file_lines(&report),
+        [
+            "summary.txt",
+            "density.txt",
+            "energy.txt",
+            "current.txt",
+            "g_k0_s0.txt",
+            "g_k0_s0_10_mat.dat",
+            "g_k0_s0_10_ret.dat",
+            "g_k0_s0_10_less.dat",
+            "g_k0_s0_10_lmix.dat",
+            "sigma_k0_s0.txt",
+            "sigma_k0_s0_01_mat.dat",
+            "sigma_k0_s0_01_ret.dat",
+            "sigma_k0_s0_01_less.dat",
+            "sigma_k0_s0_01_lmix.dat",
+        ]
+    );
+    // a cluster has one dense block: the spin block is 0; the two files
+    // of a component carry the same header
+    for (g, sigma) in &tables {
+        assert_eq!(header(g), header(sigma), "{sigma}");
+    }
+    // every number of the self-energy is zero: the block counts a line
+    // of four cells whose first two are indices, a table the cells after
+    // the two times
+    for line in block.unwrap().lines() {
+        let cells: Vec<&str> = line.split_whitespace().collect();
+        if cells.len() == 4 && cells[0].parse::<i64>().is_ok() {
+            assert_eq!(cells[2].parse::<f64>().unwrap(), 0.0, "{line}");
+            assert_eq!(cells[3].parse::<f64>().unwrap(), 0.0, "{line}");
+        }
+    }
+    for (_, sigma) in &tables {
+        for line in sigma.lines().filter(|line| !line.starts_with('#')) {
+            for cell in line.split_whitespace().skip(2) {
+                assert_eq!(cell.parse::<f64>().unwrap(), 0.0, "{line}");
+            }
+        }
+    }
+}
+
+/// V3c: `sigma_blocks` and `sigma_elements` are checked against the model
+/// like `blocks` and `elements`.
+#[test]
+fn sigma_selection_errors() {
+    for (selection, key, message) in [
+        (
+            "sigma_blocks = [1]",
+            "output.sigma_blocks.0 (line",
+            "k point 1 out of range: the model has 1 k point(s)",
+        ),
+        (
+            "sigma_elements = [{ k = 0, spin = 0, i = 0, j = 4 }]",
+            "output.sigma_elements.0.j (line",
+            "index 4 out of range: the block has the size 4",
+        ),
+        (
+            "sigma_elements = [{ k = 0, spin = 1, i = 0, j = 0 }]",
+            "output.sigma_elements.0.spin (line",
+            "spin block 1 out of range: the model has 1 spin block(s)",
+        ),
+    ] {
+        let path = scratch(
+            "sigma-selection",
+            &format!("[cluster]\nsites = 2\n{SOLVER}\n[output]\n{selection}\n"),
+        );
+        let out = dry(&["cluster", path.as_str()]);
+        assert_config_error(&out, &[key, message]);
+    }
+}
+
+/// V3d: a failed run leaves `failure.txt` (the error, the stage, the KB
+/// step and its time) and the Green's blocks of `blocks` next to
+/// `summary.txt`, no table, and exits with 3.
+#[test]
+fn failed_run_dumps_its_diagnostic_and_the_green_blocks() {
+    let kept = dimer_kept(
+        "failure-dump",
+        &format!("approximation = \"gw\"\n{QUENCH}"),
+        &format!("{SMALL_SOLVER}step_max_iter = 1\n"),
+        "blocks = [0]\n",
+        &[],
+    );
+    let failure = fs::read_to_string(kept.dir.join("failure.txt"));
+    let block = feynman::output::read_block(&kept.dir.join("g_k0_s0.txt"));
+    let mut names: Vec<String> = fs::read_dir(&kept.dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    let _ = fs::remove_dir_all(&kept.dir);
+    assert_run_failure(
+        &kept.out,
+        "propagation of KB step 4 (library step 3) did not converge within 1 iterations (error ",
+    );
+    names.sort();
+    assert_eq!(names, ["failure.txt", "g_k0_s0.txt", "summary.txt"]);
+    assert!(block.is_ok(), "the Green's block does not read back");
+    let failure = failure.unwrap();
+    let lines: Vec<&str> = failure.lines().collect();
+    assert_eq!(
+        lines[..3],
+        [
+            "# the run stopped at the step below: no solution was produced",
+            "# the Green's blocks written with this file hold the iterate of the",
+            "# last completed iteration of that step",
+        ]
+    );
+    assert!(lines[3].starts_with(
+        "error = propagation of KB step 4 (library step 3) did not converge within 1 iterations (error "
+    ));
+    // the time of the library step 3 of the grid of four steps
+    let rest = &lines[4..];
+    assert_eq!(
+        rest,
+        [
+            "stage = propagate",
+            "kb_step = 4",
+            &format!("t = {}", fmt_g17(3.0 * (0.2 / 4.0))),
+        ]
+    );
+}
+
+/// V3e: `--diagnostics` puts every event of the driver on stderr, among
+/// them the equation residual of every tenth propagation step and of the
+/// last one, and the timing and the iteration counts of the stages in
+/// the report; without the option stderr carries the residual events
+/// alone and the report has none of these lines. Both modes of the
+/// solver are covered, with the second Born dimer.
+#[test]
+fn diagnostics_report_the_equation_residual_and_the_statistics() {
+    for mode in ["self-consistent", "one-shot"] {
+        let solver =
+            format!("nt = 24\nntau = 64\ntmax = 1.2\nbeta = 5.0\norder = 2\nmode = \"{mode}\"\n");
+        let cluster = format!("approximation = \"2b\"\n{STATIC}");
+        // the same output directory for both runs: the summary carries it
+        let on = dimer_kept(
+            &format!("diagnostics-{mode}"),
+            &cluster,
+            &solver,
+            "",
+            &["--diagnostics"],
+        );
+        let _ = fs::remove_dir_all(&on.dir);
+        let off = dimer_kept(&format!("diagnostics-{mode}"), &cluster, &solver, "", &[]);
+        let _ = fs::remove_dir_all(&off.dir);
+        assert_eq!(exit_code(&on.out), 0, "{mode}: {}", text(&on.out));
+        assert_eq!(exit_code(&off.out), 0, "{mode}: {}", text(&off.out));
+        // the equation residual at the steps 10, 20 and 24 (the last one)
+        let err = stderr(&on.out);
+        let residuals: Vec<&str> = err
+            .lines()
+            .filter(|line| line.starts_with("propagate equation residual"))
+            .collect();
+        assert_eq!(residuals.len(), 3, "{mode}: {err}");
+        for (line, kb_step, step) in [
+            (residuals[0], 11, 10),
+            (residuals[1], 21, 20),
+            (residuals[2], 25, 24),
+        ] {
+            assert!(
+                line.starts_with(&format!(
+                    "propagate equation residual kb_step {kb_step} (step {step}, "
+                )),
+                "{mode}: {err}"
+            );
+            let value = line.rsplit(" = ").next().unwrap();
+            assert!(value.parse::<f64>().unwrap() <= 1e-10, "{mode}: {line}");
+        }
+        assert!(err.contains(" iteration "), "{mode}: {err}");
+        assert!(err.contains("predictor kb_step "), "{mode}: {err}");
+        // without the option: the residual events alone (the one-shot
+        // mode checks no residual and prints nothing)
+        let plain = stderr(&off.out);
+        if mode == "self-consistent" {
+            assert!(
+                plain.contains("propagate residual kb_step "),
+                "{mode}: {plain}"
+            );
+        } else {
+            assert!(plain.is_empty(), "{mode}: {plain}");
+        }
+        for absent in ["iteration", "predictor", "equation residual"] {
+            assert!(!plain.contains(absent), "{mode}: {plain}");
+        }
+        // the statistics in the report, and nothing else different
+        let report = stdout(&on.out);
+        for key in [
+            "run.time_matsubara",
+            "run.time_start",
+            "run.time_propagate",
+            "run.iter_matsubara",
+            "run.iter_start",
+            "run.iter_step_max",
+            "run.iter_step_mean",
+        ] {
+            assert!(
+                report
+                    .lines()
+                    .any(|line| line.starts_with(&format!("{key} = "))),
+                "{mode}: {key} missing from {report}"
+            );
+        }
+        assert!(!stdout(&off.out).contains("run.time_"), "{mode}");
+        let stripped: Vec<&str> = report
+            .lines()
+            .filter(|line| !(line.starts_with("run.time_") || line.starts_with("run.iter_")))
+            .collect();
+        assert_eq!(
+            stripped,
+            stdout(&off.out).lines().collect::<Vec<&str>>(),
+            "{mode}"
+        );
+    }
+}
+
+/// V3f: `--help` and `-h` print the usage, `--version` and `-V` the
+/// version, both with exit code 0 and also next to other arguments.
+#[test]
+fn help_and_version_options() {
+    for flag in ["--help", "-h"] {
+        let out = run(&[flag]);
+        assert_eq!(exit_code(&out), 0, "{}", text(&out));
+        assert!(
+            stdout(&out).starts_with(
+                "usage: feynman <cluster|lattice|holstein|hubbard-holstein|kanamori> <config.toml>\n"
+            ),
+            "{}",
+            stdout(&out)
+        );
+        assert!(stdout(&out).contains("[--diagnostics]"), "{}", stdout(&out));
+        assert!(stderr(&out).is_empty(), "{}", stderr(&out));
+        let out = run(&["foo", "x.toml", flag]);
+        assert_eq!(exit_code(&out), 0, "{}", text(&out));
+        assert!(stdout(&out).starts_with("usage: feynman"));
+    }
+    let version = format!("feynman {}\n", env!("CARGO_PKG_VERSION"));
+    for flag in ["--version", "-V"] {
+        let out = run(&[flag]);
+        assert_eq!(exit_code(&out), 0, "{}", text(&out));
+        assert_eq!(stdout(&out), version);
+        let out = run(&["cluster", "x.toml", flag]);
+        assert_eq!(exit_code(&out), 0, "{}", text(&out));
+        assert_eq!(stdout(&out), version);
+    }
+}
+
+/// V3f: `--opt=value` is the same as `--opt value` for the options that
+/// take a value; an unknown option is rejected with or without a value,
+/// and the two spellings share the slot of an option.
+#[test]
+fn option_value_may_follow_an_equals_sign() {
+    let path = config("cluster-hf.toml");
+    let spaced = dry(&[
+        "cluster",
+        path.as_str(),
+        "--threads",
+        "3",
+        "--output-dir",
+        "elsewhere",
+    ]);
+    let inline = dry(&[
+        "cluster",
+        path.as_str(),
+        "--threads=3",
+        "--output-dir=elsewhere",
+    ]);
+    assert_eq!(exit_code(&spaced), 0, "{}", text(&spaced));
+    assert_eq!(exit_code(&inline), 0, "{}", text(&inline));
+    assert_eq!(stdout(&spaced), stdout(&inline));
+    assert!(stdout(&inline).contains("solver.threads = 3\n"));
+    assert!(stdout(&inline).contains("output.dir = elsewhere\n"));
+    let out = dry(&["cluster", path.as_str(), "--threads=1", "--threads", "2"]);
+    assert_usage_error(&out, "--threads: given twice");
+    let out = dry(&["cluster", path.as_str(), "--threads", "1", "--threads=2"]);
+    assert_usage_error(&out, "--threads: given twice");
+    let out = dry(&["cluster", path.as_str(), "--foo=1"]);
+    assert_usage_error(&out, "--foo=1: unknown option");
+    let out = dry(&["cluster", path.as_str(), "--dry-run=1"]);
+    assert_usage_error(&out, "--dry-run=1: unknown option");
 }

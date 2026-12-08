@@ -12,10 +12,11 @@
 //! *Remarks* : *Reports*
 //!
 //! The approximation-error tables against the exact-diagonalization
-//! reference (report only) are written to
+//! reference are written to
 //! `docs/acceptance/approximation-error/p6/tpp/` by
-//! `approximation_error_tables`; the golden standard of the quick profile
-//! is `tests/golden/p6-tpp-chain-quench.txt`, written by
+//! `approximation_error_tables`; the golden standards of the two test
+//! profiles are `tests/golden/p6-tpp-chain-quench.txt` and
+//! `tests/golden/p6-tpp-chain-quench-release.txt`, written by
 //! `write_golden_tpp_chain_quench` (ignored).
 
 // the shared helpers of `util` are used in full by the other test binaries
@@ -24,30 +25,27 @@
 mod util;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use kadanoffbaym::types::MATSUBARA;
 
 use kadanoffbaym::io::fmt_g17;
 use kadanoffbaym::observables::density_matrix;
 
+use feynman::config::MatsubaraSolver;
+use feynman::driver::{DriverError, Stage};
 use feynman::ed::{HubbardModel, RealTimeEvolution, ThermalState};
 use feynman::greens::GreenSet;
 use feynman::model::{Cluster, Coupling, Drive};
 use feynman::sigma::{HartreeFock, SecondBorn, TMatrixPP};
 
+use feynman::driver::solve_with_sigma;
 use feynman::observables::{double_occupancy_total, energy};
 use feynman::output::write_table;
 
 use util::{Run, Solved, ZeroSelfEnergy};
 
-use util::{HSTEP, K, grid, is_release, max_abs_difference};
-
-/// The golden standard of the quick profile.
-const GOLDEN: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/golden/p6-tpp-chain-quench.txt"
-);
+use util::{HSTEP, K, dimer_double_occupancy_error, golden_path, grid, max_abs_difference};
 
 /// The directory of the approximation-error tables.
 const ERROR_DIR: &str = concat!(
@@ -279,12 +277,16 @@ fn error_rows(
     }
 }
 
-/// Case E (report only): the approximation-error tables of the two-site
+/// Case E: the approximation-error tables of the two-site
 /// Hubbard quench and of the Hubbard atom quench against the exact
 /// real-time evolution, and the equilibrium densities and double
 /// occupancies of the dimer against the exact thermal state as functions
 /// of `U`. The grid is fixed (the quick profile, solver order 4) so that
 /// the tables do not depend on the active profile.
+///
+/// The largest errors are asserted at 1.5 times the documented values
+/// (`docs/acceptance/p6-cases.md`, case E, and the tables of
+/// `docs/acceptance/v2-flex.md`, section 4).
 #[test]
 fn approximation_error_tables() {
     fs::create_dir_all(ERROR_DIR).unwrap();
@@ -318,6 +320,7 @@ fn approximation_error_tables() {
     // the equilibrium dimer at half filling as a function of U (up to the
     // RPA pole of the half-filled atom, U^2 P^2 = 1 at U = 4)
     let mut text = String::from("# U n_approx n_exact d_approx d_exact\n");
+    let (mut worst_eq_n, mut worst_eq_d) = (0.0f64, 0.0f64);
     for u in [0.5, 1.0, 2.0, 3.0] {
         let cluster = hubbard_dimer(Coupling::constant(u), Coupling::constant(1.0));
         let run = Run::with_grid(&cluster, 4, 0.5, 4, 24, beta, HSTEP);
@@ -350,6 +353,8 @@ fn approximation_error_tables() {
         );
         let d_approx = epot / u;
         let d_exact: f64 = (0..2).map(|i| state.double_occupancy(&model, i)).sum();
+        worst_eq_n = worst_eq_n.max((n_approx - n_exact).abs());
+        worst_eq_d = worst_eq_d.max((d_approx - d_exact).abs());
         text.push_str(&format!(
             "{u} {} {} {} {}\n",
             fmt_g17(n_approx),
@@ -364,14 +369,42 @@ fn approximation_error_tables() {
     )
     .unwrap();
     eprintln!("E: worst |n_approx - n_exact| over the quenches {worst:.3e}");
+    let d_quench = dimer_double_occupancy_error(2.0, &|cluster, run| {
+        let (g, sigma, tpp) = solve_tpp_on(run, cluster);
+        let s = tpp_series(run, &g, &sigma, &tpp);
+        (g, sigma, s)
+    });
+    eprintln!("E: worst |d_approx - d_exact| of the dimer quench {d_quench:.4e}");
+    eprintln!("E: equilibrium dimer: worst |n_approx - n_exact| {worst_eq_n:.4e}");
+    eprintln!("E: equilibrium dimer: worst |d_approx - d_exact| {worst_eq_d:.4e}");
+    // the documented values: the site densities of the quenches (`7.8e-6`),
+    // the double occupancy of the dimer quench (`3.8e-2`), the density
+    // (`0.0412`) and the double occupancy (`0.1354`) of the equilibrium table;
+    // the grid is fixed, so the thresholds hold in both profiles
+    assert!(
+        worst <= 1.5 * 7.8e-6,
+        "site density of the quenches: {worst:.3e}"
+    );
+    assert!(
+        d_quench <= 1.5 * 3.8e-2,
+        "double occupancy of the dimer quench: {d_quench:.4e}"
+    );
+    assert!(
+        worst_eq_n <= 1.5 * 0.0412,
+        "density of the equilibrium dimer: {worst_eq_n:.4e}"
+    );
+    assert!(
+        worst_eq_d <= 1.5 * 0.1354,
+        "double occupancy of the equilibrium dimer: {worst_eq_d:.4e}"
+    );
 }
 
 /// The golden rows of the two-site chain quench at the solver order 4 on
-/// the grid of the quick profile: `t`, `N`, `E_kin`, `E_pot`, `E_tot`,
+/// the grid of the active test profile: `t`, `N`, `E_kin`, `E_pot`, `E_tot`,
 /// `Re G^R_00(t, 0)` and `Im G^<_00(t, t)`.
 fn golden_rows() -> Vec<Vec<f64>> {
     let cluster = quench_dimer(2.0, 1.0);
-    let run = Run::with_grid(&cluster, 4, 0.5, 20, 24, 5.0, HSTEP);
+    let run = Run::new(&cluster, 4, 0.5);
     let (g, sigma, tpp) = solve_tpp_on(&run, &cluster);
     let s = tpp_series(&run, &g, &sigma, &tpp);
     let gb = g.get(K, 0);
@@ -393,15 +426,11 @@ fn golden_rows() -> Vec<Vec<f64>> {
     rows
 }
 
-/// Case G: the golden standard of the quick profile, the two-site chain
-/// quench with the T-matrix approximation, is reproduced.
+/// Case G: the golden standard of the active test profile, the two-site
+/// chain quench with the T-matrix approximation, is reproduced.
 #[test]
 fn golden_tpp_chain_quench() {
-    if is_release() {
-        // the golden standard is a quick-profile number
-        return;
-    }
-    let text = fs::read_to_string(GOLDEN)
+    let text = fs::read_to_string(golden_path("p6-tpp-chain-quench"))
         .expect("the golden standard is missing: run write_golden_tpp_chain_quench");
     let expected: Vec<Vec<f64>> = text
         .lines()
@@ -425,12 +454,12 @@ fn golden_tpp_chain_quench() {
     assert!(worst <= 1e-12, "golden standard: {worst:.3e}");
 }
 
-/// Writes the golden standard of the quick profile (ignored; the file is
+/// Writes the golden standard of the active test profile (ignored; the file is
 /// updated only with the consent of the user).
 #[test]
 #[ignore]
 fn write_golden_tpp_chain_quench() {
-    let path = PathBuf::from(GOLDEN);
+    let path = golden_path("p6-tpp-chain-quench");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     write_table(
         &path,
@@ -440,10 +469,51 @@ fn write_golden_tpp_chain_quench() {
     .unwrap();
 }
 
-/// The run of the golden case converges in the release profile too.
+/// The auxiliary solve of the T matrix that does not meet `residual_tol`
+/// is an inner error of the Matsubara stage (V2a of the v4 plan): with a
+/// threshold no residual can meet the TPP dimer fails at its first solve
+/// after the largest number of corrections, and the message names the
+/// approximation, the residual and the threshold.
 #[test]
-fn golden_tpp_chain_quench_converges() {
-    let cluster = quench_dimer(2.0, 1.0);
-    let run = Run::new(&cluster, 4, 0.5);
-    let _ = solve_tpp_on(&run, &cluster);
+fn auxiliary_residual_above_the_threshold_is_an_inner_error() {
+    let cluster = hubbard_dimer(Coupling::constant(2.0), Coupling::constant(1.0));
+    let mut run = Run::new(&cluster, 4, 0.5);
+    run.solver.residual_tol = f64::MIN_POSITIVE;
+    let mut g = run.greens();
+    let mut sigma = run.greens();
+    let mut tpp = TMatrixPP::new(&cluster, run.contour.nt, HSTEP);
+    let err = solve_with_sigma(&mut tpp, &run.ctx(), &mut g, &mut sigma, &mut |_| {}).unwrap_err();
+    let text = err.to_string();
+    assert!(
+        matches!(err, DriverError::Inner(Stage::Matsubara, 0, _)),
+        "{text}"
+    );
+    assert!(text.contains("TPP: "), "{text}");
+    assert!(text.contains("preconditioned corrections"), "{text}");
+    assert!(
+        text.ends_with(&format!("above residual_tol {:.6e}", f64::MIN_POSITIVE)),
+        "{text}"
+    );
+    eprintln!("V2a: {text}");
+}
+
+/// The auxiliary VIE2 takes the fixed-point solver of the library under
+/// every Matsubara method of the Dyson equation (decision D2 of the v4
+/// plan): with `cg` and `fourier` the TPP dimer meets `residual_tol = 1e-10`
+/// at every solve, where the conjugate-gradient and the Fourier solutions
+/// of the auxiliary equation alone stayed between `1.4e-4` and `7.9e-4`
+/// (measured on 2026-12-07).
+#[test]
+fn auxiliary_solve_takes_the_fixed_point_solver_under_every_method() {
+    let cluster = hubbard_dimer(Coupling::constant(2.0), Coupling::constant(1.0));
+    for method in [MatsubaraSolver::Cg, MatsubaraSolver::Fourier] {
+        let mut run = Run::with_grid(&cluster, 4, 0.5, 10, 64, 5.0, HSTEP);
+        run.solver.method = method;
+        run.solver.residual_tol = 1e-10;
+        let mut g = run.greens();
+        let mut sigma = run.greens();
+        let mut tpp = TMatrixPP::new(&cluster, run.contour.nt, HSTEP);
+        solve_with_sigma(&mut tpp, &run.ctx(), &mut g, &mut sigma, &mut |_| {})
+            .unwrap_or_else(|err| panic!("{method:?}: {err}"));
+    }
 }

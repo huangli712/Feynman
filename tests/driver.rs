@@ -32,9 +32,10 @@ use kadanoffbaym::math::extrapolate_timestep;
 use feynman::config::{MatsubaraSolver, Solver};
 use feynman::driver::{DriverError, LogEvent, Phase, SolverContext, Stage};
 use feynman::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
-use feynman::sigma::{SelfEnergy, SolveError};
+use feynman::model::{Coupling, Lattice, Term};
+use feynman::sigma::{KPointGW, SecondBorn, SelfEnergy, SolveError};
 
-use feynman::driver::{library_step, solve};
+use feynman::driver::{library_step, solve, solve_with_sigma};
 
 use util::TestGrid;
 use util::{
@@ -42,8 +43,11 @@ use util::{
     ZeroSelfEnergy,
 };
 
+use util::{LatticeRun, Run};
+
 use util::{
-    HSTEP, MU, ham_a, max_abs_difference, test_grid, test_sigma, time_dependent_hamiltonian,
+    HSTEP, MU, ham_a, hubbard_dimer, max_abs_difference, quench_dimer, test_grid, test_sigma,
+    time_dependent_hamiltonian,
 };
 
 /// One k point with one dense block of two spin-orbitals.
@@ -108,6 +112,8 @@ impl Fixture {
                 step_max_iter: 200,
                 step_mix: 1.0,
                 residual_tol: 1e-10,
+                residual_stride: 1,
+                step_anderson: 0,
             },
         }
     }
@@ -694,4 +700,275 @@ fn zero_sigma_converges_to_from_ham_cf() {
             "k={k}: observed order {observed:.2}, errors {errors:?}"
         );
     }
+}
+
+/// The `2 x 2` square lattice with the hopping `-1` along both axes, the
+/// on-site `u`.
+fn square(u: Coupling, mu: f64) -> Lattice {
+    Lattice::new(
+        vec![2, 2],
+        vec![vec![1.0, 0.0], vec![0.0, 1.0]],
+        vec![vec![0.0, 0.0]],
+        1,
+        vec![Coupling::constant(0.0)],
+        vec![
+            Term {
+                a: 0,
+                b: 0,
+                r: vec![1, 0],
+                c: Coupling::constant(-1.0),
+            },
+            Term {
+                a: 0,
+                b: 0,
+                r: vec![0, 1],
+                c: Coupling::constant(-1.0),
+            },
+        ],
+        vec![u],
+        vec![],
+        Coupling::constant(mu),
+    )
+    .unwrap()
+}
+
+/// Case M: the three Matsubara solvers of the library on the dimer quench
+/// `U: 0 -> 2` at `mu = 1` under the second Born and the `2 x 2` square
+/// lattice at `U = 1`, `mu = 0.7` under GW, the solver order 4 on `10`
+/// steps and `ntau = 64`; the auxiliary VIE2 of GW takes the fixed-point
+/// solver under every Matsubara method (decision D2 of the v4 plan), so
+/// the runs meet `residual_tol` at its default. The conjugate-gradient
+/// and the Fourier solver carry an error of first order in the Matsubara
+/// step on the matrix block of the cluster (case M0), the Fourier solver
+/// on the scalar blocks of the lattice too: the largest absolute element
+/// difference of `G` against the fixed-point solver is frozen at three
+/// times the measured value, the one of the conjugate-gradient solver on
+/// the lattice at the solver tolerance. (At half filling, `U = 2`,
+/// `mu = 1`, the GW loop of the lattice is ill-conditioned: 46, 58 and
+/// 116 iterations of the three solvers and `0.4` between their results.)
+#[test]
+fn matsubara_methods_agree() {
+    let (nt, ntau, beta) = (10i64, 64i64, 5.0);
+    let methods = MatsubaraSolver::ALL;
+    let cluster = quench_dimer(2.0, 1.0);
+    let lattice = square(Coupling::constant(1.0), 0.7);
+    let mut sets: Vec<(GreenSet, GreenSet)> = Vec::new();
+    for method in methods {
+        let mut run = Run::with_grid(&cluster, 4, 0.5, nt, ntau, beta, HSTEP);
+        run.solver.method = method;
+        let (g_born, _) = run.solve(&mut SecondBorn::new(&cluster, nt, HSTEP));
+        let mut run = LatticeRun::with_grid(&lattice, 4, 0.5, nt, ntau, beta, HSTEP);
+        run.solver.method = method;
+        let (g_gw, _) = run.solve(&mut KPointGW::new(&lattice, nt, HSTEP));
+        sets.push((g_born, g_gw));
+    }
+    // measured (2026-12-07, the same in both profiles): the dimer quench
+    // `cg` 1.4e-3 and `fourier` 4.7e-4, the lattice `cg` 5e-12 and
+    // `fourier` 1.6e-3; the thresholds are three times the measured
+    // values, the one of `cg` on the lattice the solver tolerance
+    let cases = [
+        ("second Born on the dimer quench", 0usize, [4.3e-3, 1.5e-3]),
+        ("GW on the 2 x 2 lattice", 1, [1e-10, 4.7e-3]),
+    ];
+    for (name, pick, limits) in cases {
+        for (c, set) in sets.iter().enumerate().skip(1) {
+            let d = if pick == 0 {
+                set_difference(&sets[0].0, &set.0)
+            } else {
+                set_difference(&sets[0].1, &set.1)
+            };
+            eprintln!("M: {name}: |{} - fixpoint| {d:.3e}", methods[c].name());
+            assert!(
+                d <= limits[c - 1],
+                "{name}: {} against fixpoint: {d:.3e}",
+                methods[c].name()
+            );
+        }
+    }
+}
+
+/// Case M0: the fixed-point solver reproduces the exact equilibrium
+/// Green's function of the free dimer (`from_ham`) on the Matsubara axis,
+/// while the conjugate-gradient and the Fourier solver of the library
+/// carry an error of first order in the Matsubara step: `1.1e-3` and
+/// `3.8e-4` at `ntau = 64` on this dimer, halving with the step (measured
+/// on 2026-12-07 for `ntau` 32, 64 and 128). The thresholds are three
+/// times the measured values, the one of the fixed-point solver `1e-11`
+/// for its `1e-12`.
+#[test]
+fn matsubara_methods_on_the_free_dimer() {
+    let cluster = hubbard_dimer(Coupling::constant(0.0), Coupling::constant(1.0));
+    let (nt, ntau, beta, mu) = (10i64, 64i64, 5.0, 1.0);
+    let base = Run::with_grid(&cluster, 4, 0.5, nt, ntau, beta, HSTEP);
+    let mut reference = ContourGreen::new(&base.contour, Sign::Fermi, Complex::ZERO);
+    let d = reference.size1;
+    let h = DenseMat::from_slice(d, d, base.h_phys.block(-1));
+    from_ham(&mut reference, mu, &h, beta, base.contour.dt());
+    for (method, limit) in MatsubaraSolver::ALL.iter().zip([1e-11, 3.4e-3, 1.2e-3]) {
+        let mut run = Run::with_grid(&cluster, 4, 0.5, nt, ntau, beta, HSTEP);
+        run.solver.method = *method;
+        let (g, _) = run.solve(&mut SecondBorn::new(&cluster, nt, HSTEP));
+        let error = g
+            .get(K, 0)
+            .mat
+            .raw()
+            .iter()
+            .zip(reference.mat.raw())
+            .map(|(x, y)| (*x - *y).abs())
+            .fold(0.0, f64::max);
+        eprintln!("M0: {}: |mat - from_ham| {error:.3e}", method.name());
+        assert!(error <= limit, "{}: {error:.3e}", method.name());
+    }
+}
+
+/// The KB steps of the residual events of the propagation.
+fn propagation_residuals(events: &[LogEvent]) -> Vec<i64> {
+    events
+        .iter()
+        .filter(|e| e.stage == Stage::Propagate && e.phase == Phase::Residual)
+        .map(|e| e.kb_step)
+        .collect()
+}
+
+/// Case S1 (V4a of the v4 plan): the stride of the residual check of the
+/// propagation. With `residual_stride = 0` no propagation residual is
+/// reported, with `3` the steps `k + 1`, `k + 4`, ... alone; the Matsubara
+/// stage and the start-up block keep theirs. The check leaves `G`
+/// unchanged (within `1e-14` of the default stride) and costs one
+/// evaluation of the self-energy per checked step.
+#[test]
+fn residual_stride_skips_checks_and_leaves_g_unchanged() {
+    let attempt = |stride: i64| -> (GreenSet, Vec<LogEvent>, usize) {
+        let mut f = Fixture::new(3, Some(12));
+        f.solver.residual_stride = stride;
+        let mut approx = Recorder {
+            inner: InstantaneousSelfEnergy { c: 4.0 },
+            calls: Vec::new(),
+        };
+        let mut g = f.greens();
+        let mut events = Vec::new();
+        solve(&mut approx, &f.ctx(), &mut g, &mut |event| {
+            events.push(*event)
+        })
+        .unwrap();
+        let steps = approx.calls.iter().filter(|call| **call == "step").count();
+        (g, events, steps)
+    };
+    let (k, nt) = (3i64, 12i64);
+
+    let (plain, plain_events, plain_steps) = attempt(1);
+    assert_eq!(
+        propagation_residuals(&plain_events),
+        (k + 2..=nt + 1).collect::<Vec<_>>()
+    );
+
+    let (unchecked, unchecked_events, unchecked_steps) = attempt(0);
+    assert!(propagation_residuals(&unchecked_events).is_empty());
+    assert!(set_difference(&plain, &unchecked) <= 1e-14);
+    assert_eq!(plain_steps - unchecked_steps, (nt - k) as usize);
+
+    let (strided, strided_events, strided_steps) = attempt(3);
+    assert_eq!(
+        propagation_residuals(&strided_events),
+        vec![k + 2, k + 5, k + 8]
+    );
+    assert!(set_difference(&plain, &strided) <= 1e-14);
+    assert_eq!(plain_steps - strided_steps, (nt - k) as usize - 3);
+
+    // the checks of the Matsubara stage and of the start-up block always run
+    for events in [&plain_events, &unchecked_events, &strided_events] {
+        let always: Vec<Stage> = events
+            .iter()
+            .filter(|e| e.phase == Phase::Residual && e.stage != Stage::Propagate)
+            .map(|e| e.stage)
+            .collect();
+        assert_eq!(always, vec![Stage::Matsubara, Stage::Start]);
+    }
+}
+
+/// Case S2 (V4c of the v4 plan): the Anderson acceleration of the
+/// corrector loop. Under the linear mixing `step_mix = 0.5` the corrector
+/// of the instantaneous self-energy `Sigma_h = 4 rho` needs at least 30
+/// iterations in a step; with `step_anderson = 3` fewer than half as many
+/// in every step. The two solutions agree within `10 step_tol`, and on
+/// the `2 x 2` lattice under GW the acceleration shortens the corrector
+/// as well and gives the same `G` with one and with four threads. (With
+/// the default `step_mix = 1` the plain corrector converges in a few
+/// iterations and the acceleration changes nothing: twelve cases of the
+/// examples measured on 2026-12-07, `docs/acceptance/v4-index.md`.)
+#[test]
+fn step_anderson_accelerates_the_corrector_loop() {
+    let attempt = |step_anderson: i64| -> (GreenSet, Vec<usize>) {
+        let mut f = Fixture::new(3, Some(12));
+        f.solver.step_mix = 0.5;
+        f.solver.step_anderson = step_anderson;
+        let mut approx = InstantaneousSelfEnergy { c: 4.0 };
+        let mut g = f.greens();
+        let (result, events) = run(&f, &mut approx, &mut g);
+        result.unwrap();
+        let mut per_step: Vec<usize> = Vec::new();
+        for e in events
+            .iter()
+            .filter(|e| e.stage == Stage::Propagate && e.phase == Phase::Iteration)
+        {
+            if per_step.len() != (e.kb_step - 4) as usize {
+                per_step.push(0);
+            }
+            *per_step.last_mut().unwrap() += 1;
+        }
+        (g, per_step)
+    };
+    let step_tol = 1e-13;
+
+    let (plain, plain_iterations) = attempt(0);
+    let slowest_plain = plain_iterations.iter().max().unwrap();
+    assert!(*slowest_plain >= 30, "{plain_iterations:?}");
+
+    let (accelerated, accelerated_iterations) = attempt(3);
+    eprintln!(
+        "S2: corrector iterations per step, plain {plain_iterations:?}, accelerated {accelerated_iterations:?}"
+    );
+    assert!(
+        accelerated_iterations
+            .iter()
+            .all(|n| 2 * n <= *slowest_plain),
+        "{accelerated_iterations:?} against {plain_iterations:?}"
+    );
+    assert!(set_difference(&plain, &accelerated) <= 10.0 * step_tol);
+
+    // the lattice: the linear mixing against the acceleration, one
+    // against four threads
+    let lattice = square(Coupling::constant(1.0), 0.7);
+    let (nt, ntau, beta) = (10i64, 64i64, 5.0);
+    let mut step_tol = 0.0;
+    let mut sets: Vec<(GreenSet, usize)> = Vec::new();
+    for (threads, step_anderson) in [(1, 0), (1, 3), (4, 3)] {
+        let mut run = LatticeRun::with_grid(&lattice, 4, 0.5, nt, ntau, beta, HSTEP);
+        run.solver.threads = threads;
+        run.solver.step_mix = 0.5;
+        run.solver.step_anderson = step_anderson;
+        step_tol = run.solver.step_tol;
+        let (mut g, mut sigma) = (run.greens(), run.greens());
+        let mut events = Vec::new();
+        solve_with_sigma(
+            &mut KPointGW::new(&lattice, nt, HSTEP),
+            &run.ctx(),
+            &mut g,
+            &mut sigma,
+            &mut |event| events.push(*event),
+        )
+        .unwrap();
+        let iterations = events
+            .iter()
+            .filter(|e| e.stage == Stage::Propagate && e.phase == Phase::Iteration)
+            .count();
+        sets.push((g, iterations));
+    }
+    eprintln!(
+        "S2: GW on the 2 x 2 lattice, corrector iterations {}, {}, {}",
+        sets[0].1, sets[1].1, sets[2].1
+    );
+    assert!(sets[1].1 < sets[0].1, "{:?}", sets);
+    assert!(set_difference(&sets[0].0, &sets[1].0) <= 10.0 * step_tol);
+    assert!(set_difference(&sets[1].0, &sets[2].0) <= 1e-12);
 }

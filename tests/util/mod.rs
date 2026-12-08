@@ -50,4 +50,4 @@ pub use lattice::{
     fourier_to_cluster_general, two_site_cell,
 };
 #[allow(unused_imports)]
-pub use tables::{read_table, scratch};
+pub use tables::{golden_path, read_table, scratch};

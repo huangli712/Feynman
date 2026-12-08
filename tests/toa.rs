@@ -14,22 +14,22 @@
 //! indices of the reversed lines from the elementwise ones), and the third
 //! order at a fixed input against the momentum-space ladders. N4, the
 //! lattice again (L4, L5): the conservation after a quench and the golden
-//! standard of the quick profile
-//! `tests/golden/v3-lattice-toa-ring-quench.txt`, written by
-//! `write_golden_toa_ring_quench` (ignored). S17, the
+//! standard of the active test profile,
+//! `tests/golden/v3-lattice-toa-ring-quench.txt` (and `-release.txt`),
+//! written by `write_golden_toa_ring_quench` (ignored). S17, the
 //! cluster through the public API (Z, E, F, C, G): the free solution at
 //! `U = 0`, the third order against the exact diagonalization, the errors
 //! of the one-body observables in the weak-coupling range, the difference
 //! from FLEX, the conservation after a quench and the golden standard of
-//! the quick profile.
+//! the active test profile.
 //!
 //! *Remarks* : *Reports*
 //!
-//! The approximation-error tables (report only) are written to
+//! The approximation-error tables are written to
 //! `docs/acceptance/approximation-error/v2/toa/` by
 //! `approximation_error_tables` and `weak_coupling_errors_against_ed`; the
-//! golden standard of the quick profile is
-//! `tests/golden/v2-toa-dimer-quench.txt`, written by
+//! golden standards of the two test profiles are
+//! `tests/golden/v2-toa-dimer-quench.txt` (and `-release.txt`), written by
 //! `write_golden_toa_dimer_quench` (ignored).
 
 // the shared helpers of `util` are used in full by the other test binaries
@@ -38,7 +38,7 @@
 mod util;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::linalg::DenseMat;
@@ -65,9 +65,9 @@ use util::{EnergySeries, LatticeRun, Run, Solve, Solved, ZeroSelfEnergy};
 use util::{
     HSTEP, K, asymmetric_density_error, asymmetric_dimer, cluster_run, dense_difference,
     dimer_double_occupancy_error, dimer_equilibrium_kinetic_error, ed_models, energy_series,
-    error_rows, fourier_to_cluster, fourier_to_cluster_general, grid, hubbard_atom, hubbard_dimer,
-    is_release, max_abs_difference, quench_atom, quench_dimer, ring, ring_cluster, site_density,
-    total_double_occupancy,
+    error_rows, fourier_to_cluster, fourier_to_cluster_general, golden_path, grid, hubbard_atom,
+    hubbard_dimer, is_release, max_abs_difference, quench_atom, quench_dimer, ring, ring_cluster,
+    site_density, total_double_occupancy,
 };
 
 /// The dense block of a cluster run.
@@ -308,18 +308,12 @@ fn l3_fixed_input_third_order() {
     );
 }
 
-/// The golden standard of the quick profile for the lattice.
-const LATTICE_GOLDEN: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/golden/v3-lattice-toa-ring-quench.txt"
-);
-
 /// The golden run of the lattice: the ring of `N = 4` on the quench
 /// `U: 0 -> 2` at `mu = 1`, the k-space TOA at the solver order 4 on the
-/// grid of the quick profile.
+/// grid of the active test profile.
 fn lattice_golden_run() -> (LatticeRun, GreenSet, EnergySeries) {
     let lattice = ring(4, -1.0, quench_u(), 1.0);
-    let run = LatticeRun::with_grid(&lattice, 4, 0.5, 20, 24, 5.0, HSTEP);
+    let run = LatticeRun::new(&lattice, 4, 0.5);
     let mut toa = KPointToa::new(&lattice, run.contour.nt, HSTEP);
     let (g, sigma) = run.solve(&mut toa);
     let ser = energy_series(&run, &g, &sigma, &|t, k, spin| {
@@ -377,17 +371,13 @@ fn l4_conservation_after_the_quench() {
     assert!(de <= tol_e, "TOA: |dE|/N {de:.3e}");
 }
 
-/// Case L5: the golden standard of the quick profile, the four-site ring
-/// quench with the k-space TOA, is reproduced.
+/// Case L5: the golden standard of the active test profile, the four-site
+/// ring quench with the k-space TOA, is reproduced.
 #[test]
 fn l5_golden_toa_ring_quench() {
-    if is_release() {
-        // the golden standard is a quick-profile number
-        return;
-    }
     let (run, g, ser) = lattice_golden_run();
     let rows = lattice_golden_rows(&run, &g, &ser);
-    let text = fs::read_to_string(LATTICE_GOLDEN)
+    let text = fs::read_to_string(golden_path("v3-lattice-toa-ring-quench"))
         .expect("the golden standard is missing: run write_golden_toa_ring_quench");
     let expected: Vec<Vec<f64>> = text
         .lines()
@@ -410,13 +400,13 @@ fn l5_golden_toa_ring_quench() {
     assert!(worst <= 1e-12, "golden standard: {worst:.3e}");
 }
 
-/// Writes the golden standard of the quick profile for the lattice
+/// Writes the golden standard of the active test profile for the lattice
 /// (ignored; the file is updated only with the consent of the user).
 #[test]
 #[ignore]
 fn write_golden_toa_ring_quench() {
     let (run, g, ser) = lattice_golden_run();
-    let path = PathBuf::from(LATTICE_GOLDEN);
+    let path = golden_path("v3-lattice-toa-ring-quench");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     write_table(
         &path,
@@ -425,12 +415,6 @@ fn write_golden_toa_ring_quench() {
     )
     .unwrap();
 }
-
-/// The golden standard of the quick profile.
-const GOLDEN: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/golden/v2-toa-dimer-quench.txt"
-);
 
 /// The directory of the approximation-error tables.
 const ERROR_DIR: &str = concat!(
@@ -939,12 +923,14 @@ fn conservation_after_the_quench() {
     }
 }
 
-/// Case E (report only): the approximation-error tables of TOA for the
+/// Case E: the approximation-error tables of TOA for the
 /// two-site Hubbard quench and the Hubbard atom quench against the exact
 /// real-time evolution, and the equilibrium dimer at half filling against
 /// the exact thermal state as a function of `U`. The grid is fixed (the
 /// quick profile, the solver order 4) so that the tables do not depend on
-/// the active profile.
+/// the active profile. The largest errors are asserted at 1.5 times the
+/// documented values (`docs/acceptance/v2-toa.md`, section 6, and
+/// `docs/acceptance/v2-flex.md`, section 4).
 #[test]
 fn approximation_error_tables() {
     fs::create_dir_all(ERROR_DIR).unwrap();
@@ -975,6 +961,7 @@ fn approximation_error_tables() {
     }
     // the equilibrium dimer at half filling as a function of U
     let mut text = String::from("# U n_approx n_exact d_approx d_exact\n");
+    let (mut worst_eq_n, mut worst_eq_d) = (0.0f64, 0.0f64);
     for u in [0.5, 1.0, 2.0, 3.0] {
         let cluster = hubbard_dimer(Coupling::constant(u), Coupling::constant(1.0));
         let run = Run::with_grid(&cluster, 4, 0.5, 4, 24, beta, HSTEP);
@@ -1005,6 +992,8 @@ fn approximation_error_tables() {
         );
         let d_approx = epot / u;
         let d_exact: f64 = (0..2).map(|i| state.double_occupancy(&model, i)).sum();
+        worst_eq_n = worst_eq_n.max((n_approx - n_exact).abs());
+        worst_eq_d = worst_eq_d.max((d_approx - d_exact).abs());
         text.push_str(&format!(
             "{u} {} {} {} {}\n",
             fmt_g17(n_approx),
@@ -1019,14 +1008,39 @@ fn approximation_error_tables() {
     )
     .unwrap();
     eprintln!("E: worst |n_approx - n_exact| over the quenches {worst:.3e}");
+    let d_quench =
+        dimer_double_occupancy_error(2.0, &|cluster, run| solve(run, cluster, Approx::Toa));
+    eprintln!("E: worst |d_approx - d_exact| of the dimer quench {d_quench:.4e}");
+    eprintln!("E: equilibrium dimer: worst |n_approx - n_exact| {worst_eq_n:.4e}");
+    eprintln!("E: equilibrium dimer: worst |d_approx - d_exact| {worst_eq_d:.4e}");
+    // the documented values: the site densities of the quenches (`1.2e-6`),
+    // the double occupancy of the dimer quench (`1.35e-2`), the density
+    // (`0.0059`) and the double occupancy (`0.0782`) of the equilibrium table;
+    // the grid is fixed, so the thresholds hold in both profiles
+    assert!(
+        worst <= 1.5 * 1.2e-6,
+        "site density of the quenches: {worst:.3e}"
+    );
+    assert!(
+        d_quench <= 1.5 * 1.35e-2,
+        "double occupancy of the dimer quench: {d_quench:.4e}"
+    );
+    assert!(
+        worst_eq_n <= 1.5 * 0.0059,
+        "density of the equilibrium dimer: {worst_eq_n:.4e}"
+    );
+    assert!(
+        worst_eq_d <= 1.5 * 0.0782,
+        "double occupancy of the equilibrium dimer: {worst_eq_d:.4e}"
+    );
 }
 
 /// The golden rows of the two-site chain quench at the solver order 4 on
-/// the grid of the quick profile: `t`, `N`, `E_kin`, `E_pot`, `E_tot`,
+/// the grid of the active test profile: `t`, `N`, `E_kin`, `E_pot`, `E_tot`,
 /// `Re G^R_00(t, 0)` and `Im G^<_00(t, t)`.
 fn golden_rows() -> Vec<Vec<f64>> {
     let cluster = quench_dimer(2.0, 1.0);
-    let run = Run::with_grid(&cluster, 4, 0.5, 20, 24, 5.0, HSTEP);
+    let run = Run::new(&cluster, 4, 0.5);
     let (g, _, s) = solve(&run, &cluster, Approx::Toa);
     let gb = g.get(K, 0);
     (0..=run.contour.nt)
@@ -1047,15 +1061,11 @@ fn golden_rows() -> Vec<Vec<f64>> {
         .collect()
 }
 
-/// Case G: the golden standard of the quick profile, the two-site chain
-/// quench with TOA, is reproduced.
+/// Case G: the golden standard of the active test profile, the two-site
+/// chain quench with TOA, is reproduced.
 #[test]
 fn golden_toa_dimer_quench() {
-    if is_release() {
-        // the golden standard is a quick-profile number
-        return;
-    }
-    let text = fs::read_to_string(GOLDEN)
+    let text = fs::read_to_string(golden_path("v2-toa-dimer-quench"))
         .expect("the golden standard is missing: run write_golden_toa_dimer_quench");
     let expected: Vec<Vec<f64>> = text
         .lines()
@@ -1079,12 +1089,12 @@ fn golden_toa_dimer_quench() {
     assert!(worst <= 1e-12, "golden standard: {worst:.3e}");
 }
 
-/// Writes the golden standard of the quick profile (ignored; the file is
+/// Writes the golden standard of the active test profile (ignored; the file is
 /// updated only with the consent of the user).
 #[test]
 #[ignore]
 fn write_golden_toa_dimer_quench() {
-    let path = PathBuf::from(GOLDEN);
+    let path = golden_path("v2-toa-dimer-quench");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     write_table(
         &path,
@@ -1092,14 +1102,6 @@ fn write_golden_toa_dimer_quench() {
         &golden_rows(),
     )
     .unwrap();
-}
-
-/// The run of the golden case converges in the release profile too.
-#[test]
-fn golden_toa_dimer_quench_converges() {
-    let cluster = quench_dimer(2.0, 1.0);
-    let run = Run::new(&cluster, 4, 0.5);
-    let _ = solve(&run, &cluster, Approx::Toa);
 }
 
 /// Case L6: one start entry of the k-space TOA is complete. The rung of

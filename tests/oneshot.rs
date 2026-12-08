@@ -22,7 +22,6 @@
 mod util;
 
 use std::fs;
-use std::path::PathBuf;
 
 use kadanoffbaym::complex::Complex;
 
@@ -38,14 +37,8 @@ use feynman::sigma::{
 };
 
 use crate::util::{
-    HSTEP, LatticeRun, Run, holstein, is_release, max_abs_difference, ring, ring_cluster,
+    HSTEP, LatticeRun, Run, golden_path, grid, holstein, max_abs_difference, ring, ring_cluster,
 };
-
-/// The golden standard of the one-shot second Born on the ring.
-const GOLDEN: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/golden/p13-oneshot-2b-ring-quench.txt"
-);
 
 /// The grid of the comparison cases: six steps, the solver order 2,
 /// `ntau = 12`.
@@ -538,11 +531,11 @@ fn s7_hubbard_holstein() {
 
 /// The golden run: the ring of `N = 4` k points at `mu = 1`, the quench
 /// `U: 0.5 -> 1`, the one-shot second Born, the solver order 4 on the
-/// quick grid.
+/// grid of the active test profile.
 fn golden_run() -> (Lattice, GreenSet) {
     let lattice = ring(4, -1.0, u_quench(1.0), 1.0);
-    let run = LatticeRun::with_grid(&lattice, 4, 0.5, 20, 24, 5.0, HSTEP);
-    let mut approx = KPointSecondBorn::new(&lattice, 20, HSTEP);
+    let run = LatticeRun::new(&lattice, 4, 0.5);
+    let mut approx = KPointSecondBorn::new(&lattice, run.contour.nt, HSTEP);
     let (_, g, _) = one_shot(&mut approx, &run.ctx(), || run.greens());
     (lattice, g)
 }
@@ -551,7 +544,7 @@ fn golden_run() -> (Lattice, GreenSet) {
 /// the first k point and spin per step.
 fn golden_rows(lattice: &Lattice, g: &GreenSet) -> Vec<Vec<f64>> {
     let gb = g.get(KPointIdx(0), 0);
-    (0..=20)
+    (0..=grid().nt)
         .map(|t| {
             let gret = gb.ret.block(gb.ret.idx(t, 0))[0].re;
             let gless = gb.less.block(gb.less.idx(t, t))[0].im;
@@ -565,16 +558,13 @@ fn golden_rows(lattice: &Lattice, g: &GreenSet) -> Vec<Vec<f64>> {
         .collect()
 }
 
-/// Case S8: the golden standard of the one-shot second Born is
-/// reproduced (a quick-profile number).
+/// Case S8: the golden standard of the one-shot second Born of the active
+/// test profile is reproduced.
 #[test]
 fn s8_golden_oneshot_2b_ring_quench() {
-    if is_release() {
-        return;
-    }
     let (lattice, g) = golden_run();
     let rows = golden_rows(&lattice, &g);
-    let text = fs::read_to_string(GOLDEN)
+    let text = fs::read_to_string(golden_path("p13-oneshot-2b-ring-quench"))
         .expect("the golden standard is missing: run write_golden_oneshot_2b_ring_quench");
     let expected: Vec<Vec<f64>> = text
         .lines()
@@ -597,13 +587,13 @@ fn s8_golden_oneshot_2b_ring_quench() {
     assert!(worst <= 1e-12, "golden standard: {worst:.3e}");
 }
 
-/// Writes the golden standard of the quick profile (ignored; the file is
+/// Writes the golden standard of the active test profile (ignored; the file is
 /// updated only with the consent of the user).
 #[test]
 #[ignore]
 fn write_golden_oneshot_2b_ring_quench() {
     let (lattice, g) = golden_run();
-    let path = PathBuf::from(GOLDEN);
+    let path = golden_path("p13-oneshot-2b-ring-quench");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     write_table(
         &path,

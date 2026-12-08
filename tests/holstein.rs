@@ -18,7 +18,7 @@
 //! pairing of the electron line with the phonon mode on a lattice
 //! without inversion symmetry H19 and H20), the dispersive modes, the
 //! one-electron atom and the golden standard
-//! `tests/golden/p12-migdal-ring-quench.txt`, written by
+//! `tests/golden/p12-migdal-ring-quench.txt` (and `-release.txt`), written by
 //! `write_golden_migdal_ring_quench` (ignored).
 
 // the shared helpers of `util` are used in full by the other test binaries
@@ -55,11 +55,11 @@ use feynman::kernels::{bubble1_step, bubble2_lines_step, clear_step};
 
 use feynman::ed::{eigh_symmetric, thermal_values, values_at};
 
-use crate::util::{HSTEP, LatticeRun, PhononSeries};
+use crate::util::{Grid, HSTEP, LatticeRun, PhononSeries};
 
 use crate::util::{
-    fixed, fourier_to_cluster_general, holstein, is_release, max_abs_difference, phonon_scratch,
-    phonon_series, ring,
+    fixed, fourier_to_cluster_general, golden_path, grid, holstein, is_release, max_abs_difference,
+    phonon_scratch, phonon_series, ring,
 };
 
 /// The solver order of the conservation cases: 2 in the quick profile,
@@ -700,16 +700,12 @@ fn h7_dispersive_modes_are_stationary() {
     assert!((n_ph - nb).abs() <= tol_m, "Matsubara slot: {n_ph:.9}");
 }
 
-/// The golden standard of the quick profile.
-const GOLDEN: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/golden/p12-migdal-ring-quench.txt"
-);
-
 /// The golden run: the ring of `N = 4` at `mu = 1` on the quench
-/// `g: 0.2 -> 0.4`, Migdal, the solver order 4 on the quick grid.
+/// `g: 0.2 -> 0.4`, Migdal, the solver order 4 on the grid of the active
+/// test profile.
 fn golden_run() -> PhononSeries {
     let drive = Coupling::driven(0.2, 0.4, Drive::step(0.0));
+    let Grid { nt, ntau, beta } = grid();
     migdal_run(
         4,
         -1.0,
@@ -718,9 +714,9 @@ fn golden_run() -> PhononSeries {
         vec![drive; 4],
         vec![1.0; 4],
         4,
-        20,
-        24,
-        5.0,
+        nt,
+        ntau,
+        beta,
     )
     .2
 }
@@ -743,16 +739,12 @@ fn golden_rows(s: &PhononSeries) -> Vec<Vec<f64>> {
         .collect()
 }
 
-/// Case H8: the golden standard of the quick profile, the four-site ring
-/// quench of the Migdal approximation, is reproduced.
+/// Case H8: the golden standard of the active test profile, the four-site
+/// ring quench of the Migdal approximation, is reproduced.
 #[test]
 fn h8_golden_migdal_ring_quench() {
     let rows = golden_rows(&golden_run());
-    if is_release() {
-        // the golden standard is a quick-profile number
-        return;
-    }
-    let text = fs::read_to_string(GOLDEN)
+    let text = fs::read_to_string(golden_path("p12-migdal-ring-quench"))
         .expect("the golden standard is missing: run write_golden_migdal_ring_quench");
     let expected: Vec<Vec<f64>> = text
         .lines()
@@ -775,12 +767,12 @@ fn h8_golden_migdal_ring_quench() {
     assert!(worst <= 1e-12, "golden standard: {worst:.3e}");
 }
 
-/// Writes the golden standard of the quick profile (ignored; the file is
+/// Writes the golden standard of the active test profile (ignored; the file is
 /// updated only with the consent of the user).
 #[test]
 #[ignore]
 fn write_golden_migdal_ring_quench() {
-    let path = PathBuf::from(GOLDEN);
+    let path = golden_path("p12-migdal-ring-quench");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     write_table(
         &path,

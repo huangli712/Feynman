@@ -10,8 +10,8 @@
 //! section 8): F1 the k-space FLEX against the real-space cluster FLEX
 //! after the Fourier transform on the rings, F2 the free solution at
 //! `U = 0`, F3 the conservation after a quench, F4 the golden standard of
-//! the quick profile `tests/golden/v3-lattice-flex-ring-quench.txt`,
-//! written by `write_golden_lattice_flex_ring_quench` (ignored).
+//! the active test profile `tests/golden/v3-lattice-flex-ring-quench.txt`
+//! (and `-release.txt`), written by `write_golden_lattice_flex_ring_quench` (ignored).
 
 // the shared helpers of `util` are used in full by the other test binaries
 #![allow(dead_code, unused_imports)]
@@ -19,7 +19,6 @@
 mod util;
 
 use std::fs;
-use std::path::PathBuf;
 
 use kadanoffbaym::types::ContourGreen;
 
@@ -37,7 +36,7 @@ use feynman::sigma::{Flex, KPointFlex, SelfEnergy};
 use util::{EnergySeries, HSTEP, K, LatticeRun, ZeroSelfEnergy};
 
 use util::{
-    cluster_run, dense_difference, energy_series, fourier_to_cluster, is_release,
+    cluster_run, dense_difference, energy_series, fourier_to_cluster, golden_path, is_release,
     max_abs_difference, ring, ring_cluster,
 };
 
@@ -160,18 +159,12 @@ fn f3_conservation_after_the_quench() {
     assert!(de <= tol_e, "FLEX: |dE|/N {de:.3e}");
 }
 
-/// The golden standard of the quick profile.
-const GOLDEN: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/golden/v3-lattice-flex-ring-quench.txt"
-);
-
 /// The golden run: the ring of `N = 4` on the quench `U: 0 -> 2`, FLEX,
-/// the solver order 4 on the quick grid; the run, `G`, `Sigma`, the
-/// series and the approximation.
+/// the solver order 4 on the grid of the active test profile; the run, `G`,
+/// `Sigma`, the series and the approximation.
 fn golden_run() -> (LatticeRun, GreenSet, GreenSet, EnergySeries, KPointFlex) {
     let lattice = ring(4, -1.0, quench_u(), 1.0);
-    let run = LatticeRun::with_grid(&lattice, 4, 0.5, 20, 24, 5.0, HSTEP);
+    let run = LatticeRun::new(&lattice, 4, 0.5);
     let mut flex = KPointFlex::new(&lattice, run.contour.nt, HSTEP);
     let (g, s) = run.solve(&mut flex);
     let ser = energy_series(&run, &g, &s, &|t, k, spin| {
@@ -202,17 +195,13 @@ fn golden_rows(run: &LatticeRun, g: &GreenSet, s: &EnergySeries) -> Vec<Vec<f64>
     rows
 }
 
-/// Case F4: the golden standard of the quick profile, the four-site ring
-/// quench with FLEX, is reproduced.
+/// Case F4: the golden standard of the active test profile, the four-site
+/// ring quench with FLEX, is reproduced.
 #[test]
 fn f4_golden_flex_ring_quench() {
     let (run, g, _, ser, _) = golden_run();
     let rows = golden_rows(&run, &g, &ser);
-    if is_release() {
-        // the golden standard is a quick-profile number
-        return;
-    }
-    let text = fs::read_to_string(GOLDEN)
+    let text = fs::read_to_string(golden_path("v3-lattice-flex-ring-quench"))
         .expect("the golden standard is missing: run write_golden_lattice_flex_ring_quench");
     let expected: Vec<Vec<f64>> = text
         .lines()
@@ -235,13 +224,13 @@ fn f4_golden_flex_ring_quench() {
     assert!(worst <= 1e-12, "golden standard: {worst:.3e}");
 }
 
-/// Writes the golden standard of the quick profile (ignored; the file is
+/// Writes the golden standard of the active test profile (ignored; the file is
 /// updated only with the consent of the user).
 #[test]
 #[ignore]
 fn write_golden_lattice_flex_ring_quench() {
     let (run, g, _, ser, _) = golden_run();
-    let path = PathBuf::from(GOLDEN);
+    let path = golden_path("v3-lattice-flex-ring-quench");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     write_table(
         &path,

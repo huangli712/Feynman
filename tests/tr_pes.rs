@@ -116,7 +116,7 @@ fn probe_mean(momentum: &[Vec<f64>], nk: usize, t: i64, window: i64, k: usize) -
 fn p1_free_ring_is_the_occupied_kernel() {
     let dir = run_into(Model::Lattice, FREE_RING, "p1-free-ring");
     let text = fs::read_to_string(dir.join("tr_pes.txt")).unwrap();
-    assert_eq!(text.lines().next(), Some("# t k omega I"));
+    assert_eq!(text.lines().next(), Some("# t k orb omega I"));
     let rows = read_table(&dir.join("tr_pes.txt"));
     assert_eq!(rows.len(), 2 * 256);
     let domega = 2.0 * PI / (256.0 * 0.05);
@@ -128,22 +128,22 @@ fn p1_free_ring_is_the_occupied_kernel() {
         assert!(
             block
                 .iter()
-                .all(|r| r[0] == 2.5 && r[1] == k as f64 && r.len() == 4)
+                .all(|r| r[0] == 2.5 && r[1] == k as f64 && r.len() == 5)
         );
         // the ascending axis, one spacing apart
-        assert!(block.windows(2).all(|w| w[0][2] < w[1][2]));
+        assert!(block.windows(2).all(|w| w[0][3] < w[1][3]));
         let mut peak = (f64::NAN, f64::NEG_INFINITY);
         for (p, row) in block.iter().enumerate() {
             assert!(
-                (row[2] - domega * (p as f64 - 127.0)).abs() <= 1e-12,
+                (row[3] - domega * (p as f64 - 127.0)).abs() <= 1e-12,
                 "{}",
-                row[2]
+                row[3]
             );
-            let expected = 2.0 * f(pole) * kernel(row[2] - pole, 20, 0.05);
-            worst = worst.max((row[3] - expected).abs());
-            assert!(row[3] >= -1e-15, "{}", row[3]);
-            if row[3] > peak.1 {
-                peak = (row[2], row[3]);
+            let expected = 2.0 * f(pole) * kernel(row[3] - pole, 20, 0.05);
+            worst = worst.max((row[4] - expected).abs());
+            assert!(row[4] >= -1e-15, "{}", row[4]);
+            if row[4] > peak.1 {
+                peak = (row[3], row[4]);
             }
         }
         eprintln!(
@@ -176,7 +176,7 @@ fn p2_integral_is_the_probe_weighted_occupation() {
     for k in 0..2 {
         let integral: f64 = rows[256 * k..256 * (k + 1)]
             .iter()
-            .map(|r| r[3] * domega)
+            .map(|r| r[4] * domega)
             .sum();
         let mean = probe_mean(&momentum, 2, 50, 20, k);
         let now = n_k(&momentum, 2, 50, k);
@@ -220,7 +220,7 @@ fn p3_quenched_ring_keeps_the_sum_rule() {
     for (n, &k) in selected.iter().enumerate() {
         let block = &rows[64 * n..64 * (n + 1)];
         assert!(block.iter().all(|r| r[1] == k as f64 && r[0] == 0.5));
-        let integral: f64 = block.iter().map(|r| r[3] * domega).sum();
+        let integral: f64 = block.iter().map(|r| r[4] * domega).sum();
         let mean = probe_mean(&momentum, 16, 10, 4, k);
         let now = n_k(&momentum, 16, 10, k);
         worst = worst.max((integral - mean).abs());

@@ -146,6 +146,8 @@ impl Run {
             step_max_iter: 200,
             step_mix: 1.0,
             residual_tol: 1e-10,
+            residual_stride: 1,
+            step_anderson: 0,
         };
         Run {
             contour,

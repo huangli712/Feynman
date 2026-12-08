@@ -26,8 +26,10 @@
 //! *Remarks* : *Cost*
 //!
 //! Every table of case K1 and T1 runs the self-consistent Matsubara loop
-//! at four couplings on a grid of `48` Matsubara points; the cases take
-//! about a minute together.
+//! at four couplings on a grid of `48` Matsubara points. Case T1 is split
+//! into tests of at most two tables per approximation: the longest one, the
+//! contraction of the FLEX residual, takes about `50 s`; the suite takes
+//! about a minute when the tests run in parallel.
 
 // the shared helpers of `util` are used in full by the other test binaries
 #![allow(dead_code, unused_imports)]
@@ -412,75 +414,109 @@ fn k1_second_order_content_of_the_chains() {
     }
 }
 
+/// The third-order residual of the approximations (next to the second
+/// Born) on the atom at the base `l0` of the set, with the assertions of
+/// case T1 at one base: the distance to the exact state scales as the
+/// fourth power of the couplings and the residual is a fraction of the
+/// third-order signal. Returns the residual of every approximation.
+fn t1_at_base(set: &Set, l0: f64, free: &[f64], approxs: &[Approx]) -> Vec<f64> {
+    let mut all = vec![Approx::Born];
+    all.extend_from_slice(approxs);
+    let t = tables(set, l0, 4, &all);
+    let e3 = third_order(&t[0], free);
+    let signal = norm(&difference(&e3, &third_order(&t[1], free)));
+    eprintln!(
+        "T1: {} l0 {l0}: |ED - 2B| third order {signal:.3e}",
+        set.name
+    );
+    let mut residual = Vec::new();
+    for (k, a) in approxs.iter().enumerate() {
+        let (d, e) = distances(&t[k + 2], &t[0]);
+        let r = norm(&difference(&e3, &third_order(&t[k + 2], free)));
+        eprintln!(
+            "T1: {} l0 {l0}: |{} - ED| {:.3e} {:.3e} {:.3e} {:.3e}, exponents {:.2} {:.2} {:.2}, third-order residual {r:.3e}",
+            set.name,
+            a.name(),
+            d[0],
+            d[1],
+            d[2],
+            d[3],
+            e[0],
+            e[1],
+            e[2]
+        );
+        assert!(
+            *e.last().expect("exponents") >= 3.7,
+            "{} l0 {l0}: {} is not exact through the third order",
+            set.name,
+            a.name()
+        );
+        assert!(
+            r <= 0.6 * signal,
+            "{}: the residual {r:.3e} is not a fraction of the signal {signal:.3e}",
+            a.name()
+        );
+        residual.push(r);
+    }
+    residual
+}
+
 /// Case T1: the third-order error against ED on the three sets of
 /// couplings. The distance of TOA and FLEX to the exact state scales as
-/// the fourth power of the couplings, the third-order residual shrinks
-/// with the base, and the weight `- 1` of the second Born entry, the one
-/// of the Hubbard approximations, leaves a second-order error.
+/// the fourth power of the couplings and the third-order residual is a
+/// fraction of the signal, at every set and base: the two bases of the
+/// Kanamori ratios are asserted inside the two contraction tests below,
+/// the other two sets here. This test is the density-density vertex
+/// (`J = 0`).
 #[test]
-fn t1_third_order_matches_the_exact_atom() {
+fn t1_density_density_u1() {
     let free = exact_atom(0.0, 0.0, 0.0);
-    let approxs = [Approx::Born, Approx::Toa(-2.0), Approx::Flex];
-    for (i, set) in SETS.iter().enumerate() {
-        let bases: &[f64] = if i == 0 { &[1.0, 0.5] } else { &[1.0] };
-        // the third-order residual of TOA and FLEX and the signal, at every base
-        let mut residual = [[0.0f64; 2]; 2];
-        let mut signal = [0.0f64; 2];
-        for (b, l0) in bases.iter().enumerate() {
-            let t = tables(set, *l0, 4, &approxs);
-            let e3 = third_order(&t[0], &free);
-            signal[b] = norm(&difference(&e3, &third_order(&t[1], &free)));
-            eprintln!(
-                "T1: {} l0 {l0}: |ED - 2B| third order {:.3e}",
-                set.name, signal[b]
-            );
-            for (k, r) in residual.iter_mut().enumerate() {
-                let (d, e) = distances(&t[k + 2], &t[0]);
-                r[b] = norm(&difference(&e3, &third_order(&t[k + 2], &free)));
-                eprintln!(
-                    "T1: {} l0 {l0}: |{} - ED| {:.3e} {:.3e} {:.3e} {:.3e}, exponents {:.2} {:.2} {:.2}, third-order residual {:.3e}",
-                    set.name,
-                    approxs[k + 1].name(),
-                    d[0],
-                    d[1],
-                    d[2],
-                    d[3],
-                    e[0],
-                    e[1],
-                    e[2],
-                    r[b]
-                );
-                assert!(
-                    *e.last().expect("exponents") >= 3.7,
-                    "{} l0 {l0}: {} is not exact through the third order",
-                    set.name,
-                    approxs[k + 1].name()
-                );
-            }
-        }
-        for (k, r) in residual.iter().enumerate() {
-            for b in 0..bases.len() {
-                assert!(
-                    r[b] <= 0.6 * signal[b],
-                    "{}: the residual {:.3e} is not a fraction of the signal {:.3e}",
-                    approxs[k + 1].name(),
-                    r[b],
-                    signal[b]
-                );
-            }
-            if i == 0 {
-                assert!(
-                    r[1] <= r[0] / 12.0,
-                    "{}: the residual does not shrink with the base: {} {}",
-                    approxs[k + 1].name(),
-                    r[0],
-                    r[1]
-                );
-            }
-        }
-    }
+    let approxs = [Approx::Toa(-2.0), Approx::Flex];
+    t1_at_base(&SETS[1], 1.0, &free, &approxs);
+}
 
-    // the weight of the Hubbard approximations leaves a second-order error
+/// Case T1 on the on-site `U` alone (`U' = J = 0`).
+#[test]
+fn t1_u_alone_u1() {
+    let free = exact_atom(0.0, 0.0, 0.0);
+    let approxs = [Approx::Toa(-2.0), Approx::Flex];
+    t1_at_base(&SETS[2], 1.0, &free, &approxs);
+}
+
+/// Case T1 (the contraction): the third-order residual of TOA shrinks
+/// with the base.
+#[test]
+fn t1_toa_residual_shrinks_with_the_base() {
+    let free = exact_atom(0.0, 0.0, 0.0);
+    let approxs = [Approx::Toa(-2.0)];
+    let r0 = t1_at_base(&SETS[0], 1.0, &free, &approxs)[0];
+    let r1 = t1_at_base(&SETS[0], 0.5, &free, &approxs)[0];
+    eprintln!("T1: TOA residual {r0:.3e} at U0, {r1:.3e} at U0 / 2");
+    assert!(
+        r1 <= r0 / 12.0,
+        "TOA: the residual does not shrink with the base: {r0} {r1}"
+    );
+}
+
+/// Case T1 (the contraction): the third-order residual of FLEX shrinks
+/// with the base.
+#[test]
+fn t1_flex_residual_shrinks_with_the_base() {
+    let free = exact_atom(0.0, 0.0, 0.0);
+    let approxs = [Approx::Flex];
+    let r0 = t1_at_base(&SETS[0], 1.0, &free, &approxs)[0];
+    let r1 = t1_at_base(&SETS[0], 0.5, &free, &approxs)[0];
+    eprintln!("T1: FLEX residual {r0:.3e} at U0, {r1:.3e} at U0 / 2");
+    assert!(
+        r1 <= r0 / 12.0,
+        "FLEX: the residual does not shrink with the base: {r0} {r1}"
+    );
+}
+
+/// Case T1: the weight `- 1` of the second Born entry, the one of the
+/// Hubbard approximations, leaves a second-order error.
+#[test]
+fn t1_weight_minus_one() {
     let t = tables(&KANAMORI, 1.0, 4, &[Approx::Toa(-1.0)]);
     let (_, e) = distances(&t[1], &t[0]);
     eprintln!(

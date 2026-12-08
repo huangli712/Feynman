@@ -30,12 +30,13 @@ use feynman::sigma::{HartreeFock, KPointMigdal, SecondBorn};
 
 use kadanoffbaym::observables::density_matrix;
 
-use crate::util::{HSTEP, LatticeRun, Run, holstein, is_release, ring};
+use crate::util::{HSTEP, LatticeRun, Run, holstein, ring};
 
 /// The index of the only k point of a cluster.
 const K: KPointIdx = KPointIdx(0);
 
-/// The golden standards of the quick profile.
+/// The golden standards (the spectrum grid is the same in both test
+/// profiles).
 const GOLDEN_DIMER: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/golden/p14-spectrum-dimer.txt"
@@ -283,12 +284,10 @@ fn phonon_spectrum() -> Spectrum {
 }
 
 /// Case S3: the golden standards of the spectrum of the free dimer of S2
-/// and of the Migdal phonon are reproduced (quick-profile numbers).
+/// and of the Migdal phonon are reproduced (the spectrum grid is the same
+/// in both test profiles).
 #[test]
 fn s3_golden_spectra() {
-    if is_release() {
-        return;
-    }
     let cluster = dimer(
         vec![Coupling::constant(0.0); 2],
         Coupling::constant(2.0),
@@ -408,8 +407,9 @@ fn s4_bond_current_free_dimer() {
     assert!(worst_exact <= 1e-4, "{worst_exact:.3e}");
 }
 
-/// Case S5: the dimer at `U = 2`: the continuity equation of the run;
-/// the error curve against the exact density difference (report).
+/// Case S5: the dimer at `U = 2`: the continuity equation of the run; the
+/// error against the exact density difference is asserted at 1.5 times the
+/// documented value, its curve is written for the report.
 #[test]
 fn s5_bond_current_correlated_dimer() {
     let (worst_run, worst_exact) = bond_case(2.0, "dimer-eps-quench-u2");
@@ -420,6 +420,8 @@ fn s5_bond_current_correlated_dimer() {
     // error of the correlated propagation; the approximation error of the
     // second Born against the exact evolution)
     assert!(worst_run <= 2e-5, "{worst_run:.3e}");
+    // measured: 4.059e-2 in both profiles (docs/acceptance/p14-cases.md, S5)
+    assert!(worst_exact <= 1.5 * 4.059e-2, "{worst_exact:.3e}");
 }
 
 /// Writes the golden standards (ignored; the files are updated only with

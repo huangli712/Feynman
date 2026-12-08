@@ -73,7 +73,7 @@ fn largest_parts(dir: &Path) -> (f64, f64) {
     read_table(&dir.join("self_energy.txt"))
         .iter()
         .fold((0.0f64, 0.0f64), |(re, im), row| {
-            (re.max(row[3].abs()), im.max(row[4].abs()))
+            (re.max(row[4].abs()), im.max(row[5].abs()))
         })
 }
 
@@ -87,19 +87,19 @@ fn w1_1_zero_spectrum_without_interactions() {
         "[lattice]\nnk = [2]\nhopping = [{{ oi = 0, oj = 0, r = [1], t = -1.0 }}]\n\
          mu = 0.5\n{SOLVER}[observables]\nlist = [\"self_energy\", \"quasiparticle\"]\n\
          [observables.self_energy]\n{PROBE}\
-         [observables.quasiparticle]\nt = 10\nwindow = 8\nnfft = 128\n"
+         [observables.quasiparticle]\nt = [10]\nwindow = 8\nnfft = 128\n"
     );
     let dir = run_into(Model::Lattice, &lattice, "w1-1-free-lattice");
     let text = fs::read_to_string(dir.join("self_energy.txt")).unwrap();
-    assert_eq!(text.lines().next(), Some("# t k omega ReSigma ImSigma"));
+    assert_eq!(text.lines().next(), Some("# t k orb omega ReSigma ImSigma"));
     let parts = largest_parts(&dir);
     let rows = read_table(&dir.join("quasiparticle.txt"));
     let (mut re, mut im) = (0.0f64, 0.0f64);
     let mut weight = 0.0f64;
     for row in &rows {
-        re = re.max(row[4].abs());
-        im = im.max(row[5].abs());
-        weight = weight.max((row[3] - 1.0).abs());
+        re = re.max(row[5].abs());
+        im = im.max(row[6].abs());
+        weight = weight.max((row[4] - 1.0).abs());
     }
     eprintln!(
         "W1-1: free lattice |ReSigma| {}, |ImSigma| {} ({} spectrum rows); quasiparticle rows {}, |ReSigma| {re}, |ImSigma| {im}, |Z - 1| {weight:.3e}",
@@ -165,13 +165,13 @@ fn w1_2_hartree_fock_blocks_with_a_bond() {
     };
     let (mut worst, mut imaginary) = (0.0f64, 0.0f64);
     for row in &spectrum {
-        assert_eq!(row.len(), 5);
+        assert_eq!(row.len(), 6);
         assert_eq!(row[0], 0.5);
         let k = row[1] as usize;
         let expected = 0.5 * (block(k, 0) + block(k, 1));
-        worst = worst.max((row[3] - expected).abs());
-        imaginary = imaginary.max(row[4].abs());
-        if row[2] == 0.0 {
+        worst = worst.max((row[4] - expected).abs());
+        imaginary = imaginary.max(row[5].abs());
+        if row[3] == 0.0 {
             eprintln!(
                 "W1-2: k {k}: Sigma^HF {} against the Hartree-Fock formula {expected:.15}",
                 row[3]
@@ -237,12 +237,12 @@ fn w1_3_migdal_spectrum_is_the_transform_plus_the_field() {
             let rows: Vec<&Vec<f64>> = spectrum.iter().filter(|r| r[1] == k as f64).collect();
             assert_eq!(rows.len(), nfft);
             for (p, omega) in frequencies(nfft, hstep).into_iter().enumerate() {
-                assert_eq!(rows[p][2], omega);
+                assert_eq!(rows[p][3], omega);
                 let value = dynamic[p].get(0, 0);
                 worst = worst
-                    .max((rows[p][3] - field - value.re).abs())
-                    .max((rows[p][4] - value.im).abs());
-                field_part = field_part.max((rows[p][3] - value.re).abs());
+                    .max((rows[p][4] - field - value.re).abs())
+                    .max((rows[p][5] - value.im).abs());
+                field_part = field_part.max((rows[p][4] - value.re).abs());
             }
         }
     }
@@ -266,7 +266,7 @@ fn w1_4_quasiparticle_rows_match_the_spectrum() {
         "[lattice]\nnk = [4]\nhopping = [{{ oi = 0, oj = 0, r = [1], t = -1.0 }}]\n\
          u = [1.0]\nmu = 0.5\napproximation = \"2b\"\n{SOLVER}[observables]\n\
          list = [\"self_energy\", \"quasiparticle\"]\n[observables.self_energy]\n{PROBE}\
-         [observables.quasiparticle]\nt = 10\nwindow = 8\nnfft = 128\n"
+         [observables.quasiparticle]\nt = [10]\nwindow = 8\nnfft = 128\n"
     );
     let dir = run_into(Model::Lattice, &text, "w1-4-born-ring");
     let spectrum = read_table(&dir.join("self_energy.txt"));
@@ -274,14 +274,14 @@ fn w1_4_quasiparticle_rows_match_the_spectrum() {
     assert_eq!(quasiparticle.len(), 4 * 2);
     let (mut value, mut weight) = (0.0f64, 0.0f64);
     for row in &quasiparticle {
-        assert_eq!(row.len(), 6);
+        assert_eq!(row.len(), 7);
         assert_eq!(row[0], 0.5);
         let k = row[1] as usize;
         let of_k: Vec<&Vec<f64>> = spectrum.iter().filter(|r| r[1] == k as f64).collect();
         assert_eq!(of_k.len(), 128);
         // the frequency of the peak: the row of the spectrum whose
         // self-energy is the one of the quasiparticle row
-        let distance = |r: &Vec<f64>| (r[3] - row[4]).abs() + (r[4] - row[5]).abs();
+        let distance = |r: &Vec<f64>| (r[4] - row[5]).abs() + (r[5] - row[6]).abs();
         let (p, _) = of_k
             .iter()
             .enumerate()
@@ -290,11 +290,11 @@ fn w1_4_quasiparticle_rows_match_the_spectrum() {
         value = value.max(distance(of_k[p]));
         // Z from the centered difference of the spectrum at the peak
         let (lo, hi) = (p.saturating_sub(1), (p + 1).min(of_k.len() - 1));
-        let derivative = (of_k[hi][3] - of_k[lo][3]) / (of_k[hi][2] - of_k[lo][2]);
-        weight = weight.max((1.0 / (1.0 - derivative) - row[3]).abs());
+        let derivative = (of_k[hi][4] - of_k[lo][4]) / (of_k[hi][3] - of_k[lo][3]);
+        weight = weight.max((1.0 / (1.0 - derivative) - row[4]).abs());
         eprintln!(
             "W1-4: k {k}, spin {}: peak at omega {}: Z {}, ReSigma {}, ImSigma {}",
-            row[2], of_k[p][2], row[3], row[4], row[5]
+            row[3], of_k[p][3], row[4], row[5], row[6]
         );
     }
     eprintln!(
@@ -315,7 +315,7 @@ fn w1_5_cluster_rows_carry_the_hartree_field() {
         "[cluster]\nsites = 2\nhopping = [{{ i = 0, j = 1, t = 1.0 }}]\n\
          u = [1.0, 1.0]\nmu = 1.0\n{SOLVER}[observables]\n\
          list = [\"quasiparticle\"]\n[observables.quasiparticle]\n\
-         t = 10\nwindow = 8\nnfft = 128\n"
+         t = [10]\nwindow = 8\nnfft = 128\n"
     );
     let dir = run_into(Model::Cluster, &text, "w1-5-hf-dimer");
     let quasiparticle = read_table(&dir.join("quasiparticle.txt"));

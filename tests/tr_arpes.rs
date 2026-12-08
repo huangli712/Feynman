@@ -85,7 +85,7 @@ fn peak(rows: &[Vec<f64>], k: f64) -> (f64, f64) {
     rows.iter()
         .filter(|r| r[1] == k)
         .fold((f64::NAN, f64::NEG_INFINITY), |best, r| {
-            if r[3] > best.1 { (r[2], r[3]) } else { best }
+            if r[4] > best.1 { (r[3], r[4]) } else { best }
         })
 }
 
@@ -109,7 +109,7 @@ fn s5_1_free_peaks_and_the_sum_rule() {
         let sum: f64 = rows
             .iter()
             .filter(|r| r[1] == k)
-            .map(|r| r[3] * DOMEGA)
+            .map(|r| r[4] * DOMEGA)
             .sum();
         eprintln!("S5-1: k {k}: peak {omega:.4} (eps_k - mu {eps}), sum rule {sum:.6}");
         assert!((omega - eps).abs() <= DOMEGA, "{omega}");
@@ -190,9 +190,9 @@ fn s7_sidebands_of_a_periodic_drive() {
     // the frequency and the value of the largest `A` within two spacings of `omega`
     let near = |rows: &[Vec<f64>], omega: f64| -> (f64, f64) {
         rows.iter()
-            .filter(|r| (r[2] - omega).abs() <= 2.0 * DOMEGA)
+            .filter(|r| (r[3] - omega).abs() <= 2.0 * DOMEGA)
             .fold((f64::NAN, f64::NEG_INFINITY), |best, r| {
-                if r[3] > best.1 { (r[2], r[3]) } else { best }
+                if r[4] > best.1 { (r[3], r[4]) } else { best }
             })
     };
     let (center, omega) = (-1.25, PI);
@@ -208,7 +208,7 @@ fn s7_sidebands_of_a_periodic_drive() {
         lowest = lowest.min(height / main);
         highest = highest.max(background / main);
     }
-    let sum: f64 = rows.iter().map(|r| r[3] * DOMEGA).sum();
+    let sum: f64 = rows.iter().map(|r| r[4] * DOMEGA).sum();
     eprintln!(
         "S7: main peak {main_omega:.4}, sum rule {sum:.6}, replicas {lowest:.4e} and undriven {highest:.4e} of the main peak"
     );
@@ -289,8 +289,8 @@ fn s6_1_dos_t_is_the_k_sum() {
     let mut worst = 0.0f64;
     for (p, row) in dos.iter().enumerate() {
         assert_eq!(row[0], 2.5);
-        assert_eq!(row[1], spectra[p][2]);
-        let sum = 0.5 * (spectra[p][3] + spectra[256 + p][3]);
+        assert_eq!(row[1], spectra[p][3]);
+        let sum = 0.5 * (spectra[p][4] + spectra[256 + p][4]);
         worst = worst.max((row[2] - sum).abs());
     }
     eprintln!("S6-1: |A_dos - sum_k w_k A(k)| at the worst frequency: {worst:.3e}");

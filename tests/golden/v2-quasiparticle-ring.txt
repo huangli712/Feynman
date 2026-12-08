@@ -1,5 +1,5 @@
-# t k spin Z ReSigma ImSigma
-2.5 0 0 1 0 0
-2.5 0 1 1 0 0
-2.5 1 0 1 0 0
-2.5 1 1 1 0 0
+# t k orb spin Z ReSigma ImSigma
+2.5 0 0 0 1 0 0
+2.5 0 0 1 1 0 0
+2.5 1 0 0 1 0 0
+2.5 1 0 1 1 0 0

@@ -12,15 +12,16 @@
 //! against the self-consistent second Born approximation, the spin
 //! symmetry, the errors against the exact evolution in the weak-coupling
 //! range for the second Born, GW, TPP, TPH and FLEX, and the golden
-//! standard of the quick profile.
+//! standard of the active test profile.
 //!
 //! *Remarks* : *Reports*
 //!
-//! The approximation-error tables (report only) are written to
+//! The approximation-error tables are written to
 //! `docs/acceptance/approximation-error/v2/flex/` by
 //! `approximation_error_tables` and `weak_coupling_errors_against_ed`;
-//! the golden standard of the quick profile is
-//! `tests/golden/v2-flex-dimer-quench.txt`, written by
+//! the golden standards of the two test profiles are
+//! `tests/golden/v2-flex-dimer-quench.txt` and
+//! `tests/golden/v2-flex-dimer-quench-release.txt`, written by
 //! `write_golden_flex_dimer_quench` (ignored).
 
 // the shared helpers of `util` are used in full by the other test binaries
@@ -29,7 +30,7 @@
 mod util;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use kadanoffbaym::linalg::DenseMat;
 use kadanoffbaym::types::MATSUBARA;
@@ -49,15 +50,9 @@ use util::{Run, Solve, Solved, ZeroSelfEnergy};
 
 use util::{
     HSTEP, K, asymmetric_density_error, dimer_double_occupancy_error,
-    dimer_equilibrium_kinetic_error, ed_models, error_rows, grid, hubbard_atom, hubbard_dimer,
-    is_release, max_abs_difference, quench_atom, quench_dimer, site_density,
+    dimer_equilibrium_kinetic_error, ed_models, error_rows, golden_path, grid, hubbard_atom,
+    hubbard_dimer, max_abs_difference, quench_atom, quench_dimer, site_density,
 };
-
-/// The golden standard of the quick profile.
-const GOLDEN: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/golden/v2-flex-dimer-quench.txt"
-);
 
 /// The directory of the approximation-error tables.
 const ERROR_DIR: &str = concat!(
@@ -458,12 +453,13 @@ fn weak_coupling_errors_against_ed() {
     }
 }
 
-/// Case E (report only): the approximation-error tables of FLEX for the
+/// Case E: the approximation-error tables of FLEX for the
 /// two-site Hubbard quench and the Hubbard atom quench against the exact
 /// real-time evolution, and the equilibrium dimer at half filling against
 /// the exact thermal state as a function of `U`. The grid is fixed (the
 /// quick profile, the solver order 4) so that the tables do not depend on
-/// the active profile.
+/// the active profile. The largest errors are asserted at 1.5 times the
+/// documented values (`docs/acceptance/v2-flex.md`, section 4).
 #[test]
 fn approximation_error_tables() {
     fs::create_dir_all(ERROR_DIR).unwrap();
@@ -494,6 +490,7 @@ fn approximation_error_tables() {
     }
     // the equilibrium dimer at half filling as a function of U
     let mut text = String::from("# U n_approx n_exact d_approx d_exact\n");
+    let (mut worst_eq_n, mut worst_eq_d) = (0.0f64, 0.0f64);
     for u in [0.5, 1.0, 2.0, 3.0] {
         let cluster = hubbard_dimer(Coupling::constant(u), Coupling::constant(1.0));
         let run = Run::with_grid(&cluster, 4, 0.5, 4, 24, beta, HSTEP);
@@ -524,6 +521,8 @@ fn approximation_error_tables() {
         );
         let d_approx = epot / u;
         let d_exact: f64 = (0..2).map(|i| state.double_occupancy(&model, i)).sum();
+        worst_eq_n = worst_eq_n.max((n_approx - n_exact).abs());
+        worst_eq_d = worst_eq_d.max((d_approx - d_exact).abs());
         text.push_str(&format!(
             "{u} {} {} {} {}\n",
             fmt_g17(n_approx),
@@ -538,14 +537,39 @@ fn approximation_error_tables() {
     )
     .unwrap();
     eprintln!("E: worst |n_approx - n_exact| over the quenches {worst:.3e}");
+    let d_quench =
+        dimer_double_occupancy_error(2.0, &|cluster, run| solve(run, cluster, Approx::Flex));
+    eprintln!("E: worst |d_approx - d_exact| of the dimer quench {d_quench:.4e}");
+    eprintln!("E: equilibrium dimer: worst |n_approx - n_exact| {worst_eq_n:.4e}");
+    eprintln!("E: equilibrium dimer: worst |d_approx - d_exact| {worst_eq_d:.4e}");
+    // the documented values: the site densities of the quenches (`9.6e-6`),
+    // the double occupancy of the dimer quench (`6.2e-2`), the density
+    // (`0.0040`) and the double occupancy (`0.0976`) of the equilibrium table;
+    // the grid is fixed, so the thresholds hold in both profiles
+    assert!(
+        worst <= 1.5 * 9.6e-6,
+        "site density of the quenches: {worst:.3e}"
+    );
+    assert!(
+        d_quench <= 1.5 * 6.2e-2,
+        "double occupancy of the dimer quench: {d_quench:.4e}"
+    );
+    assert!(
+        worst_eq_n <= 1.5 * 0.0040,
+        "density of the equilibrium dimer: {worst_eq_n:.4e}"
+    );
+    assert!(
+        worst_eq_d <= 1.5 * 0.0976,
+        "double occupancy of the equilibrium dimer: {worst_eq_d:.4e}"
+    );
 }
 
 /// The golden rows of the two-site chain quench at the solver order 4 on
-/// the grid of the quick profile: `t`, `N`, `E_kin`, `E_pot`, `E_tot`,
+/// the grid of the active test profile: `t`, `N`, `E_kin`, `E_pot`, `E_tot`,
 /// `Re G^R_00(t, 0)` and `Im G^<_00(t, t)`.
 fn golden_rows() -> Vec<Vec<f64>> {
     let cluster = quench_dimer(2.0, 1.0);
-    let run = Run::with_grid(&cluster, 4, 0.5, 20, 24, 5.0, HSTEP);
+    let run = Run::new(&cluster, 4, 0.5);
     let (g, _, s) = solve(&run, &cluster, Approx::Flex);
     let gb = g.get(K, 0);
     (0..=run.contour.nt)
@@ -566,15 +590,11 @@ fn golden_rows() -> Vec<Vec<f64>> {
         .collect()
 }
 
-/// Case G: the golden standard of the quick profile, the two-site chain
-/// quench with FLEX, is reproduced.
+/// Case G: the golden standard of the active test profile, the two-site
+/// chain quench with FLEX, is reproduced.
 #[test]
 fn golden_flex_dimer_quench() {
-    if is_release() {
-        // the golden standard is a quick-profile number
-        return;
-    }
-    let text = fs::read_to_string(GOLDEN)
+    let text = fs::read_to_string(golden_path("v2-flex-dimer-quench"))
         .expect("the golden standard is missing: run write_golden_flex_dimer_quench");
     let expected: Vec<Vec<f64>> = text
         .lines()
@@ -598,12 +618,12 @@ fn golden_flex_dimer_quench() {
     assert!(worst <= 1e-12, "golden standard: {worst:.3e}");
 }
 
-/// Writes the golden standard of the quick profile (ignored; the file is
+/// Writes the golden standard of the active test profile (ignored; the file is
 /// updated only with the consent of the user).
 #[test]
 #[ignore]
 fn write_golden_flex_dimer_quench() {
-    let path = PathBuf::from(GOLDEN);
+    let path = golden_path("v2-flex-dimer-quench");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     write_table(
         &path,
@@ -611,12 +631,4 @@ fn write_golden_flex_dimer_quench() {
         &golden_rows(),
     )
     .unwrap();
-}
-
-/// The run of the golden case converges in the release profile too.
-#[test]
-fn golden_flex_dimer_quench_converges() {
-    let cluster = quench_dimer(2.0, 1.0);
-    let run = Run::new(&cluster, 4, 0.5);
-    let _ = solve(&run, &cluster, Approx::Flex);
 }

@@ -20,7 +20,7 @@
 //! and `U'`; case W checks the weak-coupling scaling; case E reports the
 //! approximation error curves against the exact diagonalization; case G
 //! is the golden standard of a quench of `J`,
-//! `tests/golden/p8-kanamori-atom-quench.txt`, written by
+//! `tests/golden/p8-kanamori-atom-quench.txt` (and `-release.txt`), written by
 //! `write_golden_kanamori_atom_quench` (ignored).
 //!
 //! *Remarks* : *Matsubara Loop*
@@ -39,7 +39,7 @@
 mod util;
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::Path;
 use std::time::Instant;
 
 use kadanoffbaym::complex::Complex;
@@ -58,19 +58,7 @@ use feynman::output::write_table;
 
 use util::{Run, Solved, ZeroSelfEnergy};
 
-use util::{HSTEP, K, is_release};
-
-/// The golden standard of P3 (second Born).
-const GOLDEN_2B: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/golden/p3-2b-chain-quench.txt"
-);
-
-/// The golden standard of P8 (second Born of a quench of `J`).
-const GOLDEN_KANAMORI: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/golden/p8-kanamori-atom-quench.txt"
-);
+use util::{HSTEP, K, golden_path, is_release};
 
 /// The spin-orbitals of the two orbitals in the block of the two-orbital
 /// dimer, `(site * 2 + orbital) * 2 + spin`.
@@ -171,12 +159,6 @@ fn atom_quench() -> Cluster {
 /// profile, with `mix = 0.5`.
 fn kanamori_run(cluster: &Cluster, order: i64) -> Run {
     Run::new(cluster, order, 0.5)
-}
-
-/// The run of the golden case G on the grid of the quick profile, with
-/// the solver order 4.
-fn golden_run(cluster: &Cluster) -> Run {
-    Run::with_grid(cluster, 4, 0.5, 20, 24, 5.0, HSTEP)
 }
 
 /// A short run on the Matsubara grid of the quick profile (`ntau = 24`,
@@ -570,9 +552,9 @@ fn golden_rows(run: &Run, g: &GreenSet, s: &Solved) -> Vec<Vec<f64>> {
 
 /// The largest absolute difference between the rows and the golden
 /// standard at `path`.
-fn golden_difference(path: &str, rows: &[Vec<f64>]) -> f64 {
+fn golden_difference(path: &Path, rows: &[Vec<f64>]) -> f64 {
     let text = fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("the golden standard {path} is missing: {e}"));
+        .unwrap_or_else(|e| panic!("the golden standard {} is missing: {e}", path.display()));
     let expected: Vec<Vec<f64>> = text
         .lines()
         .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
@@ -582,7 +564,7 @@ fn golden_difference(path: &str, rows: &[Vec<f64>]) -> f64 {
                 .collect()
         })
         .collect();
-    assert_eq!(rows.len(), expected.len(), "{path}");
+    assert_eq!(rows.len(), expected.len(), "{}", path.display());
     let mut worst = 0.0f64;
     for (x, y) in rows.iter().zip(&expected) {
         assert_eq!(x.len(), y.len());
@@ -792,15 +774,14 @@ fn k4_particle_hole_symmetry() {
 /// second Born.
 #[test]
 fn r1_hubbard_golden_through_kanamori() {
-    if is_release() {
-        // the golden standards are quick-profile numbers
-        return;
-    }
     let cluster = hubbard_dimer(Coupling::driven(0.0, 2.0, Drive::step(0.0)), 1.0);
-    let run = Run::with_grid(&cluster, 4, 0.5, 20, 24, 5.0, HSTEP);
+    let run = kanamori_run(&cluster, 4);
     let (g, sigma, born) = solve_k2b(&run, &cluster);
     let s = series_k2b(&run, &g, &sigma, &born);
-    let worst = golden_difference(GOLDEN_2B, &golden_rows(&run, &g, &s));
+    let worst = golden_difference(
+        &golden_path("p3-2b-chain-quench"),
+        &golden_rows(&run, &g, &s),
+    );
     eprintln!("R1: golden standard of P3 through the Kanamori tuples: {worst:.3e}");
     assert!(worst <= 1e-12, "P3 golden: {worst:.3e}");
 }
@@ -969,10 +950,13 @@ fn w_weak_coupling_scaling() {
     assert!(relative <= 0.1, "relative difference {relative:.3}");
 }
 
-/// Case E (report only): the densities, the interaction energy per site
+/// Case E: the densities, the interaction energy per site
 /// and `G^M_{00}(beta / 2)` at half filling of the Kanamori atom and
 /// dimer, `U' = U - 2 J`, `J = U / 8`, against the exact diagonalization,
-/// on the equilibrium alone (a short grid), under `--nocapture`.
+/// on the equilibrium alone (a short grid), under `--nocapture`. The
+/// interaction energy per site of the second Born at `U = 2` is asserted at
+/// 1.5 times the documented values (`docs/acceptance/p8-cases.md`, section
+/// 2.3).
 #[test]
 fn e_error_curves_against_the_exact_diagonalization() {
     let beta = 5.0;
@@ -1005,6 +989,17 @@ fn e_error_curves_against_the_exact_diagonalization() {
             let (g, sigma, born) = solve_k2b(&run, &cluster);
             let s = series_k2b(&run, &g, &sigma, &born);
             let two_b = green_observables(&run, &g, &s);
+            // docs/acceptance/p8-cases.md, section 2.3: 1.476 against 1.288
+            // on the atom and 1.761 against 1.858 on the dimer
+            if u == 2.0 {
+                let error = (two_b.2 - ed.2).abs();
+                let limit = if sites == 1 { 1.5 * 0.188 } else { 1.5 * 0.097 };
+                eprintln!("E: {sites} site(s): |E_int/site - ED| at U = 2 {error:.4e}");
+                assert!(
+                    error <= limit,
+                    "{sites} site(s): interaction energy at U = 2: {error:.4e}"
+                );
+            }
             eprintln!(
                 "{u} {mu:.6} | {:.6} {:.6} {:.6} | {:.6} {:.6} {:.6} | {:.6} {:.6} {:.6} | {:.6} {:.6} {:.6}",
                 ed.0, hf.0, two_b.0, ed.1, hf.1, two_b.1, ed.2, hf.2, two_b.2, ed.3, hf.3, two_b.3
@@ -1016,29 +1011,28 @@ fn e_error_curves_against_the_exact_diagonalization() {
 /// Case G: the golden standard of the quench of `J` is reproduced.
 #[test]
 fn g_golden_kanamori_atom_quench() {
-    if is_release() {
-        // the golden standards are quick-profile numbers
-        return;
-    }
     let cluster = atom_quench();
-    let run = golden_run(&cluster);
+    let run = kanamori_run(&cluster, 4);
     let (g, sigma, born) = solve_k2b(&run, &cluster);
     let s = series_k2b(&run, &g, &sigma, &born);
-    let worst = golden_difference(GOLDEN_KANAMORI, &golden_rows(&run, &g, &s));
+    let worst = golden_difference(
+        &golden_path("p8-kanamori-atom-quench"),
+        &golden_rows(&run, &g, &s),
+    );
     eprintln!("G: golden standard of the Kanamori atom quench reproduced to {worst:.3e}");
     assert!(worst <= 1e-12, "golden standard: {worst:.3e}");
 }
 
-/// Writes the golden standard of the quick profile (ignored; the file is
+/// Writes the golden standard of the active test profile (ignored; the file is
 /// updated only with the consent of the user).
 #[test]
 #[ignore]
 fn write_golden_kanamori_atom_quench() {
     let cluster = atom_quench();
-    let run = golden_run(&cluster);
+    let run = kanamori_run(&cluster, 4);
     let (g, sigma, born) = solve_k2b(&run, &cluster);
     let s = series_k2b(&run, &g, &sigma, &born);
-    let path = PathBuf::from(GOLDEN_KANAMORI);
+    let path = golden_path("p8-kanamori-atom-quench");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     write_table(
         &path,
@@ -1046,14 +1040,6 @@ fn write_golden_kanamori_atom_quench() {
         &golden_rows(&run, &g, &s),
     )
     .unwrap();
-}
-
-/// The run of the golden case G converges in the release profile too.
-#[test]
-fn golden_kanamori_atom_converges() {
-    let cluster = atom_quench();
-    let run = kanamori_run(&cluster, 4);
-    let _ = solve_k2b(&run, &cluster);
 }
 
 /// Case P (PLAN.md 6.4): the undriven Kanamori dimer under the second

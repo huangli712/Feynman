@@ -13,8 +13,9 @@
 //! of an undriven `V`-only cluster and the conservation after a quench of
 //! `V`, where the Fock term and the second-order exchange are active; case
 //! W checks the weak-coupling scaling in `V`; case G is the golden standard
-//! of a quench with both couplings, `tests/golden/p7-2v-chain-quench.txt`,
-//! written by `write_golden_with_v` (ignored). The ladders of P6 with the
+//! of a quench with both couplings, `tests/golden/p7-2v-chain-quench.txt`
+//! (and `-release.txt`), written by `write_golden_with_v` (ignored). The
+//! ladders of P6 with the
 //! pair basis of `docs/theory/vertex.md`, section 5 (`TMatrixPP`,
 //! `TMatrixPH`), run the same stationarity and conservation cases with
 //! `V`: the conservation of the particle-hole ladder in the pure-`V`
@@ -28,7 +29,7 @@
 mod util;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use kadanoffbaym::complex::Complex;
 
@@ -43,25 +44,7 @@ use feynman::model::{Cluster, Coupling, Drive};
 use feynman::output::write_table;
 use feynman::sigma::{GW, HartreeFock, SecondBorn, TMatrixPH, TMatrixPP};
 
-use util::{HSTEP, K, Run, Solved, ZeroSelfEnergy, is_release};
-
-/// The golden standard of P3 (second Born).
-const GOLDEN_2B: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/golden/p3-2b-chain-quench.txt"
-);
-
-/// The golden standard of P5 (GW).
-const GOLDEN_GW: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/golden/p5-gw-chain-quench.txt"
-);
-
-/// The golden standard of P7 (second Born with `U` and `V`).
-const GOLDEN_V: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/golden/p7-2v-chain-quench.txt"
-);
+use util::{HSTEP, K, Run, Solved, ZeroSelfEnergy, golden_path, is_release};
 
 /// The directory of the approximation-error tables of P7.
 const ERROR_DIR: &str = concat!(
@@ -206,9 +189,9 @@ fn golden_rows(run: &Run, g: &GreenSet, s: &Solved) -> Vec<Vec<f64>> {
 
 /// The largest absolute difference between the rows and the golden
 /// standard at `path`.
-fn golden_difference(path: &str, rows: &[Vec<f64>]) -> f64 {
+fn golden_difference(path: &Path, rows: &[Vec<f64>]) -> f64 {
     let text = fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("the golden standard {path} is missing: {e}"));
+        .unwrap_or_else(|e| panic!("the golden standard {} is missing: {e}", path.display()));
     let expected: Vec<Vec<f64>> = text
         .lines()
         .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
@@ -218,7 +201,7 @@ fn golden_difference(path: &str, rows: &[Vec<f64>]) -> f64 {
                 .collect()
         })
         .collect();
-    assert_eq!(rows.len(), expected.len(), "{path}");
+    assert_eq!(rows.len(), expected.len(), "{}", path.display());
     let mut worst = 0.0f64;
     for (x, y) in rows.iter().zip(&expected) {
         assert_eq!(x.len(), y.len());
@@ -234,20 +217,22 @@ fn golden_difference(path: &str, rows: &[Vec<f64>]) -> f64 {
 /// the vertex matrix by the second Born and by GW.
 #[test]
 fn r0_onsite_goldens_through_the_vertex() {
-    if is_release() {
-        // the golden standards are quick-profile numbers
-        return;
-    }
     let cluster = dimer(Coupling::driven(0.0, 2.0, Drive::step(0.0)), None, 1.0);
-    let run = Run::with_grid(&cluster, 4, 0.5, 20, 24, 5.0, HSTEP);
+    let run = Run::new(&cluster, 4, 0.5);
     let (g, sigma, born) = solve_2b(&run, &cluster);
     let s = series_2b(&run, &g, &sigma, &born);
-    let worst = golden_difference(GOLDEN_2B, &golden_rows(&run, &g, &s));
+    let worst = golden_difference(
+        &golden_path("p3-2b-chain-quench"),
+        &golden_rows(&run, &g, &s),
+    );
     eprintln!("R0: golden standard of P3 through the vertex: {worst:.3e}");
     assert!(worst <= 1e-12, "P3 golden: {worst:.3e}");
     let (g, sigma, gw) = solve_gw(&run, &cluster);
     let s = series_gw(&run, &g, &sigma, &gw);
-    let worst = golden_difference(GOLDEN_GW, &golden_rows(&run, &g, &s));
+    let worst = golden_difference(
+        &golden_path("p5-gw-chain-quench"),
+        &golden_rows(&run, &g, &s),
+    );
     eprintln!("R0: golden standard of P5 through the vertex: {worst:.3e}");
     assert!(worst <= 1e-12, "P5 golden: {worst:.3e}");
 }
@@ -425,33 +410,33 @@ fn w_weak_coupling_with_v() {
     assert!(((c1 - c2) / c2).abs() < 0.1, "{c1} vs {c2}");
 }
 
-/// Case G: the golden standard of the quick profile, the dimer quench
+/// Case G: the golden standard of the active test profile, the dimer quench
 /// `U: 0 -> 0.5`, `V: 0 -> 0.5` at `mu = 1` with the second Born, is
 /// reproduced.
 #[test]
 fn g_golden_with_v() {
-    if is_release() {
-        return;
-    }
     let cluster = quench(0.5, 0.5, 1.0);
-    let run = Run::with_grid(&cluster, 4, 0.5, 20, 24, 5.0, HSTEP);
+    let run = Run::new(&cluster, 4, 0.5);
     let (g, sigma, born) = solve_2b(&run, &cluster);
     let s = series_2b(&run, &g, &sigma, &born);
-    let worst = golden_difference(GOLDEN_V, &golden_rows(&run, &g, &s));
+    let worst = golden_difference(
+        &golden_path("p7-2v-chain-quench"),
+        &golden_rows(&run, &g, &s),
+    );
     eprintln!("G: golden standard with V reproduced to {worst:.3e}");
     assert!(worst <= 1e-12, "golden standard: {worst:.3e}");
 }
 
-/// Writes the golden standard of the quick profile (ignored; the file is
+/// Writes the golden standard of the active test profile (ignored; the file is
 /// updated only with the consent of the user).
 #[test]
 #[ignore]
 fn write_golden_with_v() {
     let cluster = quench(0.5, 0.5, 1.0);
-    let run = Run::with_grid(&cluster, 4, 0.5, 20, 24, 5.0, HSTEP);
+    let run = Run::new(&cluster, 4, 0.5);
     let (g, sigma, born) = solve_2b(&run, &cluster);
     let s = series_2b(&run, &g, &sigma, &born);
-    let path = PathBuf::from(GOLDEN_V);
+    let path = golden_path("p7-2v-chain-quench");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     write_table(
         &path,
@@ -459,15 +444,6 @@ fn write_golden_with_v() {
         &golden_rows(&run, &g, &s),
     )
     .unwrap();
-}
-
-/// The run of the golden case with `V` converges in the release profile
-/// too.
-#[test]
-fn golden_with_v_converges() {
-    let cluster = quench(0.5, 0.5, 1.0);
-    let run = Run::new(&cluster, 4, 0.5);
-    let _ = solve_2b(&run, &cluster);
 }
 
 /// Case S-L: the undriven `V`-only dimer of case S is stationary under the
@@ -560,12 +536,15 @@ fn c_prime_ladders_u_and_v_quench_conserves() {
     }
 }
 
-/// Case E (report only): the equilibrium dimer with `U` and `V = U / 2`
+/// Case E: the equilibrium dimer with `U` and `V = U / 2`
 /// at `mu = 1` against the exact thermal state: `N` and the interaction
 /// energy per site under the Hartree-Fock theory, the second Born, GW and
 /// the two ladders, on a fixed grid (the quick profile, solver order 2),
 /// written to
-/// `docs/acceptance/approximation-error/p7/dimer-u+v-equilibrium.txt`.
+/// `docs/acceptance/approximation-error/p7/dimer-u+v-equilibrium.txt`. The
+/// largest errors of `N` and of the interaction energy per site are asserted
+/// at 1.5 times the documented values (`docs/acceptance/p7-cases.md`,
+/// section 2.1: the Hartree-Fock theory at `U = 3`).
 #[test]
 fn e_approximation_error_tables_with_v() {
     fs::create_dir_all(ERROR_DIR).unwrap();
@@ -573,7 +552,7 @@ fn e_approximation_error_tables_with_v() {
     let mut text = String::from(
         "# dimer with U and V = U / 2 at mu = 1, beta = 5, order 2\n# U V mu | N: HF 2B GW TPP TPH ED | E_int per site: HF 2B GW TPP TPH ED\n",
     );
-    let mut worst = 0.0f64;
+    let (mut worst, mut worst_e) = (0.0f64, 0.0f64);
     for u in [0.5, 1.0, 2.0, 3.0] {
         let v = 0.5 * u;
         let cluster = dimer(Coupling::constant(u), Some(Coupling::constant(v)), mu);
@@ -598,6 +577,7 @@ fn e_approximation_error_tables_with_v() {
         }
         text.push_str("| ");
         let e_ed = e_ed / 2.0;
+        worst_e = worst_e.max(e.iter().map(|x| (x - e_ed).abs()).fold(0.0, f64::max));
         for x in e.iter().chain(std::iter::once(&e_ed)) {
             text.push_str(&format!("{} ", fmt_g17(*x)));
         }
@@ -609,4 +589,12 @@ fn e_approximation_error_tables_with_v() {
     }
     fs::write(Path::new(ERROR_DIR).join("dimer-u+v-equilibrium.txt"), text).unwrap();
     eprintln!("E: worst |N_approx - N_exact| over the table {worst:.3e}");
+    eprintln!("E: worst |E_int/site approx - exact| over the table {worst_e:.3e}");
+    // the documented values: `0.3343` (`N`, HF at `U = 3`: 1.55523 against
+    // 1.22091) and `0.4610` (`E_int / site`, HF at `U = 3`)
+    assert!(worst <= 1.5 * 0.3343, "particle number: {worst:.3e}");
+    assert!(
+        worst_e <= 1.5 * 0.4610,
+        "interaction energy per site: {worst_e:.3e}"
+    );
 }

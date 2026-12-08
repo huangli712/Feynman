@@ -556,7 +556,10 @@ fn e1_examples_of_the_quick_preset() {
             .lines()
             .filter_map(|l| l.strip_prefix("run.file = "))
             .collect();
-        assert_eq!(listed, example.files, "{}", example.config);
+        // `summary.txt` is the first file of every run (V3b of the v4 plan)
+        let (first, rest) = listed.split_first().unwrap();
+        assert_eq!(*first, "summary.txt", "{}", example.config);
+        assert_eq!(rest, example.files, "{}", example.config);
         for file in &example.files {
             let path = dir.join(file);
             let text =
