@@ -249,3 +249,10 @@ with the positions of the basis, which is the real-space interaction
 for coincident positions alone: a bond between two site-orbitals of a
 split basis is validated by no test, and the momentum-space
 Hartree-Fock does not agree with the cluster there.
+
+## 7. The Zeeman field (V9)
+
+The Zeeman field (`lattice.md`, section 1) enters the two spin blocks of
+the one-particle Hamiltonian alone; the bubbles and the ladders are
+solved per `(q, spin)` as before, with `G_{k up}` differing from
+`G_{k down}`, and the equations of this document are unchanged.

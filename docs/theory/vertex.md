@@ -344,3 +344,12 @@ coupling limit against the second Born, the stationarity and the
 conservation of the quench, and compares the equilibrium densities and
 interaction energies of a dimer with `U` and `V_ij` against the exact
 diagonalization (`p7-cases.md`, cases S, C, C' and E of the ladders).
+
+## 7. The Zeeman field (V9)
+
+The Zeeman field (`hf.md`, section 1) enters the one-particle
+Hamiltonian alone; the Kanamori vertex and the equations of this document
+are unchanged and are evaluated spin-resolved. With `U' = J = 0` and the
+same field on the two orbitals of every site the model is the Hubbard
+one (Z6 of `tests/zeeman.rs`, under Hartree-Fock, the second Born, GW and
+the two ladders).

@@ -155,3 +155,13 @@ holds the vertex per step (`Vec<DenseMat>`), the bosonic blocks `P`, `F`,
 `F^{cc}`, `chi`, `\delta W` of the block size, and the `Vie2Workspace` of
 the library; the Hartree block is recorded as in `born2.rs`. The peak
 memory of a run is reported in the acceptance material (`PLAN.md`, 6.4).
+
+## 8. The Zeeman field (V9)
+
+The equations of sections 1 to 3 are matrix equations on the
+spin-orbitals and hold spin-resolved: with a Zeeman field (`hf.md`,
+section 1) `P_up` differs from `P_down` and the spin-flip vertex of the
+on-site `U` acts as written; the weak-coupling statements of section 4
+hold for the site-spin densities (Z5 of `tests/zeeman.rs`: the error
+against the exact diagonalization starts at `U^3`), and zero coupling is
+the free propagation (Z3).

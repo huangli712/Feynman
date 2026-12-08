@@ -9,9 +9,9 @@ the acceptance evidence.
 
 | Model | Representation | Approximations (`approximation` key) |
 |---|---|---|
-| Hubbard cluster (`[cluster]`) | dense real-space block, explicit spins | `hf`, `2b`, `gw`, `tpp`, `tph`, all with the non-local bonds `v` (the ladders in the pair basis); `flex` and `toa`, the on-site `U` alone, single-orbital sites |
-| Kanamori cluster (`[kanamori]`) | dense block, explicit spins and orbitals | `hf`, `2b` (density-density, spin-flip and pair-hopping terms), `gw`, `tpp`, `tph` (`gw` and `tph` screen the density part of the vertex, `tpp` the full vertex), `toa`, `flex` (the second Born with the two third-order chains of the particle-particle and particle-hole ladders of the full vertex, `docs/theory/kanamori-third-order.md`) |
-| Lattice (`[lattice]`) | momentum space, one block per k point and spin | `hf`, `2b`, `gw`, `tpp`, `tph`, all with the non-local bonds `v` (the ladders in the pair basis, `docs/theory/kpoint_ladder.md`, section 6); `toa` and `flex`, the on-site `U` alone |
+| Hubbard cluster (`[cluster]`) | dense real-space block, explicit spins | `hf`, `2b`, `gw`, `tpp`, `tph`, all with the non-local bonds `v` (the ladders in the pair basis); `flex` and `toa`, the on-site `U` alone, since V10b also with several orbitals per site (`docs/theory/flex.md`, section 12) |
+| Kanamori cluster (`[kanamori]`) | dense block, explicit spins and orbitals | `hf`, `2b` (density-density, spin-flip and pair-hopping terms), `gw`, `tpp`, `tph` (`gw` and `tph` screen the density part of the vertex, `tpp` the full vertex), `tph-full` (the particle-hole ladder of the full antisymmetrized vertex alone, one of the two channels of `toa` and `flex`), `toa`, `flex` (the second Born with the two third-order chains of the particle-particle and particle-hole ladders of the full vertex, `docs/theory/kanamori-third-order.md`) |
+| Lattice (`[lattice]`) | momentum space, one block per k point and spin | `hf`, `2b`, `gw`, `tpp`, `tph`, all with the non-local bonds `v` (the ladders in the pair basis, `docs/theory/kpoint_ladder.md`, section 6); `toa` and `flex`, the on-site `U` alone, a basis of several sites and several orbitals per site |
 | Holstein lattice (`[holstein]`) | momentum space plus one bosonic mode per q point | `migdal` |
 | Hubbard-Holstein lattice (`[hubbard-holstein]`) | as above | `2b+migdal` (second Born for `U`, Migdal for the phonons), `2b+migdal+cross` (plus the cross diagram of the order `U g^2`) |
 
@@ -155,7 +155,7 @@ ntau = 200                     # Matsubara steps, even, >= max(4, order)
 tmax = 10.0
 beta = 10.0
 order = 5                      # 1..5
-# optional: threads, method, mode, the tolerances and the mixing, appendix C.2
+# optional: threads, method, mode, base, the tolerances and the mixing, appendix C.2
 
 [output]
 dir = "out/run"
@@ -171,16 +171,56 @@ ntau = 200
 
 Base file, then the selected preset (`quick` by default when the file defines
 it), then `--threads` and `--output-dir`. `[solver] mode = "one-shot"`
-evaluates the self-energy once on the free propagator. The `shape` of a
+evaluates the self-energy once on a base point: the free propagator, or
+the self-consistent solution of another approximation of the model table,
+named by `base` (`base = "gw"`, `base = "hf"`, ...; the report prints
+`solver.base`; `docs/theory/oneshot.md`, section 1.1). The `shape` of a
 drive is `step` (the default), `linear` or `sin2` (ramps to `v1`), or
 `pulse` and `periodic`: a `sin^2` envelope between `t0` and `t1` that
 returns to the initial value, which `periodic` repeats with the period
-`t1 - t0`. A hopping of the cluster may carry a key vector `r`, and the
-optional `[cluster.field]` table (the keys `e0`, `omega`, `t0`, `width` of
+`t1 - t0`; `table` takes `table = [s0, s1, ...]`, the envelope sampled on
+`[t0, t1]` and interpolated linearly, the last sample after `t1`. A hopping
+of the cluster may carry a key vector `r`, and the optional
+`[cluster.field]` table (the keys `e0`, `omega`, `t0`, `width` of
 `[lattice.field]`) drives the cluster by the Peierls pulse: the element
 `h_ij` of the hopping `(i, j)` whose `r` points from the site `i` to the
 site `j` carries `t exp(-i A . r)` with `A = -int E dt`, and `h_ji` the
-conjugate (`docs/theory/lattice.md`, section 8).
+conjugate (`docs/theory/lattice.md`, section 8). Both field tables take
+`axis` (a Cartesian direction, the first axis by default) and `table =
+[{ t = .., e = .. }, ...]` (samples of `E(t)`, interpolated linearly and
+zero outside; the four pulse keys are then not needed); the current
+tables and the optical conductivity keep the first axis.
+
+`[holstein]` and `[hubbard-holstein]` drive the phonon frequency by the
+targets `omega` (every q point) and `omega.i`: `Omega_q (t) = Omega_{-q}
+(t) > 0` at every time, the initial state included, so `omega.i` needs
+`omega.j` of the q point `-q` alike unless the q point is self-inverse (a
+configuration error otherwise). A driven frequency takes the
+time-dependent path: the free phonon propagator from the classical
+propagator of the oscillator, the coherent displacement from the full
+source, the phonon energy and number at the frequency of the step
+(`docs/theory/migdal.md`, section 3.1); a constant frequency keeps the
+closed forms and the golden standards are unchanged.
+
+`[kanamori]` takes `up_pair = [{ a, b, up }]` and `j_pair = [{ a, b, j }]`:
+a pair of site-orbitals `a < b` of one site gets its own `U'` and `J`
+instead of the averages of the two orbitals (constant in time;
+`docs/theory/kanamori.md`, section 1).
+
+Every model table takes a Zeeman field: `zeeman = [h_0, …]` on `[cluster]`
+and `[kanamori]` (one entry per site-orbital), a constant `zeeman = h` or
+the list on `[lattice]`, `[holstein]` and `[hubbard-holstein]` (one entry
+per site-orbital of the cell). The field shifts the on-site energy of
+spin 0 by `- h_i (t)` and of spin 1 by `+ h_i (t)`, so a positive field
+polarizes spin 0; it is part of the one-particle Hamiltonian, the
+solver's and the physical one alike. The drive targets are `zeeman.i` on
+`[cluster]` and `[kanamori]`, and `zeeman` (the bare field, every
+site-orbital) or `zeeman.i` on the lattice tables, under the rules of
+`g` and `omega` (`docs/theory/hf.md`, section 1). Every approximation is
+spin-resolved: `spin_density.txt`, `momentum_density.txt`, the cluster
+`matsubara_spectrum.txt`, the cluster `quasiparticle.txt` and the lattice
+`self_energy.txt` carry the two spins apart
+(`docs/acceptance/v4-contracts.md`, section 8).
 
 The Matsubara solver of the Dyson equation is `solver.method`: `fixpoint`
 (the default), `cg` or `fourier`. The last two solvers of the library are
@@ -192,11 +232,12 @@ The auxiliary equations of GW, of the ladders and of Migdal always take
 the fixed-point solver, in solves of `12`, `24`, `48` and `96`
 preconditioned corrections until the residual meets `residual_tol`; a
 run whose auxiliary solve does not converge stops with the code 3 and
-names the quantity. `start_tol` at its default lies below the rounding
-floor of the start-up loop on fine Matsubara grids (`ntau = 256` with
+names the quantity. The start-up loop stalls at its rounding floor,
+`1.7e-13` to `3e-13`, on fine Matsubara grids (`ntau = 256` with
 `fourier`, `512` with `fixpoint` on the dimer quench under the second
-Born): such a run stops with the code 3 and its diagnostic; raise
-`start_tol` there.
+Born). The default `start_tol` (`1e-10`) lies far above it; a run with
+`start_tol` at or below the floor stops with the code 3 and its
+diagnostic: raise `start_tol` there.
 
 `residual_stride` (default `1`) sets the cadence of the nonlinear residual
 check of the propagation: every `n`-th step from the first propagation
@@ -256,15 +297,15 @@ channel = ["pp", "ph"]          # required for an electronic table: gw, pp, ph, 
 | `momentum_density` | `momentum_density.txt` | `t k spin n` | the occupation of every k point |
 | `continuity` | `continuity.txt` | `t site residual` | the residual of the continuity equation (clusters) |
 | `ldos`, `dos` | `ldos.txt`, `dos.txt` | `t omega site orb A` (cluster), `t omega orb A` (lattice-type), `t omega A` | the local spectral function and its trace at every probe step |
-| `quasiparticle` | `quasiparticle.txt` | `t k orb spin Z ReSigma ImSigma` (a lattice-type model, one row per k point, site-orbital and spin; `orbs` selects the site-orbitals), `t site eps height Z ReSigma ImSigma` (a cluster, one row per site-orbital) | the weight and the self-energy at the spectral peak of a block, or at the peak of the spin sum of the local spectrum of a site-orbital; the self-energy carries its instantaneous block (the Hartree-Fock block, the phonon field `g x` included), `Z` comes from the frequency derivative of the two-time part |
+| `quasiparticle` | `quasiparticle.txt` | `t k orb spin Z ReSigma ImSigma` (a lattice-type model, one row per k point, site-orbital and spin; `orbs` selects the site-orbitals), `t site spin eps height Z ReSigma ImSigma` (a cluster, one row per site-orbital and spin) | the weight and the self-energy at the spectral peak of a block, or at the peak of the local spectrum of a site-orbital and spin; the self-energy carries its instantaneous block (the Hartree-Fock block, the phonon field `g x` included), `Z` comes from the frequency derivative of the two-time part |
 | `fdt_temperature` | `fdt.txt`, `fdt_peaks.txt` | `t T_eff mu n_fit`, `t eps height occupation` | the effective temperature through the FDT, and the peaks of the spectra it is fitted over |
 | `tr_arpes`, `dos_t` | `tr_arpes.txt`, `dos_t.txt` | `t k orb omega A`, `t omega A` | the time-resolved spectral function per k point and site-orbital (the spin sum; `orbs` selects the site-orbitals) and the time-resolved density of states (the trace of the spectrum, several orbitals per site included, every model) |
-| `self_energy` | `self_energy.txt` | `t k orb omega ReSigma ImSigma` | the retarded self-energy per k point and site-orbital: the instantaneous block (the Hartree-Fock block, the phonon field `g x` included) and the Wigner transform of the two-time part, averaged over the spins (several orbitals per site included, the lattice-type models; `k` and `orbs` select as for `tr_arpes`) |
+| `self_energy` | `self_energy.txt` | `t k orb spin omega ReSigma ImSigma` | the retarded self-energy per k point, site-orbital and spin: the instantaneous block (the Hartree-Fock block, the phonon field `g x` included) and the Wigner transform of the two-time part (several orbitals per site included, the lattice-type models; `k` and `orbs` select as for `tr_arpes`) |
 | `tr_pes` | `tr_pes.txt` | `t k orb omega I` | the photoemission intensity per k point and site-orbital: the probe-weighted correlation function of the lesser component with the Hann probe envelope of the window, whose frequency integral is the probe-weighted mean of `n_k (t)` (several orbitals per site included, the lattice-type models; `nfft >= 4 window + 2`, the frequency axis `2 pi k / (nfft h)`) |
 | `phonon_occupation`, `phonon_spectrum`, `phonon_fluctuation` | `phonon_occupation.txt`, `phonon_spectrum.txt`, `phonon_fluctuation.txt` | `t q n_ph`, `t q omega A` (every probe step), `t q x2 p2` | the phonon number per mode, the phonon spectral function and the second moments of every mode (Holstein, Hubbard-Holstein) |
 | `energy_terms` | `kinetic_site.txt` or `kinetic_k.txt`, `energy_split.txt` | `t site e_kin` (cluster), `t k e_kin` (lattice-type), `t e_h e_corr` | the kinetic energy per site (the terms of a bond split between its two ends) or per k point, and the potential energy split into its Hartree-Fock part `1/2 Re Tr[Sigma^HF rho]` and the correlation part (every model but Holstein) |
 | `optical_conductivity` | `optical_conductivity.txt` | `t omega ReSigma ImSigma` | the optical conductivity at the RPA level: the Kubo bubble of the paramagnetic current and the diamagnetic term of the cell orbitals, no vertex correction; several orbitals per site included |
-| `matsubara_spectrum` | `matsubara_spectrum.txt` | `site orb omega A` (cluster), `k orb omega A` (lattice-type) | the equilibrium spectral function of the Matsubara component by Pade continuation: `A = - Im G (omega + i eta) / pi`, `G` the Vidberg-Serene continued fraction of the lowest 64 Matsubara frequencies of the Fourier transform of `G^M (tau)`, `eta` four output spacings; the spin block 0 of a cluster, the spin sum on a lattice-type model; every model |
+| `matsubara_spectrum` | `matsubara_spectrum.txt` | `site orb spin omega A` (cluster), `k orb omega A` (lattice-type) | the equilibrium spectral function of the Matsubara component by Pade continuation: `A = - Im G (omega + i eta) / pi`, `G` the Vidberg-Serene continued fraction of the lowest 64 Matsubara frequencies of the Fourier transform of `G^M (tau)`, `eta` four output spacings; the two spins of every site-orbital apart on a cluster, the spin sum on a lattice-type model; every model |
 | `two_particle` | `two_particle.txt` | `t quantity channel i j omega re im` (a cluster, Kanamori included), `t quantity channel q spin i j omega re im` (the electronic blocks of a lattice-type model), `t quantity q omega re im` (the phonon polarization) | the Wigner transform of the retarded component of the auxiliary two-time blocks the approximation keeps: `chi` (`quantity` 0), the solution of its ladder or GW equation (the truncated ladder of TOA, the phonon polarization of Migdal), and `screened` (`quantity` 1), the dynamic screened interaction `V chi V` without the bare vertex; `channel` is the code of `gw` (0), `pp` (1), `ph` (2), `charge` (3) or `spin` (4); `q` and `spin` are `-1` where the model has no such index or the block does not depend on it; `quantity`, `channel`, `q` and `elements` select the rows; every model, the channels of the approximation (`docs/acceptance/v4-contracts.md`, section 5) |
 
 The files are written after the model files; an observable that cannot be
@@ -290,12 +331,14 @@ and `docs/acceptance/v4-contracts.md`.
 `two_particle` writes what the approximation keeps besides the
 self-energy, on the probe steps and with the Wigner parameters of the
 spectroscopic observables: on a cluster and on a Kanamori vertex `gw` keeps
-the `gw` channel, `tpp` and `tph` the `pp` and the `ph` channel, `flex`
-and `toa` the ladders (and `gw` for `flex`), one block on the
+the `gw` channel, `tpp` and `tph` the `pp` and the `ph` channel,
+`tph-full` the `ph` channel, `flex` and `toa` the ladders (and `gw` for
+`flex`), one block on the
 spin-orbitals, or on the pair basis of a cluster with bonds `v`; in
-momentum space `gw` keeps the `charge` and the `spin` susceptibility and
-the synthesized screened interaction of the `gw` channel, one block per q
-point without a spin index, `tpp` and `tph` keep their ladder per
+momentum space `gw` keeps, per q point and spin, the same-spin
+susceptibility `chi^{sigma sigma}` (`charge`), the opposite-spin one
+`chi^{sigma -sigma}` (`spin`) and the screened interaction `W^{sigma sigma}`
+of the channel `gw`, `tpp` and `tph` keep their ladder per
 `(q, spin)` block (per q point on the pair basis with bonds `v`), and the
 phonon tables keep the polarization of every mode, a scalar without a
 channel. `channel` is required for an electronic table and must be one the
@@ -362,19 +405,26 @@ keys `gw` and `tph` of `[kanamori]` select the other two channels.
 between the orbitals, `U = 0.5`, `U' = 0.3`, `J = 0.15`, `mu = 0.5`, the
 third-order approximation of the antisymmetrized vertex
 (`docs/theory/kanamori-third-order.md`); the key `flex` takes the full
-ladders instead of the two chains.
+ladders instead of the two chains. `kanamori-tph-full.toml`: the same atom
+under the particle-hole ladder of the full vertex alone, the key
+`tph-full`, one of the two channels behind `toa` and `flex` (it is not
+the key `tph`, which screens the density part alone: at `U' = J = 0`
+`tph-full` is the particle-hole T-matrix of the cluster table plus the
+second Born, `docs/theory/kanamori-third-order.md`, section 2).
 
 ```sh
 ./target/release/feynman kanamori configs/kanamori-2b.toml --threads 4
 ./target/release/feynman kanamori configs/kanamori-tpp.toml --threads 4
 ./target/release/feynman kanamori configs/kanamori-toa.toml --threads 4
+./target/release/feynman kanamori configs/kanamori-tph-full.toml --threads 4
 ```
 
 Files: `density.txt` (`t`, `n0`, `n1`), `energy.txt`, and `current.txt`
-for the atom with the hopping (`kanamori-toa`). Success criteria: exit
-code 0; `N^M = 1.5120040569` (`hf`), `1.6736422529` (`2b`),
-`1.6674127474` (`tpp`) and `2.0086249338` (`toa`) on the quick grid; the
-drifts below the thresholds:
+for the atoms with the hopping (`kanamori-toa`, `kanamori-tph-full`).
+Success criteria: exit code 0; `N^M = 1.5120040569` (`hf`),
+`1.6736422529` (`2b`), `1.6674127474` (`tpp`), `2.0086249338` (`toa`) and
+`2.0237663821` (`tph-full`) on the quick grid; the drifts below the
+thresholds:
 
 | config | quick preset: \|dN\|/N, \|dE\|/N (time, debug) | release preset: \|dN\|/N, \|dE\|/N (time) |
 |---|---|---|
@@ -382,6 +432,7 @@ drifts below the thresholds:
 | `kanamori-2b` | 6.4e-6, 4.0e-4 (5.1 s) | 3.4e-6, 3.7e-6 (8.0 s) |
 | `kanamori-tpp` | 3.7e-5, 2.2e-4 (1.9 s, release binary) | 2.2e-6, 1.4e-6 (31.9 s) |
 | `kanamori-toa` | 3.5e-9, 3.6e-9 (2.3 s) | 5.6e-9, 2.6e-9 (38.7 s) |
+| `kanamori-tph-full` | 1.0e-8, 5.3e-8 (7.2 s) | 1.9e-8, 8.7e-9 (37.5 s) |
 
 ### 3. Lattice in momentum space: interaction quench and laser pulse on the 4 x 4 square lattice
 
@@ -509,7 +560,11 @@ the free propagator, so the run is fast (0.4 s quick, 0.6 s release) and not
 conserving by construction: the report shows `solver.mode = one-shot` and
 drifts of 7.1e-2 / 3.2e-2 (quick) and 8.8e-2 / 4.2e-2 (release); the
 perturbative order shared with the self-consistent result is checked in
-`tests/oneshot.rs` (`docs/theory/oneshot.md`).
+`tests/oneshot.rs` (`docs/theory/oneshot.md`). A named base point
+(`[solver] base = "gw"` and the like) solves that approximation
+self-consistently first and evaluates once on its solution: the result
+reproduces the self-consistent run of the same approximation (the cases
+B1 of the suite), and the report shows `solver.base`.
 
 ## Output files
 
@@ -570,6 +625,8 @@ stated; `PLAN.md` section 6.4 has the full table):
 | GW, TPP, TPH Kanamori (pair basis) | two-orbital atom (`m` = 6 and 12 pairs) | 40/64 | 2.8 s, 3.0 s, 13.5 s | 14-63 MB |
 | TPP, TPH Kanamori (pair basis) | two-orbital dimer (`m` = 12 and 24 pairs) | 40/64 | 15.6 s, 102 s | 77 MB, 243 MB |
 | 2B Kanamori | two-orbital dimer (`d = 8`) | 40/64 | 7.5 s | 24.5 MB |
+| FLEX | ring of 2 cells with 2 orbitals (`d = 8`) | 40/64 | 16.4 s | not measured |
+| FLEX | ring of 4 cells with 2 orbitals (`d = 16`) | 40/64 | 230 s | not measured |
 | GW | 8 x 8 k points | 400/400 | 17.8 min (7.1 min with 4 threads, 2.51x) | 5.84 GB |
 | GW | 12 x 12 k points | 400/400 | > 1 h single thread | 13.1 GB |
 | TPP, TPH, Migdal, Hubbard-Holstein | 4 x 4 k points | 100/100 | 9.6-12.1 s | 91-121 MB |
@@ -585,6 +642,17 @@ The first target of the plan, 16 x 16 k points at `nt` about 1000, needs
 about 29 GB for the contours alone and has not been run here (the machine
 had 18 GB available); the threading over the k points shortens the time and
 does not change the memory.
+
+Two measured limits are left as they are (2026-12-08,
+`docs/acceptance/v4-index.md`, sections 5.1 and 5.2). Every parallel
+region spawns its threads again and splits the blocks or the k points
+into static chunks: on the 4 x 4 lattice under the second Born at
+`nt = 200` (5581 regions) the spawning costs 12-14 % of the run with 4
+threads (6 % with 2, 25 % with 8) and the imbalance of the chunks
+another 12-19 %. The time is spent in KadanoffBaym: of a single-thread
+run of the four-site ring (GW and TPP, `nt = 200`) 97.4 % of the samples
+fall in the library and 54 % of the run in its matrix product; the code
+of Feynman takes 0.25 %.
 
 ## Using the library
 
@@ -630,8 +698,9 @@ the Peierls phase of the cluster and the sidebands of a periodic drive
 (`peierls`, S7 of `tr_arpes`; `docs/acceptance/v3-index.md`), the third-order
 approximation and FLEX of the Kanamori vertex against the exact
 diagonalization (`kanamori_third`; `docs/acceptance/v3-index.md`),
-the golden standards (`tests/golden/`, regenerated only with the consent of
-the owner), the thread equivalence (`threading`), the binary (`cli`,
+the multi-orbital FLEX and TOA (`multi_orbital`;
+`docs/acceptance/v4-index.md`, section 10), the golden standards
+(`tests/golden/`, regenerated only with the consent of the owner), the thread equivalence (`threading`), the binary (`cli`,
 `examples`) and the unit tests of every module.
 
 ## Documentation

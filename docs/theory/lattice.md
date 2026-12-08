@@ -28,6 +28,14 @@ The same `-(mu(t) - mu0)` shift as in the cluster (`hf.md`, section 1)
 is applied for the solvers; the observables use the one-particle
 Hamiltonian without `mu`.
 
+The Zeeman field `h_{alpha m} (t)` (`zeeman`, a constant or the list of
+one entry per site-orbital of the cell; the drive targets `zeeman` and
+`zeeman.i`) enters the two spin blocks as in the cluster (`hf.md`,
+section 1): spin 0 takes `eps_{alpha m} - h_{alpha m} (t)` and spin 1
+`eps_{alpha m} + h_{alpha m} (t)`, so a positive field polarizes spin 0
+and `G_{k up}` differs from `G_{k down}`; without the field `h_k` is the
+same for the two spins.
+
 Reciprocal vectors `b_i` by `a_i cdot b_j = 2 pi delta_ij`. The uniform
 grid of `N_i` points per axis is Gamma-centered and symmetric,
 
@@ -66,7 +74,8 @@ convolution in momentum space (the acceptance case R4).
 
 ## 2. The Peierls phase
 
-A Gaussian-envelope sine pulse along the first Cartesian axis,
+A Gaussian-envelope sine pulse along a Cartesian axis (the first one by
+default),
 
 ```math
 E(t) = E0 exp(-((t - t0) / w)^2) sin(omega (t - t0)),  A(t) = -int_0^t E,
@@ -81,6 +90,30 @@ only; the interaction vertices conserve momentum and do not depend on
 `A`. The charge current is `j = -dH / dA`, the band velocity at
 `k - A(t)` (section 6); `v(k)` itself is the `plain` current, a
 diagnostic of the occupation only.
+
+The direction of the field is the Cartesian vector `axis` of
+`[lattice.field]` and of `[[cluster.field]]` (normalized by the model,
+the first axis by default): a hopping with the key vector `r` carries
+the full dot product, `t exp(-i A (t) r . axis)` (section 8). The key
+`table = [{ t = .., e = .. }, ...]` replaces the pulse by samples `E(t)`
+at strictly increasing times, linearly interpolated in between and zero
+outside; the four keys of the pulse are then not needed, and `A(t)` is
+the same Gregory integral of the samples (`Pulse::sampled`,
+`Pulse::along` of `src/model/lattice.rs`). The current tables of section
+7 and the optical conductivity (`optical.md`) keep the first Cartesian
+axis. Checks: `tests/peierls.rs` P4 (the second axis is the first one
+after the swap of `x` and `y`), P5 (a key vector along `y` equals one
+along `x`), P6 (a sampled pulse converges with the second order).
+
+*Remarks* : *The time-table drive*
+
+A drive of any coupling may take the shape `table` with `table = [s0,
+s1, ...]` (`DriveShape::Table` of `src/model/drive.rs`): the envelope
+`s (t)` sampled at the equidistant times of `[t0, t1]`, linearly
+interpolated in between, `s = 0` before `t0` and the last sample after
+`t1`; at least two finite values (`0 <= t0 < t1 <= tmax`, as for the
+ramps). Checks: `model::drive::tests::table_envelope`,
+`tests/cli.rs::table_drive`, `tests/cluster.rs::table_drive_conserves`.
 
 ## 3. The interactions
 
@@ -151,7 +184,8 @@ P^sigma_q(1, 2) = -i sum_k w_k G_{k sigma}(1, 2) G_{k - q, sigma}(2, 1)
 (element by element over the site-orbitals: `P^{ab}_q = -i sum_k w_k
 G^{ab}_k(1,2) G^{ba}_{k-q}(2,1)`, the pairwise `bubble1` of `G_k` and
 `G_{k-q}`, the first line at `k`; for a one-site basis `P_q` is even in
-`q`, so the order of the two lines does not matter there), then
+`q` without a Peierls pulse, so the order of the two lines does not
+matter there), then
 
 ```math
 W^{(2), sigma}_q(1, 2) = U(1) U(2) P^{-sigma}_q(1, 2),  (W^{ab} = U_a(1) U_b(2) P^{ab}),
@@ -204,44 +238,76 @@ lattice with the cluster for two bonds of different drives.
 With explicit spins the bare vertex of the density channel is
 `V_{sigma sigma'}(q, t) = V(q, t) + U(t) delta_{sigma, -sigma'}` (`V(q)`
 between every pair of spins, `U` between opposite spins); the
-polarization `P_q` of one spin channel (section 5) is block diagonal in
-spin. In the spin-symmetric case (`chi_{up up} = chi_{down down}` and
-`chi_{up down} = chi_{down up}`, which holds for every lattice model of
-this stage: the Hamiltonian and the initial state are spin independent)
-the susceptibility `chi = P + P V chi` reads
+polarization is block diagonal in spin, `P^{sigma sigma'} = delta_{sigma sigma'} P_{q sigma}`,
+each spin channel with the polarization of its own Green's function
+(section 5; `P_{q up}` differs from `P_{q down}` in a Zeeman field). The
+susceptibility `chi = P + P V chi` is solved on the spin structure
+(`cal{P}_q` the block-diagonal and `cal{V}_q` the full `2 s x 2 s` block
+of the spin structure, `chi_q` the four spin blocks, the spin, then the
+site-orbital):
 
 ```math
-chi_{up up} = P + P (V chi_{up up} + (U + V) chi_{down up}),  chi_{down up} = P (V chi_{down up} + (U + V) chi_{up up}),
+cal{P}_q = [[P_{q up}, 0], [0, P_{q down}]],  cal{V}_q = [[V_q, V_q + U], [V_q + U, V_q]],  chi_q = cal{P}_q + cal{P}_q * cal{V}_q * chi_q,
 ```
 
-so the spin sum `S = chi_{up up} + chi_{down up}` and the spin difference
-`D = chi_{up up} - chi_{down up}` decouple into two VIE2,
+one VIE2 of the library on the `2 s x 2 s` blocks (`vie2_mat`,
+`vie2_start`, `vie2_timestep_ws`; the kernel `F = -cal{P} cal{V}` with
+the vertex at the second argument of a block, `(cal{P} cal{V})(t, t') = cal{P}(t, t') cal{V}(t')`,
+the time of the convolution), whose solution is split into its four spin
+blocks `chi_{sigma sigma'}`. The screened interaction and the
+self-energy of a spin channel are
+
+```math
+W^{sigma sigma'}_q = [cal{V}_q * chi_q * cal{V}_q]_{sigma sigma'},  Sigma^{GW, a b}_{k sigma}(1, 2) = i sum_q w_q G^{a b}_{k - q, sigma}(1, 2) W^{sigma sigma, a b}_q(1, 2),
+```
+
+element by element over the site-orbitals, as the cluster GW (`gw.md`):
+the external line is spin-diagonal, so the diagonal spin block
+`W^{sigma sigma}` enters alone.
+
+For the on-site `U` alone (`V = 0`) the four spin blocks decouple into
+two pairs, one per column:
+
+```math
+chi_{sigma sigma} = P_{q sigma} + P_{q sigma} U * chi_{-sigma sigma},  chi_{-sigma sigma} = P_{q -sigma} U * chi_{sigma sigma},
+```
+
+so `chi_{sigma sigma} = P_{q sigma} + P_{q sigma} U * P_{q -sigma} U * chi_{sigma sigma}`
+starts at `U^0` and grows by two powers per iteration, while
+`W^{sigma sigma} = U chi_{-sigma -sigma} U` starts at `U^2`
+(`U P_{q -sigma} U`, the second Born) and grows by two as well: the
+powers `U^2, U^4, ...`, no `U^3` term.
+
+In a spin-independent state (`chi_{up up} = chi_{down down}` and
+`chi_{up down} = chi_{down up}`: a spin-independent Hamiltonian and
+initial state, no Zeeman field) the spin sum
+`S = chi_{up up} + chi_{down up}` and the spin difference
+`D = chi_{up up} - chi_{down up}` obey the two VIE2
 
 ```math
 S_q = P_q + P_q tilde{V}_q * S_q,  tilde{V}_q(t) = U(t) + 2 V(q, t),  D_q = P_q - P_q U * D_q,
 ```
 
-with `F = -P tilde{V}` and `F = P U` (the vertex at the second argument of
-a block on the right, at the first argument on the left), solved by the
-library (`vie2_mat`, `vie2_start`, `vie2_timestep_ws`). With
-`x = chi_{up up} = (S + D) / 2` and `y = chi_{up down} = (S - D) / 2` the
-screened interaction of a spin-diagonal block (the same for both spins)
-and the self-energy are
+with `chi_{up up} = chi_{down down} = (S + D) / 2` and
+`chi_{up down} = chi_{down up} = (S - D) / 2`, and the screened
+interaction is `W_q = V x V + V y (U + V) + (U + V) y V + (U + V) x (U + V)`
+with `x = (S + D) / 2` and `y = (S - D) / 2`, the same for both spins;
+the explicit-spin solve reproduces it (the tests B8 without and B10 with
+a Zeeman field of `tests/lattice_bonds.rs`, against the cluster GW). Until
+V9 (2026-12-08) this was the form the code solved, and a Zeeman field,
+which makes `chi_{up up} != chi_{down down}`, was out of its reach.
 
-```math
-W_q = V x V + V y (U + V) + (U + V) y V + (U + V) x (U + V),
-Sigma^{GW, ab}_{k sigma} = i sum_q w_q G^{ab}_{k - q, sigma} W^{ab}_q,
-```
-
-element by element over the site-orbitals, as the cluster GW (`gw.md`).
-The second Born is the `U^2` term of these equations with `V = 0`
-(`W = U x U`, `x = P + O(U)`); the screened interaction has no `U^3`
-term (`x = P + P U y`, `y = P U x`: the powers `U^2, U^4, ...`). The
-`gw` example of KadanoffBaym solves `W = V + V P W` with the vertex
-`U + 2 v cos q` and a polarization without spin structure, which has a
-`U^3` term; the two agree at order `U^2` only, and the comparison
-(`scripts/lattice-gw-vs-kb/`) is exact for the free propagation under
-the pulse and a report otherwise (section 8).
+The `gw` example of KadanoffBaym solves `W = v + v P W` with the vertex
+`U + 2 v cos q` and a polarization without spin structure: its powers
+are `v`, `v P v`, `v P v P v`, ..., so it has a `U^3` term for the
+on-site interaction. It agrees with `W^{sigma sigma}` through the order
+`U^2` only, and only when its polarization is ours: the example takes
+the line `k - q` first, `-i sum_k w_k G_{k - q}(1, 2) G_k(2, 1)`, which
+is `P_{-q}` of section 5, so under a Peierls pulse (`P_q != P_{-q}`)
+even the `U^2` term differs; and with bonds the second order differs
+already, `V P V + (U + V) P (U + V)` against `(U + V) P (U + V)`. The
+comparison (`scripts/lattice-gw-vs-kb/`) is exact for the free
+propagation under the pulse and a report otherwise (section 8).
 
 The instantaneous part is the Hartree-Fock block of section 4.
 

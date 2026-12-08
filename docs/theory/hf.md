@@ -29,9 +29,16 @@ H_phys(t) = sum_{a b} h_ab(t) c^dag_a c_b + H_int(t),
 H_int(t) = sum_i U_i(t) n_{i up} n_{i down} + sum_{i < j} V_ij(t) n_i n_j,
 ```
 
-with `N = sum_i n_i`. `h_ab(t)` is the spin-independent one-particle
-Hamiltonian: on-site energies `eps_i` on the diagonal and hoppings `t_ij`
-between site-orbitals, including their time-dependent drive. `V_ij` is
+with `N = sum_i n_i`. `h_ab(t)` is the one-particle Hamiltonian:
+on-site energies `eps_i` on the diagonal and hoppings `t_ij` between
+site-orbitals, including their time-dependent drive. The Zeeman field
+`h_i (t)` (`zeeman = [h_0, …]`, one entry per site-orbital, the drive
+target `zeeman.i`) shifts the on-site energy of spin 0 by `- h_i (t)` and
+of spin 1 by `+ h_i (t)`, `eps_{(i sigma)} = eps_i + (2 sigma - 1) h_i`
+with `sigma = 0, 1`, so a positive field polarizes spin 0; it is part of
+the one-particle Hamiltonian, the solver's and the physical one alike, and
+the exact diagonalization of the reference (`HubbardModel::with_zeeman`)
+takes the same sign. Without the field `h` is spin-independent. `V_ij` is
 symmetric, `V_ij = V_ji`, and couples distinct site-orbitals (`i != j`;
 two orbitals of the same site are distinct site-orbitals).
 
@@ -178,7 +185,10 @@ function `f(h_eff^M - mu_0) = [1 + exp(beta (h_eff^M - mu_0))]^-1`), while
 equilibrium Hartree-Fock equations of the cluster. Which branch it reaches
 depends on the starting point and on the mixing; the acceptance cases of
 P2 use parameters where the spin-symmetric branch is the stable fixed point
-of the simple iteration (`|U beta f (1 - f)| < 1`).
+of the simple iteration (`|U beta f (1 - f)| < 1`). A Zeeman field
+selects the polarized branch, the fixed point of
+`n_{i sigma} = f (eps_i + (2 sigma - 1) h_i + U_i n_{i -sigma} - mu)`
+(Z1 of `tests/zeeman.rs`).
 
 *Real time.* The self-consistent HF dynamics is the unitary evolution of
 `rho^M` under `h_eff(t) - mu_0`, with `h_eff(t)` evaluated on the current

@@ -1,18 +1,22 @@
 # The one-shot mode (P13)
 
 The one-shot evaluation of any `SelfEnergy` implementation
-(`src/driver/oneshot.rs`): the self-energy is evaluated once on the free
-propagator and the Dyson equation is solved once for every component,
-without the feedback of the self-consistent loops of `solve.rs`. The
-mode is selected by `solver.mode = "one-shot"`; the default
-`"self-consistent"` keeps the loops. The support matrix is that of the
-self-consistent mode (`docs/acceptance/p13-cases.md`); the one-shot
-result is generally not conserving, so no conservation law is checked.
+(`src/driver/oneshot.rs`): the self-energy is evaluated once on a base
+point and the Dyson equation is solved once for every component, without
+the feedback of the self-consistent loops of `solve.rs`. The mode is
+selected by `solver.mode = "one-shot"`; the default
+`"self-consistent"` keeps the loops. The base point is the free
+propagator (`solver.base = "free"`, the default) or the self-consistent
+solution of an approximation of the model table named by `solver.base`
+(V7, section 1.1). The support matrix is that of the self-consistent mode
+(`docs/acceptance/p13-cases.md`); the one-shot result is generally not
+conserving, so no conservation law is checked.
 
 ## 1. The base point
 
 The base point is the free propagator of the single-particle Hamiltonian
-`h (t)`, `Sigma = 0`:
+`h (t)`, `Sigma = 0`, unless `solver.base` names an approximation of the
+model table (section 1.1):
 
 ```math
 [ i d_1 - h (t_1) ] G0 (1, 2) = delta (1, 2),
@@ -24,8 +28,46 @@ and one `dyson_start`, and every step by `extrapolate_timestep` and one
 `dyson_timestep_ws` (a step with `Sigma = 0` is solved exactly once: the
 corrector of `solve.rs` has nothing to correct). `G0` is propagated to
 the last step first and is the input of every entry of the approximation
-afterwards; the output `G` and the two-time self-energy `Sigma` are
 separate sets and are never read by the approximation.
+
+### 1.1 A named base point (V7)
+
+`solver.base = "<approximation>"` takes the self-consistent solution of
+an approximation of the model table as the base point. The run layer
+solves that approximation with the loops of `solve.rs` first
+(`run::execute::solve_base`); its solution and its two-time self-energy
+are the sets `G0` and `Sigma [G0]` above, and the approximation of the
+`approximation` key is evaluated once on them
+(`driver::evaluate_one_shot`, the one-shot driver without the solve of
+the free propagator). The names are those of the `approximation` key of
+the model table, with the combinations the approximation takes
+(`docs/acceptance/v4-contracts.md`, section 6); `base` equal to the
+approximation of the key is allowed.
+
+Two cases are the point of the key.
+
+1. `base` equals the `approximation` of the key: the evaluation on the
+   self-consistent solution `G_sc` of an approximation reproduces that
+   solution, `Sigma [G_sc] = Sigma_sc` and
+   `G = Dyson ( Sigma_sc, h_eff [ G_sc ] ) = G_sc` up to the tolerances
+   of the loops. The acceptance measures `Sigma` bit for bit and `G`
+   within `1.7e-15` on every channel (the cases B1 of `tests/oneshot.rs`).
+2. `base = "hf"`: the Hartree field of the base point is the
+   self-consistent one. The density of the Hartree-Fock trajectory
+   differs from the self-consistent density by the order `U^2`, which
+   enters `h_eff` with one more power of `U`, so the first difference of
+   `G` of a second-order channel leaves the order `U^2` of the free base
+   point (section 3) for `U^3`, and that of the two-time self-energy
+   `U^3` for `U^4`. Measured: the local exponents of the distances
+   between the one-shot second Born on the Hartree-Fock base point and
+   the self-consistent second Born are `3.007` (`G`) and `4.001`
+   (`Sigma`) on the ring of four sites (the case B2, reported alone).
+
+The solve of a named base point is a self-consistent run: its events
+reach the log, while the statistics of the diagnostics (`run.time_*`,
+`run.iter_*`) count the one-shot evaluation alone. The Migdal field
+`g (t) x (t)` is formed with the density and the displacement of the
+solution of the base approximation, as with the free propagator.
 
 ## 2. The one-shot equations
 
@@ -89,9 +131,10 @@ The one-shot mode of the HF channel is the time-dependent Hartree
 theory with the free density; the one-shot 2B is the first iteration of
 the self-consistent loop, the Born series of the self-energy truncated
 at the second order with the free propagators in its lines. A base point
-with the self-consistent Hartree field would raise the common order of
-`G` to `U^2` for the second-order channels; it is not the convention of
-this stage (PLAN.md, P13: the base point is the free propagator).
+with the self-consistent Hartree field (`solver.base = "hf"`, V7,
+section 1.1) raises the first difference of `G` of the second-order
+channels from the order `U^2` to `U^3` and that of `Sigma` from `U^3`
+to `U^4`.
 
 ## 4. The bare Hubbard atom
 

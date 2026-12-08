@@ -114,3 +114,10 @@ pair lists of the bubble and of the self-energy; the workspace of the core
 (five bosonic `m x m` contours and the VIE2 workspace, `m` the number of
 pairs) next to the driver's `G` and `Sigma`. The cost of a run grows as
 `m^3` per Matsubara iteration (`p7-cases.md`, section 3).
+
+## 8. The Zeeman field (V9)
+
+With a Zeeman field (`hf.md`, section 1) the pair `(i up, j down)` and
+the rung are unchanged and the bubble `Phi` carries the two spins of the
+pair with `G_up` differing from `G_down`: the equations of section 2 are
+evaluated as written (Z3 to Z5 of `tests/zeeman.rs`).

@@ -40,6 +40,24 @@ enforced; the three lists are input, `U'` and `J` default to zero. Every
 coupling is time-dependent, `U_m(t)`, `U'_m(t)`, `J_m(t)`, and multiplies
 at the time argument of its vertex.
 
+*Remarks* : *Couplings of a listed pair*
+
+A pair `(m, m')` may take its own couplings instead of the averages: the
+keys `up_pair = [{ a, b, up }]` and `j_pair = [{ a, b, j }]` of
+`[kanamori]` list pairs of site-orbitals `a < b` of one site with their
+`U'` and `J`, each pair once (`Cluster::with_kanamori_pairs`); the listed
+values are constant in time and are not driven. The bare vertex of
+section 2 takes the listed values of a pair and the averages of every
+other pair (`Link::Fixed` of `src/model/kanamori.rs`), and the
+exact-diagonalization reference of section 5 the same pair values
+(`ed::KanamoriModel::with_pairs`). With every pair listed at the
+averages of its two orbitals the vertex is the one of the lists. Checks:
+`model::kanamori::tests::listed_pairs_take_their_couplings`,
+`ed::kanamori::tests::listed_pairs_reproduce_the_averaged_model`,
+`tests/kanamori.rs` K5 (a listed pair equal to the lists: `G` to
+`3e-16`, the exact state exactly) and K6 (the second-order coefficients
+with a listed pair against the exact diagonalization).
+
 *Remarks* : *Two-electron spectrum*
 
 With constant and uniform couplings, two electrons in the orbitals `m` and
@@ -272,3 +290,12 @@ of the Kanamori vertex are `KanamoriHartreeFock` and `KanamoriSecondBorn`.
   the Matsubara solve of the ladder grows as `m^3`; the second Born runs
   over the `80` tuples of the dimer pairwise instead. The measured run
   times and the peak memory are in `p8-cases.md`, section 5.
+
+## 8. The Zeeman field (V9)
+
+The Zeeman field (`hf.md`, section 1) enters the one-particle
+Hamiltonian alone; the Kanamori vertex and the equations of this document
+are unchanged and are evaluated spin-resolved. With `U' = J = 0` and the
+same field on the two orbitals of every site the model is the Hubbard
+one (Z6 of `tests/zeeman.rs`, under Hartree-Fock, the second Born, GW and
+the two ladders).

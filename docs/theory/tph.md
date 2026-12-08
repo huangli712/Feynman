@@ -107,3 +107,11 @@ As in `born2.md`.
 `V_ij` bond, and the particle-hole ladder of the pair basis otherwise
 (`vertex.md`, section 5), with the positive sign of the channel, as the
 particle-particle ladder.
+
+## 8. The Zeeman field (V9)
+
+With a Zeeman field (`hf.md`, section 1) the particle-hole ladder keeps
+`Phi^{sigma}` per spin, `Phi^{up}` differing from `Phi^{down}`, and its
+difference from GW is of order `U^3` as in the spin-symmetric case; the
+equations of section 2 are evaluated as written (Z3 to Z5 of
+`tests/zeeman.rs`).

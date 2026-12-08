@@ -175,8 +175,11 @@ the three ignored ones run with
    iteration cap alone (`step_max_iter`).
 4. On the dimer quench under the second Born the start-up loop fails at
    `ntau = 256` (`fourier`) and `512` (`fixpoint`) after 200 iterations at
-   an error of `1.7e-13` to `3e-13`: the default `start_tol` lies below the
-   rounding floor of the loop on these grids (decision D1, 1.6).
+   an error of `1.7e-13` to `3e-13`: the `start_tol = 1e-13` of the helpers
+   of the suite (`tests/util/cluster.rs`, `tests/util/lattice.rs`) lies
+   below the rounding floor of the loop on these grids. The default of the
+   configuration, `Solver::DEFAULT_TOL = 1e-10`, is not affected (decision
+   D1, 1.6; corrected on 2026-12-08: the first wording named the default).
 5. The GW loop of the `2 x 2` lattice at half filling (`U = 2`, `mu = 1`)
    is ill-conditioned: 46, 58 and 116 iterations of the three solvers and
    `0.43` between their results. The case M runs at `U = 1`, `mu = 0.7`.
@@ -196,11 +199,17 @@ the three ignored ones run with
 
 | number | question | until decided | decision |
 |---|---|---|---|
-| D1 | The default `start_tol` is below the rounding floor of the start-up loop on fine Matsubara grids (finding 4 of 1.5). Loosen the default (for instance to `1e-12`), scale it with `ntau`, or leave it and document the limit? | the default stays; a run on such a grid fails with exit code 3 and its diagnostic | open |
+| D1 | The start-up loop has a rounding floor of `1.7e-13` to `3e-13` on fine Matsubara grids: the dimer quench under the second Born at `ntau = 256` (`fourier`) and `512` (`fixpoint`) fails after 200 iterations with the `start_tol = 1e-13` of the helpers of the suite (finding 4 of 1.5). The default of the configuration, `Solver::DEFAULT_TOL = 1e-10`, lies far above it; the first wording of this row and of finding 4 named the default by mistake. | nothing; the default stays | **仅改正文档** (2026-12-08): no code change, the helpers of the suite keep `1e-13`; README states the floor and the `start_tol` at which a run stops |
 | D2 | With `method = "cg"` or `"fourier"` the auxiliary VIE2 solved by the same method leaves a Matsubara residual of `1.4e-4` to `7.9e-4`, far above `residual_tol` (2.1). Fail such runs at `residual_tol`, skip the check for the two methods, or always solve the VIE2 with the fixed-point solver? | the first implementation failed such runs | **B** (2026-12-07): the auxiliary VIE2 always takes the fixed-point solver; `solver.method` governs the Dyson equation alone |
 | D3 | The fixed-point corrections of `vie2_mat` do not solve every kernel in `12` steps (Kanamori TPH on the grid of the quick profile: `4.2e-6` at the solver order 2, diverging at the order 4, 2.1). Keep the hard check and let such runs fail, repeat the solve until the residual meets the threshold with a cap, or give the auxiliary check a looser threshold? | the first implementation failed such runs | **B** (2026-12-07): the solve is repeated with `12`, `24`, `48`, `96` corrections until the residual meets `residual_tol`; an inner error when it stops decreasing or at `96`, so the diverging solve stays an error |
-| D4 | 97.4 % of a run of the four-site ring is KadanoffBaym code and 54 % its naive matrix product `mul_acc_c`; the code of Feynman takes 0.25 % and no self-written kernel 0.15 % (5.2). The item V5b is closed by the measurement. Should the matrix product of the library (blocked, or a BLAS backend) become a task of KadanoffBaym, with Feynman documenting the profile? | the profile is recorded in 5.2; nothing is built in Feynman | open |
-| D5 | A persistent thread pool cannot reuse the borrowed jobs of the loops in safe std (5.4); re-spawning the threads costs 12-14 % of a lattice run with 4 threads and the imbalance of the static chunks 12-19 % (5.1). Routes: (A) leave it as a documented limit; (B) rewrite the 38 loops to jobs that own their data, with a `'static` pool in std (the estimate of Oracle: three days or more; about 10 % at 4 threads, more with dynamic chunks); (C) a crate with a scoped pool (no `unsafe` in Feynman, a new dependency); (D) the cheaper parts alone: dynamic chunk pulling inside the per-region scope for the imbalance, and small stacks for the spawned threads (both untested). | the measurement and the review are recorded; nothing is built | open |
+| D4 | 97.4 % of a run of the four-site ring is KadanoffBaym code and 54 % its naive matrix product `mul_acc_c`; the code of Feynman takes 0.25 % and no self-written kernel 0.15 % (5.2). The item V5b is closed by the measurement. Should the matrix product of the library (blocked, or a BLAS backend) become a task of KadanoffBaym, with Feynman documenting the profile? | the profile is recorded in 5.2; nothing is built in Feynman | **仅记录，不立项** (2026-12-08): no task in KadanoffBaym; the profile stays in 5.2 and in the `Scale limits` section of README |
+| D5 | A persistent thread pool cannot reuse the borrowed jobs of the loops in safe std (5.4); re-spawning the threads costs 12-14 % of a lattice run with 4 threads and the imbalance of the static chunks 12-19 % (5.1). Routes: (A) leave it as a documented limit; (B) rewrite the 38 loops to jobs that own their data, with a `'static` pool in std (the estimate of Oracle: three days or more; about 10 % at 4 threads, more with dynamic chunks); (C) a crate with a scoped pool (no `unsafe` in Feynman, a new dependency); (D) the cheaper parts alone: dynamic chunk pulling inside the per-region scope for the imbalance, and small stacks for the spawned threads (both untested). | the measurement and the review are recorded; nothing is built | **记为已知限制** (2026-12-08): no code; the cost of the re-spawning and the imbalance of the static chunks are stated in the `Scale limits` section of README |
+| D6 | The k-space GW presumes one polarization for the two spins (9.1 B): `P = (P_up + P_down) / 2`, the charge and spin channels from that one source, one `W_q` for both spins. Routes: (A) the explicit-spin form: one polarization per spin, the four response functions `chi^{sigma sigma'}` as four bosonic sets per q point solved from the vertex matrix in spin space (`V` couples to both spins, `U` to the opposite), `Sigma_{k sigma} = i sum_q w_q G_{k - q, sigma} W^{sigma sigma}_q`, the form the second Born with bonds already has (`src/sigma/kpoint_born2.rs:475-519`); the `two_particle` output of a lattice `gw` then carries the four `chi^{sigma sigma'}` with a spin column (the contract 5.2 amended, at `h = 0` the two diagonal and the two off-diagonal blocks are equal in pairs); (B) keep the charge/spin form and refuse `gw` and `flex` on a lattice with a Zeeman field (a configuration error). | nothing changes in `src/sigma/kpoint_gw.rs` | **A** (2026-12-08): the explicit-spin form with the four `chi^{sigma sigma'}` per q point; the lattice `gw` `two_particle` output takes the four blocks with a spin column |
+| D7 | The cluster rows of `matsubara_spectrum` take the spin-0 block alone (`src/run/observables.rs:236-257`, the contract 4.2 `# site orb omega A`). Routes: (A) keep it and state it in README; (B) refuse the observable on a cluster with a Zeeman field (a configuration error); (C) a `spin` column with both spins (the column set changes for every cluster, the cases W3-5 to W3-9 change). | unchanged | **C** (2026-12-08): a `spin` column with both spins, `# site orb spin omega A`; the contract 4.2 and the cases W3-5 to W3-9 change |
+| D8 | The bare drive target `zeeman` of the lattice-type tables. Routes: (A) as for `g` and `omega`: the key takes one value for every site-orbital or one per site-orbital; `zeeman` drives the single value, `zeeman.i` needs the list (a diagnostic otherwise); the cluster and the Kanamori tables take the list and `zeeman.i` alone; (B) `zeeman` drives every entry of the list to the same value. | nothing | **A** (2026-12-08): as for `g` and `omega` on the lattice-type tables; the list and `zeeman.i` alone on the cluster and the Kanamori tables |
+| D9 | V9 did not follow design principle 4 of the plan, which names V9 (the theory document first, one Oracle round on blocking problems, then the implementation): the order was the audit, the decisions D6 to D8, the implementation, the tests and the documents last, with no Oracle round; the deviation was not in 9.4 either. The evidence in place of the round: B10 (the momentum-space GW of the two-site cell in the field against the cluster GW, `G` `1.4e-15..4.8e-15`, `Sigma` `1.2e-15..4.1e-15`) and the goldens at `h = 0`. | nothing; the documents exist since V9f | **补做一轮** (2026-12-08): one post-hoc Oracle round, blocking problems only, on `docs/theory/lattice.md` section 6 and the spin-structure paragraph of `docs/theory/flex.md`, against `src/sigma/kpoint_gw.rs`; a blocking item is fixed and the gates rerun before the records of V9 close; the deviation is recorded in 9.4; V10b and V11b follow principle 4 as written |
+| D10 | The cluster rows of `quasiparticle` and the lattice rows of `self_energy` average over the two spins (9.1 F): with a Zeeman field they describe neither spin alone. The stage kept the average and stated it (the contract 8.2) without asking. Routes: (A) a `spin` column in both files, one row per spin; (B) keep the average; (C) refuse the two observables on a model with a Zeeman field (a configuration error). | the two writers | **A** (2026-12-08): a `spin` column in `quasiparticle.txt` (the cluster rows) and `self_energy.txt` (the lattice rows), the goldens regenerated; a supplement of V9 (V9h) before V10 |
+| D11 | The plan words the weak-coupling check of V10b as the third-order coefficient against the exact diagonalization; the stage delivers the scaling of the error instead (M4 of `tests/multi_orbital.rs`: the exponent of the distance between the couplings `1 / 16` and `1 / 32` is `3.08` for the second Born, `3.89` for FLEX and `3.76` for TOA on the two-orbital atom; the fourth order of FLEX and TOA is not yet isolated, the fifth order still contributes). Routes: (A) keep M4 as delivered, since M1 (the isomorphism, identical to the last bit) and M2 (the rings) carry the single-orbital third-order checks over to the multi-orbital cluster and lattice; (B) add a case that extracts the third-order coefficient of the Matsubara elements by finite differences on both sides (the way of the K series of `tests/kanamori_third.rs`) and bounds its distance; (C) both. | M4 as delivered | open (2026-12-08, V10b) |
 
 ## 2. Robustness and documentation drift (V2)
 
@@ -375,8 +384,9 @@ golden of the profile, the `*_converges` cases gone),
 `docs/acceptance/p1-cases.md` (row I, with V2f). README: a note on the
 Matsubara solvers (the first-order error of `cg` and `fourier`, the
 stagnation of `cg` on the GW dimer at `ntau = 32`), the auxiliary solve
-iterated to `residual_tol`, and the limit of the default `start_tol`
-(D1, left open by the owner and documented as a limit); the report
+iterated to `residual_tol`, and the rounding floor of the start-up loop
+(D1: the first wording named the default by mistake, corrected on
+2026-12-08; the floor is documented); the report
 lines. Appendix C of `PLAN.md` is left to V13.
 
 Four rustdoc warnings that predate v4 (links to `pulse_field` and
@@ -911,4 +921,850 @@ KadanoffBaym `9ba596d` (clean tree), measured on 2026-12-08 (04:06 to
 doc --no-deps` without warnings; quick profile 705 passed, 0 failed, 28
 ignored over 34 binaries (about 5 minutes); release profile 705 passed,
 0 failed, 28 ignored (about 9 minutes). The 28 ignored cases are the
-golden writers. The decisions open after the stage: D1, D4 and D5.
+golden writers. The decisions open after the stage were D1, D4 and D5; the
+owner closed them on 2026-12-08 (1.6) and accepted the stage, with the
+deviations 1, 2 and 8 of section 10 of the plan ratified (the limit of the
+Pade spectrum, the arrays of `quantity` and `channel`, the column order of
+`ldos.txt`).
+
+## 7. The base point of the one-shot mode (V7)
+
+| Stage | Files | Cases | Measured values | Golden | Gates |
+|---|---|---|---|---|---|
+| V7a | `src/driver/oneshot.rs` (`evaluate_one_shot`, `evaluate_one_shot_diagnostics`; `solve_one_shot(_diagnostics)` is `solve_free` followed by them, same signature and behaviour), `src/driver/mod.rs` (the re-exports) | `driver::oneshot::tests::o4_given_free_base_is_the_one_shot_solve` | `solve_one_shot` and `solve_free` followed by `evaluate_one_shot` give the same `G` and `Sigma` | `p13-oneshot-2b-ring-quench` unchanged (S8) | pass |
+| V7b | `src/config/typed.rs` (`Solver.base`, `Solver::DEFAULT_BASE`, the string read of `base`, the summary line after `solver.mode`, `check_base`), the `base` field of the other `Solver` literals of `src/` and `tests/` | `config::typed::tests::base_is_validated`, `tests/cli.rs::base_is_validated`, `summary_echoes_the_solver_settings` | the summary carries `solver.base` after `solver.mode` in every mode; four diagnostics name `solver.base` with its line (the exit code 1) | none | pass |
+| V7c | `src/run/execute.rs` (`base`, `solve_base`, `drive` with the flag of a solved base point), `src/run/cluster.rs`, `lattice.rs`, `holstein.rs` (the approximation of the base point by name: `ClusterApproximation::new`, `LatticeApproximation::new`, `Part::new`) | `tests/cli.rs::one_shot_on_a_named_base` | the GW dimer evaluated once on its own self-consistent solution: the density of `density.txt` against the self-consistent run `<= 1e-10` (asserted); the report and `summary.txt` carry `solver.base = gw` | none | pass |
+| V7d | `tests/oneshot.rs` (B1.1-B1.3, B2) | `b1_own_base_cluster`, `b1_own_base_lattice`, `b1_own_base_phonons`, `b2_hartree_fock_base_of_the_second_born` | notes 4 and 5 | none | pass |
+
+Notes.
+
+1. API: `driver::evaluate_one_shot(approx, ctx, base, g, sigma, log)` and
+   `evaluate_one_shot_diagnostics` run the one-shot driver on a given base
+   point (the Matsubara component by one `dyson_mat`, the start-up block by
+   `from_mat_k` and one `dyson_start`, every step by
+   `extrapolate_timestep` and one `dyson_timestep_ws`), the self-energy
+   evaluated once per component on `base`;
+   `solve_one_shot(_diagnostics)` is `solve_free` followed by them. The
+   base point of the evaluation and its two-time self-energy are never
+   read by the approximation that is evaluated.
+2. The key: `[solver] base`, a quoted string, `"free"` by default, allowed
+   in the one-shot mode alone. Its names are those of the `approximation`
+   key of the model table, with the combination checks of that key
+   (`check_electronic`), because the run layer constructs the
+   approximation of the base point the same way. The contract, the names
+   per model and the diagnostics are in `docs/acceptance/v4-contracts.md`
+   section 6; the equations and the perturbative orders in
+   `docs/theory/oneshot.md` section 1.1.
+3. The run layer: `run::execute::base(config)` returns the name of the
+   base point; `solve_base` solves that approximation with the
+   self-consistent loops and relays its events to the log; `drive` takes
+   the flag of a solved base point and calls `evaluate_one_shot_diagnostics`
+   for a named base point, `solve_one_shot_diagnostics` for the free one.
+   The output files, the drifts and the report are those of the
+   evaluation.
+4. B1, the evaluation on the self-consistent solution of the same
+   approximation against that solution (the ring of four sites as a
+   cluster and in momentum space, the quench `U: 0.5 -> 1` scaled by
+   `0.1`, the solver order 2, 6 steps): `Sigma` bit for bit on every
+   channel; `G` within `1.7e-15` (the bound `1e-9`, ten times the
+   `residual_tol` of the helpers). Cluster HF `6.7e-16`, 2B `2.0e-16`, GW
+   `1.4e-16`, TPP `1.6e-15`, TPH `1.1e-15`; Kanamori `khf` `6.9e-18`,
+   `k2b` `1.0e-15`; lattice HF `1.4e-17`, 2B `5.6e-17`, GW `5.6e-16`, TPP
+   `1.2e-16`, TPH `5.7e-17`, with a bond HF `5.6e-16` and GW `7.9e-16`;
+   Migdal `2.2e-16`; `2b+migdal` `6.9e-18`.
+5. B2, the one-shot second Born on the Hartree-Fock base point against the
+   self-consistent second Born (reported alone): the distance of `G`
+   `7.243e-7 / 8.873e-8 / 1.103e-8` and of `Sigma`
+   `3.587e-6 / 2.238e-7 / 1.398e-8` at the scales `1`, `1 / 2` and `1 / 4`
+   of `lambda = 0.1`; the local exponents `3.007` (`G`) and `4.001`
+   (`Sigma`), the same on the cluster and on the lattice. The free base
+   point gives `2` and `3` (P13): the self-consistent Hartree field
+   removes one order of `U` from each.
+6. The statistics of `--diagnostics` (`run.time_*`, `run.iter_*`) count
+   the one-shot evaluation alone; the self-consistent solve of a named
+   base point is neither timed nor counted, its events reach the log.
+
+### 7.5 A defect of the Migdal start-up entry, found by B1.3
+
+`KPointMigdal::write` (`src/sigma/migdal.rs`) wrote, in one pass over the
+steps of an entry, the source `g_0 n - g_0 n_0` of a step and then its
+displacement. The start-up rows of the Gregory weights read the sources
+up to the order `k` (`Holstein::displacement`: `n1 = max(last, k)`), so
+the displacement of the start-up step 1 (and of every step below `k` at a
+higher order) took the source of the later steps of the block from the
+previous entry: the previous iteration in the self-consistent loops (a lag
+of one iteration behind the accepted solution, of the order of
+`start_tol`), the initial zero in a single evaluation. Every one-shot run
+with Migdal therefore carried a wrong field at step 1, the one-shot Migdal
+on the free propagator of P13 included: in B1.3 before the change `G`
+differed by `5.1e-8` from the self-consistent solution while `Sigma` was
+bit for bit, and the displacement of step 1 of the first evaluation was
+`0.0371178` against `0.0370831` of a repeated one (the case U6,
+`start_entry_reads_its_own_sources`, red on the code of `5346ce7`).
+
+Since V7 the sources of the steps of an entry are written before the
+displacements; a propagation step reads the sources up to its own step
+and is unchanged. The effect on the self-consistent results is the size
+of the lag: the four P12 error tables of
+`docs/acceptance/approximation-error/p12/`, which the Holstein suite
+rewrites on every run, moved in 110 cells by at most `2.5e-13` (`1.5e-12`
+relative; the Migdal dimer by `2.8e-17`), and every golden standard
+passes in both profiles. `docs/theory/migdal.md` section 4 states the
+order of the entry.
+
+### 7.6 Deviations from the plan
+
+1. (b) The unknown names are more than the plan listed: every combination
+   the `approximation` key refuses is refused for `base` on
+   `solver.base` (TOA or FLEX on a lattice with a bond, `hf` on the
+   phonon tables, ...).
+2. (d) B1 covers seventeen channels, more than the case "`base` equals the
+   chosen approximation" of the plan: HF, 2B, GW, TPP and TPH of a cluster
+   and of a lattice, HF and GW with a bond, the Kanamori `khf` and `k2b`,
+   Migdal and `2b+migdal`.
+3. The statistics of the diagnostics count the evaluation alone (note 6).
+4. The scripts of `scripts/` do not build: the seven `Solver` literals of
+   their copied `util` modules lack `residual_stride` and `step_anderson`
+   since V3 and `base` since V7 (`cargo check` of `chain-2b-vs-kb`: one
+   error E0063). V12 replaces the copies with `tests/util`.
+5. The start-up entry of Migdal was corrected (7.5); the plan has no item
+   for it.
+
+### 7.7 Gates of V7
+
+On `5346ce7` (V1 to V6 committed by the owner on 2026-12-08 at 09:49) plus
+the uncommitted changes of V7 and the document edits of the decision
+round, against KadanoffBaym `9ba596d` (clean tree), measured on
+2026-12-08 (11:27 to 11:56, a load average of 32 to 35 from other
+processes): `cargo fmt --check` pass; `cargo clippy --all-targets -- -D
+warnings` pass; `cargo doc --no-deps` without warnings; quick profile
+714 passed, 0 failed, 28 ignored over 34 binaries (467 s of binary time);
+release profile 714 passed, 0 failed, 28 ignored (1056 s of binary time).
+705 (V6) + 9 = 714: two cases of `tests/cli.rs`, four of `tests/oneshot.rs`,
+U6 of `src/sigma/migdal.rs`, `o4` of `src/driver/oneshot.rs` and
+`base_is_validated` of `src/config/typed.rs`. The 28 ignored cases are the
+golden writers. No decision is open.
+
+## 8. The model and the drives (V8)
+
+| Stage | Files | Cases | Measured values | Golden | Gates |
+|---|---|---|---|---|---|
+| V8b | `src/model/drive.rs` (`DriveShape::Table`, `Drive::table`, the name `table`), `src/config/cluster.rs` (`shape = "table"` with `table = [...]` of a drive), `src/config/typed.rs` (the checks of the times of the table as of a ramp), `tests/cluster.rs`, `tests/cli.rs` | `model::drive::tests::table_envelope`, `table_needs_two_finite_samples`, `tests/cli.rs::table_drive`, `tests/cluster.rs::table_drive_conserves` | the conservation after a quench by a table drive, `N` and the energy per cell: `7.4e-4` / `2.6e-3` at the order 2, `6.0e-4` / `1.1e-3` at the order 4 | none | pass |
+| V8c | `src/model/lattice.rs` (`Pulse.axis`, `Pulse.table`, `Pulse::sampled`, `Pulse::along`, `settle_axis`), `src/model/cluster.rs` (the Peierls phase by the full dot product `A . r`), `src/config/lattice.rs`, `src/config/cluster.rs` (the keys `axis` and `table` of the field tables), `src/config/typed.rs`, `tests/peierls.rs`, `tests/cli.rs` | `tests/peierls.rs` P4, P5, P6; `config::lattice::tests::field_table_and_axis`, `config::typed::tests::field_axis_is_checked`, `tests/cli.rs::field_table_and_axis` | the swapped k points `2.2e-16` (the unacted field `6.4e-3`); the Hamiltonian along `y` against the one along `x` `0`; a sampled pulse against the analytic one `2.9e-1` / `7.3e-2` / `1.9e-2` at 10 / 20 / 40 samples (the second order) | the Peierls goldens unchanged | pass |
+| V8d | `src/model/cluster.rs` (`up_pair`, `j_pair`, `with_kanamori_pairs`, `ClusterError::Pair`), `src/model/kanamori.rs` (`Link::Fixed`), `src/ed/kanamori.rs` (`with_pairs`), `src/config/cluster.rs` (`up_pair`, `j_pair`, `pair_array`), `tests/kanamori.rs`, `tests/cli.rs` | `model::kanamori::tests::listed_pairs_take_their_couplings`, `ed::kanamori::tests::listed_pairs_reproduce_the_averaged_model`, `config::cluster::tests::kanamori_pairs`, `tests/cli.rs::kanamori_pairs`, `tests/kanamori.rs` K5, K6 | notes 2 to 4 | none | pass |
+| V8a | `src/model/holstein.rs` (rewritten: `omega: Vec<Coupling>`, `HolsteinError::FrequencyPair`, `Propagator`, `Holstein::propagator`, `displacement_driven`), `src/sigma/migdal.rs` (`free_driven`, the propagators of `Workspace`, the displacement branch), `src/observables/phonon.rs` (`mode_energy_driven`, `mode_occupation_driven`), `src/run/holstein.rs`, `src/run/observables.rs`, `src/config/cluster.rs` (`Target::Omega`), `src/config/lattice.rs`, `src/config/holstein.rs` (`frequencies` as couplings), `src/config/typed.rs` (the checks at configuration time), `tests/holstein.rs` (H21, H22), `tests/cli.rs` | `model::holstein::tests` (four), `sigma::migdal::tests::free_propagator_of_a_constant_frequency_through_the_phase_space`, `frequency_quench_of_the_free_mode`, `tests/cli.rs::holstein_frequency_drive`, `tests/holstein.rs` H21, H22 | notes 5 to 8 | the Migdal goldens unchanged (H8) | pass |
+
+Notes.
+
+1. (b) The table shape is the envelope `s (t)` of a drive sampled at the
+   equidistant times of `[t0, t1]`, linearly interpolated, `0` before `t0`
+   and the last sample after `t1`; at least two finite samples
+   (`DriveShape::table`). The times are checked as those of a ramp.
+2. (d) The pair values: `Cluster::with_kanamori_pairs(up, j)` takes
+   `(a, b, U')` and `(a, b, J)` with `a < b` two site-orbitals of one
+   site, each pair once (`ClusterError::Pair` otherwise); the bare vertex
+   takes the listed values of a pair through a fixed link and the
+   averages of every other pair, and `ed::KanamoriModel::with_pairs` the
+   same values. The vertex with one pair listed against the model whose
+   lists average to the same couplings of the three pairs: `1e-14` on
+   every element; a listed pair equal to the averages leaves the vertex
+   unchanged; the reference with every pair listed against the per-orbital
+   lists: `1e-13` sector by sector and in the thermal state.
+3. (d) K5, a listed pair equal to the averages on the two-orbital dimer:
+   `G` under the second Born `2.8e-16`, the exact state `0`, and the free
+   solution at zero coupling `0`. K6, the second-order coefficients with
+   a listed pair (the exact reference built the same way):
+   `dN/x^2` 2B `-0.29685` against ED `-0.29584`, `dE_int/site/x^2`
+   `-0.76197` against `-0.73645`, the Hartree field `1.4e-17`, within the
+   thresholds of K3; against the per-orbital lists `0`.
+4. (d) `tests/kanamori.rs` shares `ed_dimer_of`, `second_order_coefficients`
+   and `assert_second_order` between K3 and K6.
+5. (a) The frequency is a coupling. `Holstein::new` takes the frequencies
+   as `Coupling`s, `Holstein::omega(q)` became `omega_initial(q)` and
+   `omega_at(q, t)`; the constructor refuses a frequency that is not
+   positive at every time (`HolsteinError::FrequencyNotPositive`: the
+   initial value, the value after the drive, a sample of a table) and a
+   pair `q`, `-q` with unequal couplings (`HolsteinError::FrequencyPair`).
+   A driven frequency takes the time-dependent path: the free propagator
+   `free_driven` from the classical propagator of the mode
+   (`Holstein::propagator`: the two fundamental solutions and the response
+   to a unit source by the Runge-Kutta of the order 4, the sub-steps of a
+   step doubled until the states of `sub` and `2 sub` agree to `1e-13`),
+   the displacement from the full source (`Holstein::displacement_driven`),
+   the energy and the number of every mode at the frequency of the step
+   (`mode_energy_driven`, `mode_occupation_driven`). The equations are in
+   `docs/theory/migdal.md`, section 3.1, the keys and the diagnostics in
+   `docs/acceptance/v4-contracts.md`, section 7.
+6. (a) The time-dependent path against the closed forms: the propagator
+   of a constant frequency `2.5e-13` (the bound `1e-12`); the displacement
+   against the deviation form of the constant frequency `8.6e-14` at the
+   orders 2 and 4 (the bound `1e-12`); the displacement under the quench
+   `Omega_0 -> Omega_1` at a constant coupling and density against the
+   closed form `3.6e-14`; the phase-space free propagator against twice
+   `green_single_pole` on every stored element `6.4e-14` (the bound
+   `1e-12`); after the quench at `g = 0`: `< X^2 >` `1.0e-13`, `D0^R`
+   `3.1e-13`, the Matsubara diagonal `2.2e-16`.
+7. (a) The run: a frequency driven to its own value reproduces the
+   constant path on the ring of `N = 4` (H21): `n` `1.3e-15`, `x`
+   `1.0e-15`, `n_ph` `7.5e-13`, `E_ep` `6.1e-16`, `E_ph` `7.5e-13`, `G`
+   `2.1e-15` (the bounds `1e-9` and `1e-10`). After the ramp
+   `Omega: 1 -> 0.8` on `[0, 0.5]` at `g = 0.3` (H22), `N` and
+   `E_0 + E_ep + E_ph` per cell stay at their values at the end of the
+   ramp: quick `4.0e-3` / `9.0e-3`, release `6.4e-5` / `1.5e-4`, the
+   thresholds of H1. The Migdal golden standards pass unchanged in both
+   profiles (H8).
+8. (a) The configuration: `omega` drives every q point, `omega.i` one q
+   point; the configuration checks that the frequencies are positive
+   after the drive and equal at `q` and `-q` (the initial state included)
+   before the run (the exit code 1, reported on `omega`), and the form of
+   `omega` against the drive as for `g`. `tests/cli.rs::holstein_frequency_drive`
+   covers the accepted drives (`omega`, a pair `omega.1` and `omega.3`
+   alike, a self-inverse `omega.1` on two points) and the five
+   diagnostics.
+9. Four defects of the first implementation of (a) were caught by the new
+   cases before the stage closed and are not in the tree: an inverted `?`
+   in the positivity test of the couplings, a sub-step loop that advanced
+   the state on every doubling, the sign of the commutator term of
+   `free_driven` (found by the comparison with `green_single_pole`), and
+   the coherent energy fed the displacement instead of its square, with
+   the zero-point constant of the phonon number wrong (found by H21
+   against the constant path). A rustdoc warning of V8c (a public doc
+   linking the private `Pulse::settle_axis`) was removed.
+
+### 8.6 Deviations from the plan
+
+1. (a) The displacement of the time-dependent path integrates the constant
+   part of the full source through the response `w` of the propagator and
+   the deviation by the Gregory weights. The full source of the plan is
+   kept (the coherent response of a pure frequency quench is there); the
+   form makes the constant part exact and the constant path equal to the
+   deviation form (`8.6e-14`), where a quadrature of the whole source
+   would carry the truncation error of the start-up rows.
+2. (a) The positivity after the drive and the pair condition are checked
+   at configuration time, both on `omega`; the plan asked a diagnostic
+   for `omega.i` alone and an assertion in the constructor. The
+   constructor returns the errors instead of asserting.
+3. (a) The pair condition holds for the initial state too: the
+   frequencies of `q` and `-q` are one coupling each and must be equal
+   before the drive as well, so a pair driven alike from unequal initial
+   values is refused. The plan states the condition for `t` alone.
+4. (a) `phonon_fluctuation.txt` keeps `p2 = < X'^2 > / Omega_0^2` with the
+   initial frequency and `phonon_spectrum.txt` the initial frequency; the
+   plan lists the files `phonon.txt` and `energy.txt` alone.
+5. (c) The current tables and the optical conductivity keep the first
+   Cartesian axis; the plan does not mention them.
+6. The order of execution was (b), (c), (d), (a); the plan lists (a)
+   first.
+7. The scripts of `scripts/` do not build since V3 (7.6); since V8
+   `Holstein::new` takes the frequencies as couplings (`scripts/lattice-bench`).
+   V12 restores them.
+
+### 8.7 Gates of V8
+
+On `5346ce7` (V1 to V6 committed by the owner on 2026-12-08 at 09:49) plus
+the uncommitted changes of V7 and V8 and the document edits of the
+decision round, against KadanoffBaym `9ba596d` (clean tree), measured on
+2026-12-08 (14:35 to 14:47, a load average of 3 to 6 from other
+processes): `cargo fmt --check` pass; `cargo clippy --all-targets -- -D
+warnings` pass; `cargo doc --no-deps` without warnings; quick profile 739
+passed, 0 failed, 28 ignored over 34 binaries (258 s of wall time);
+release profile 739 passed, 0 failed, 28 ignored (418 s of wall time).
+714 (V7) + 25 = 739. The unit cases: `model::drive::tests` two
+(`table_envelope`, `table_needs_two_finite_samples`), `model::holstein.rs`
+three, `sigma::migdal.rs` two, `model::kanamori.rs` and `ed::kanamori.rs`
+one each, `config::lattice::tests` and `config::typed::tests` one each
+(`field_table_and_axis`, `field_axis_is_checked`), `config::cluster::tests`
+two (`table_drive`, `kanamori_pairs`). The integration cases:
+`tests/cli.rs` four (`table_drive`, `field_table_and_axis`,
+`kanamori_pairs`, `holstein_frequency_drive`), `tests/peierls.rs` three
+(P4 to P6), `tests/cluster.rs` one, `tests/kanamori.rs` and
+`tests/holstein.rs` two each. The 28 ignored cases are the golden
+writers. No decision is open.
+
+## 9. The Zeeman field (V9)
+
+### 9.1 The audit of the spin symmetry
+
+The first item of the stage: every approximation was read for the places
+that presume the two spin channels to be equivalent. Four parallel passes
+covered the cluster approximations, the k-space approximations, the
+model, run, configuration, exact-diagonalization and observable layers,
+and the tests and the theory documents; every finding below was checked
+against the code at the cited lines.
+
+**A. Where the spin index is dropped (the one-particle term).**
+
+| place | today | consequence |
+|---|---|---|
+| `src/run/grid.rs:143-145` | `HamiltonianSet::from_fn(.., |c, k, _| lattice.hamiltonian(k, c, mu, &a_field))`: the third argument of the closure is the spin block index (`src/greens.rs:219-239`: `build(&contour, k, b)` for `b` in `0..blocks_per_point()`) and is discarded | the two spin blocks of every k point are identical copies; a spin-dependent `h` cannot be expressed |
+| `src/model/lattice.rs:695-723` `hamiltonian`, `:677-689` `one_particle`, `:625-639` `block` | no spin parameter; `block` writes `eps_i (t) - shift` into the diagonal | no entry point for the term |
+| `src/observables/lattice.rs:100-108` `one_particle_block` | calls `block` without a spin; `total_kinetic_energy` (`:115-136`) and `kinetic_energy_k` (`:142-166`) multiply the same block into `rho_{k sigma}` | `e_kin`, and the `e_0` column of the phonon tables (`src/run/holstein.rs:91`), would miss the Zeeman energy, where the cluster path has it (`h_phys`, `src/run/grid.rs:82`) |
+| `src/model/lattice.rs:601-609` `is_stationary_free` | lists `mu`, `eps`, the hoppings, `u`, `v` and the pulse | a driven Zeeman field must join the list (the Drude criterion, `src/run/observables.rs:1148`) |
+| `src/model/cluster.rs:637-642` `fill_block_with` | `e = eps_i (t) - shift` written into both spins | the one entry point of the cluster: `(2 s - 1) h_i (t)` reaches `hamiltonian_in_field` (`:571-591`, the solver) and `one_particle_in_field` (`:545-556`, `h_phys`, the kinetic energy and the bond currents) at once |
+
+The driver needs no change: `SolverContext.h` (`src/driver/context.rs:19-34`),
+`copy_hamiltonian_at` (`src/driver/solve.rs:146-156`) and `from_ham_mat`
+(`src/driver/residual.rs:298`) carry every block of `h`.
+
+**B. The one approximation that presumes the two spins equivalent: the
+k-space GW, `src/sigma/kpoint_gw.rs`.**
+
+| place | presumption |
+|---|---|
+| `:596-615` `self_polarize` | `w = -0.5 core.weight()` (`:604`) and `for spin in 0..SPIN` (`:608`) accumulate both spins into one `p`: `P_q = (P_up + P_down) / 2` |
+| `:212-216` `channels` | the charge channel `S` (the kernel `-P tilde V`, `:213`) and the spin channel `D` (the kernel `+P U`, `:214`) are driven by that one `p` (`solve_both`, `:622-655`) |
+| `:661-705` `screen` | `x = (S + D) / 2`, `y = (S - D) / 2` (`:680-681`) and `W = V x V + V y (V + U) + (V + U) y V + (V + U) x (V + U)` (`:689-694`): one `W_q` for both spins |
+| `:716-726` `channel_vertex` | `tilde V = 2 V + diag(u)`: one spin row of the vertex matrix, valid for one polarization shared by the two spins |
+| `:732-755` `contract` | `Sigma_{k sigma}` is written for both spin blocks from `G_{k - q, sigma}` and the same `W_q` |
+| `:91-157` `Workspace` | `p`, the four kernels, `S`, `D` and `W` are `SpinLayout::Bosonic` sets with one block per q point |
+| `:516-555` `auxiliaries` | `S` as `charge` and `D` as `spin` without a spin index (the contract `docs/acceptance/v4-contracts.md`, 5.2) |
+
+`src/sigma/kpoint_flex.rs` inherits it through `KPointGW` (`:18`,
+`:86-89`, `:139-147`); the k-space TOA has no GW part. With
+`n_up != n_down` the four response functions `chi^{sigma sigma'}` are
+four different objects and the charge/spin pair no longer represents
+them; `docs/theory/lattice.md:233-246` and `docs/theory/flex.md:295-310`
+state that the decoupling needs a spin-independent Green's function. The
+explicit-spin form is that of the second Born with bonds,
+`src/sigma/kpoint_born2.rs:475-519` (the four `W^{tau sigma}` from
+`P^{-sigma}`, `P^{-tau}` and the spin sum).
+
+**C. Already spin-resolved, no change.**
+
+- Cluster (the dense block, `a = 2 m + sigma`): HF (`src/sigma/hf.rs:75-111`
+  with `src/model/vertex.rs:130-160`: the Hartree sum reads `rho (c, c)`
+  per spin-orbital), 2B (`src/sigma/born2.rs:221-236`, `:242-272`,
+  `:282-307`: the bubble over every element of the `d x d` block, the
+  exchange on the full `G`), GW (`src/sigma/gw.rs:153-187`: the full
+  matrix equation, no channel decomposition), TPP and TPH
+  (`src/sigma/tpp.rs:222-257`, `src/sigma/tph.rs:229-264`: the pairs read
+  the spin and the opposite spin), FLEX and TOA (`src/sigma/flex.rs:94-138`,
+  `src/sigma/toa.rs:389-431`: elementwise combinations), the Kanamori HF,
+  2B, GW, TPP, TPH, `tph-full` and the third-order channels
+  (`src/sigma/kanamori.rs:89-218`, `kanamori_ladder.rs:86-314`,
+  `kanamori_third.rs:107-180`; the bare vertex and its Hartree-Fock block
+  read the full density matrix, `src/model/kanamori.rs:174-196`), the
+  shared `LadderCore` and the pair basis (`src/sigma/ladder.rs:84-95`,
+  `:506-555`, `src/sigma/pairs.rs:91-112`, `:222-304`).
+- k-space: HF (`src/sigma/kpoint_hf.rs:267-325`: `u (a) n [1 - spin]`,
+  `v (n [0] + n [1])`, the Fock term on `rho [kq * SPIN + spin]`), 2B
+  (`src/sigma/kpoint_born2.rs:298-325`, `:331-355`, `:564-605`), the
+  on-site ladders (`src/sigma/kpoint_ladder.rs:142-227`, `:467-491`,
+  `:528-559`: one block per `(q, spin)`, the bubble reads the spin and the
+  opposite spin), the pair-basis ladders (`src/sigma/kpoint_pairs.rs:205-293`,
+  `:423-478`, `:484-545`: the spin pair `(s, t)` is part of every type),
+  TOA (`src/sigma/kpoint_toa.rs:180-262`).
+- Phonons: `src/sigma/migdal.rs:830-848` sums the two spin bubbles of the
+  total density (a plain sum), `:958-985` writes `Sigma_{k sigma}` per
+  spin block, `:988-997` adds the spin-independent phonon field.
+
+**D. The exact-diagonalization references.** Three diagonal entries take
+the term: `src/ed/hubbard.rs:123-127` (`eps_i (n_up + n_dn)`),
+`src/ed/kanamori.rs:184-187` (`one_body_matrix`) and
+`src/ed/holstein.rs:219-224` (`one_particle_matrix`, every phonon state).
+`ThermalState` and `RealTimeEvolution` are generic over `SectorModel`
+(`src/ed/model.rs:36-74`) and need no change; `density (i, sigma)`
+(`src/ed/hubbard.rs:277-284`) gives the magnetization.
+
+**E. The configuration.** The key and the targets mirror `onsite` and
+`onsite.i`: `Target` (`src/config/cluster.rs:81-158`), `ClusterSpec`
+(`:191-242`), `cluster()` (`:253-307`), `read_cluster` (`:319-457`),
+`check_targets` (`:463-504`), `drive_array` (`:825-941`: the `expected`
+strings `:857-863`, the `accepted` closure `:864-867`), `LatticeSpec`
+(`src/config/lattice.rs:91-139`), `lattice()` (`:154-203`), `read_lattice`
+(`:217-452`); `[holstein]` and `[hubbard-holstein]` follow through
+`read_holstein` (`src/config/holstein.rs:148-157`). `Display for Config`
+echoes no model key (`src/config/typed.rs:461-492`): nothing to add.
+
+**F. Observables.** `spin_density`, `momentum_density`,
+`cell_particle_number` and `occupation` are spin-resolved
+(`src/observables/density.rs:21-46`, `src/observables/lattice.rs:52-64`,
+`src/run/observables.rs:1167-1199`, `:1253-1275`) and will show the
+magnetization unchanged. Three places presume `n_up = n_down`: the
+cluster rows of `matsubara_spectrum` take the spin-0 block alone
+(`src/run/observables.rs:236-257`), the cluster quasiparticle row averages
+the instantaneous self-energy over the spins (`:626-634`), the lattice
+`self_energy` rows divide by `SPIN` (`:785-806`). The spin sums of `ldos`,
+`tr_arpes`, `tr_pes`, `dos` and the FDT fit are sums by definition and
+stay correct.
+
+**G. Fixtures that presume a spin-independent Hamiltonian.**
+`src/sigma/kpoint_flex.rs:299-320` (`fixed_input` copies the spin-0 block
+into both spins) and `:268-270` (`grid` drops the spin index as
+`run/grid.rs` does), `src/sigma/hubbard_holstein.rs:306-319` (`free`
+builds both spins from one `h_k`); by design spin-symmetric:
+`src/sigma/tph.rs:674-714` (`spin_symmetric_input_is_gw`) and the cases F2
+and F6 of `tests/flex.rs` (`symmetric_hopping`). None changes at `h = 0`.
+
+**H. Corrections of the pointers of the plan.** There is no
+`tests/hf.rs`: the Hartree-Fock cases are those of P2 in
+`tests/cluster.rs` (`hubbard_atom_hf_analytic`, `:159`, the fixed point
+`n_sigma = f (U n_{-sigma} - mu)`); `hopping_atom` is in
+`tests/ed_thresholds.rs:307` (a Kanamori atom; W5 is an entry of the v3
+plan); the double-occupancy criterion against the exact evolution is
+`dimer_double_occupancy_error` (`tests/util/cluster.rs:421`), the case E
+of `tests/flex.rs`.
+
+### 9.2 The decisions
+
+The three decisions of the table of 1.6 were taken by the owner on
+2026-12-08: D6 = A (the k-space GW keeps an explicit spin-resolved
+susceptibility), D7 = C (the cluster `matsubara_spectrum` gains a `spin`
+column), D8 = A (the bare `zeeman` drive target follows the rules of `g`
+and `omega`). The interface of the stage is
+`docs/acceptance/v4-contracts.md`, section 8.
+
+### 9.3 The stage
+
+| Stage | Files | Cases | Measured values | Golden | Gates |
+|---|---|---|---|---|---|
+| V9a | `src/model/cluster.rs` (`zeeman`, `with_zeeman`, `zeeman_at`, `zeeman_initial`, the `(2 s - 1) h` term of `fill_block_with`), `src/model/lattice.rs` (the same; the spin parameter of `block`, `one_particle` and `hamiltonian`; the entry of `is_stationary_free`), the callers (`src/observables/lattice.rs`, `src/observables/optical.rs`, `src/run/observables.rs`, `src/run/grid.rs`, `src/sigma/kpoint_flex.rs`, `src/sigma/hubbard_holstein.rs`, `tests/util/lattice.rs`), `src/ed/hubbard.rs`, `src/ed/kanamori.rs`, `src/ed/holstein.rs` (`with_zeeman`, the Zeeman diagonal) | `model::cluster::tests` and `model::lattice::tests::the_zeeman_field_splits_the_spins`, `ed::hubbard`, `ed::kanamori` and `ed::holstein::tests::zeeman_field_splits_the_atom_levels` | the two spin blocks of one site-orbital differ by `2 h`; the exact levels by `h` each | unchanged at `h = 0` (744 / 0 after the sub-stage) | pass |
+| V9b | `src/config/cluster.rs` (`Target::Zeeman`, `ClusterSpec.zeeman`, `read_cluster`, `check_targets`, `drive_array`), `src/config/lattice.rs` (`LatticeSpec.zeeman`, `read_lattice`), `tests/cli.rs` | `config::cluster::tests::zeeman_table`, `zeeman_field`, `tests/cli.rs::zeeman_tables` | the keys of 8.1 and the diagnostics of 8.3 of the contract | none | pass |
+| V9c | `src/sigma/kpoint_gw.rs` (rewritten in the explicit-spin form), `tests/lattice_bonds.rs`, `tests/two_particle.rs`, `tests/lattice.rs` | `sigma::kpoint_gw::tests::vertex_in_the_spin_structure`, `tests/lattice_bonds.rs` B10; B2, B8, B9 and T6 at `h = 0` | B10: `G` `1.4e-15..4.8e-15`, `Sigma` `1.2e-15..4.1e-15` against the cluster GW, the field moving the cluster `G` by `0.64..0.70`; at `h = 0` `G` `1.5e-15`, `Sigma` `2.8e-15` | unchanged | pass |
+| V9d | `src/run/observables.rs`, `tests/observables.rs` | W3-5 and W3-6 per spin, W3-10 (`w3_10_split_dimer_pade_rows_are_per_site_and_spin`) | the weights `1 - 6.4e-7`, `1 - 5.5e-8`, `1 - 6.3e-8`; the height ratio `2.5878` against `2.589` | none | pass |
+| V9e | `tests/zeeman.rs` (new), `docs/acceptance/approximation-error/v4/zeeman/weak-coupling.txt` | Z1 to Z10 | note 2 | none | pass |
+| V9f | `README.md`, `docs/theory/hf.md`, `docs/theory/lattice.md`, `docs/theory/flex.md`, a closing section in `docs/theory/born2.md`, `gw.md`, `tpp.md`, `tph.md`, `toa.md`, `migdal.md`, `kanamori.md`, `vertex.md`, `kanamori-third-order.md` and `kpoint_ladder.md`, `docs/acceptance/v4-contracts.md` (section 8; the rows of 4.2, 5.3 and 5.5) | | | | |
+| V9h | `src/observables/quasiparticle.rs` (`quasiparticle_cluster` takes the diagonal element `a`), `src/run/observables.rs` (`cluster_quasiparticle_rows`, `self_energy_file_rows`), `tests/self_energy.rs`, `tests/observables.rs`, `tests/zeeman.rs` (Z11), `README.md`, `docs/acceptance/v4-contracts.md` (section 8.5; the rows of sections 1 and 2; 8.2) | `observables::quasiparticle::tests::cluster_row_takes_the_element`, `run::observables::tests::self_energy_carries_the_instantaneous_part`, `tests/zeeman.rs` Z11, `tests/self_energy.rs` W1-1 to W1-5, `tests/observables.rs` W3-3 and S3-5 | note 7 | none | pass |
+| V9i | the texts alone: `docs/theory/lattice.md` (sections 5 and 6), `docs/theory/flex.md`, the module doc of `src/sigma/kpoint_gw.rs` | none new | 9.6 | unchanged | pass |
+
+Notes.
+
+1. The model: the field is a table of couplings on a cluster and on a
+   lattice (`Cluster::with_zeeman`, `Lattice::with_zeeman`); `block`,
+   `one_particle` and `hamiltonian` of the lattice take the spin, and
+   `fill_block_with` of the cluster writes `eps_i + (2 s - 1) h_i (t)`,
+   so the term reaches the Hamiltonian of the solver and the physical
+   one at once; `is_stationary_free` lists the field (the Drude
+   criterion). The three exact-diagonalization models take the same
+   diagonal. The driver needed no change (9.1 A).
+2. The numbers of `tests/zeeman.rs`. Z1, the Hartree-Fock atom at
+   `h = 0.3`, `U = 1`, `mu = 0`, `beta = 10`: the site-spin densities
+   against the fixed point of `n_sigma = f ((2 sigma - 1) h + U n_{-sigma}
+   - mu)`, `n_0 - n_1 = 0.97`, the Matsubara `5.7e-12` and the real time
+   `1.0e-5`. Z2, the free ring of `N = 4` in the field: `n_{k sigma}`
+   against the Fermi functions, `1.9e-12` (Matsubara) and `1.6e-5` (real
+   time), the largest spin split `0.59`. Z3, zero coupling under HF, 2B,
+   GW, TPP, TPH, FLEX and TOA on the atom and on the dimer: the free
+   solution, `0`. Z4, the particle number and the energy after the
+   quench `U: 0.2 -> 1` in the constant field: within `2.3e-4`. Z5, the
+   weak-coupling error of the site-spin densities against the exact
+   evolution on the asymmetric dimer (`t = -1`, `eps = 0.5`, `mu = 0`,
+   `h = 0.4`, `beta = 10`, `U` from `0.05` to `0.2`): the exponents
+   `3.01..3.03` for 2B, GW and TPP, `2.95` and `2.81` for TPH, `4.07` and
+   `3.99` for FLEX and TOA (the plan's thresholds: 2B, GW, TPP and TPH
+   above `2.7`, FLEX and TOA above `3.5`); the table of the total double
+   occupancy is rewritten on every run. Z6, the Kanamori dimer at
+   `U' = J = 0` with the same field on the two orbitals against the
+   Hubbard dimer: `1.3e-15` under HF, 2B, GW, TPP and TPH. Z7, the files:
+   `spin_density.txt` keeps the spin sum at the density to `1.2e-5`, the
+   split `0.38` on a cluster and `0.30` per cell on a lattice;
+   `momentum_density.txt` the occupations of the free ring. Z8, one and
+   two threads: `0`. Z9, the Migdal polarization against the bubble of
+   the solved `G` summed over the spins: `0`, the largest split `0.157`.
+   Z10, the exact diagonalization against the four-state partition
+   function of the atom in the field: `1e-12`, the magnetization `0.9744`
+   of the four states (the Kanamori atom twice).
+3. The k-space GW (D6 = A): `cal{V}_q = [[V, V + U], [V + U, V]]` on the
+   spin structure, the polarization per spin on the block diagonal, one
+   VIE2 of the library on the `2 s x 2 s` blocks per q point, `W^{sigma
+   sigma} = [cal{V} chi cal{V}]^{sigma sigma}`; the auxiliaries are
+   `chi^{sigma sigma}` (`charge`), `chi^{sigma -sigma}` (`spin`) and
+   `W^{sigma sigma}` (`gw`) per `(q, spin)`. The spin sum `S` and the spin
+   difference `D` of the earlier form are no longer solved; in a
+   spin-independent state the explicit-spin solution is their
+   combination (`docs/theory/lattice.md`, section 6), and the goldens of
+   the lattice pass unchanged.
+4. The cluster `matsubara_spectrum` (D7 = C): the two spins `a = 2 m +
+   spin` of every site-orbital. The correction of V6d found on the way:
+   the cluster rows read the elements `(m, m)` of the dense block (`m <
+   n / 2`: the site-orbitals of both spins) and labelled them as the
+   sites; on the spin-symmetric state the two readings coincide, so the
+   weights of V6 could not see it. W3-10, a dimer of distinct sites:
+   every `(site, spin)` row has the weight `1 - 6.3e-8` and the ratio of
+   the peak heights `2.5878` against `2.589` (the Lorentzian tail); the
+   old reading gives the same ratio on both sites.
+5. The rows of the cluster `quasiparticle` and of the lattice `self_energy`
+   stayed spin averages in V9a to V9f (9.1 F); the decision round after
+   the stage made them per spin (D10 = A, V9h, note 7).
+6. The scratch diagnostics of the stage (`tests/zz_scratch.rs`, the
+   temporary prints of the split) are not in the tree.
+7. V9h, the per-spin rows (D10 = A): the cluster `quasiparticle.txt` is
+   `# t site spin eps height Z ReSigma ImSigma`, one row per
+   site-orbital and spin, the element `a = 2 i + spin` of the dense block
+   (the peak and the height of `A_aa`, `Z`, `ReSigma`, `ImSigma` of
+   `Sigma_aa` and its instantaneous block); the lattice `self_energy.txt`
+   is `# t k orb spin omega ReSigma ImSigma`. Z11, the spin flip: the
+   Hubbard model is invariant under the flip of every spin, which turns
+   `h` into `- h`; the rows of the asymmetric dimer (`2b`) at `h = 0.4`
+   against those of the other spin at `- 0.4`: `4.4e-16`, the split of
+   the two spins of one run `0.98`; the ring of four cells (`2b`) under
+   the self-energy spectrum: `2.2e-16`, the split `0.47`. W1-2 and W1-3
+   became stricter: the file is compared with the block of the spin of the
+   row, the Fock term of the bond per spin included. No golden changes:
+   `v2-quasiparticle-ring` is the lattice-type set, which carried the spin
+   column since V6b.
+
+### 9.4 Deviations from the plan
+
+1. (b) The plan's keys `zeeman` on `[cluster]` and `[kanamori]` with the
+   target `zeeman.i` are as written; on the lattice-type tables the key
+   takes a constant or the list (D8 = A), where the plan had the bare
+   target `zeeman` drive the entries of the list to one value (B).
+2. (c) The plan's "one polarization per spin, four bosonic sets per q
+   point" is realised as one VIE2 on the stacked `2 s x 2 s` blocks
+   (`cal{V}` and `chi` on the spin structure) and a split of its solution
+   into the four spin blocks: one solve per q point against four, with
+   the vertex in the kernel exactly.
+3. (c) The two-particle output of the lattice `gw` doubles (one block per
+   `(q, spin)` for `charge`, `spin` and `gw`): the row counts of T6 are
+   12 and 28 against 6 and 22; the contract 5.3 and 5.5 are amended.
+4. (d) The rows of the cluster `matsubara_spectrum` were mislabelled
+   since V6d (note 4); the plan has no item for it.
+5. The tests W3-5 to W3-9 of V6d and the cases B2, B8, B9, T6 of V6e
+   were adapted to the two column sets and the per-spin blocks; no
+   golden was regenerated.
+6. The scripts of `scripts/` do not build since V3 (7.6); V9 adds no
+   new cause (`Lattice::hamiltonian` takes the spin). V12 restores them.
+7. The process: the stage did not follow design principle 4 of the plan,
+   which names V9 (the theory document first, one Oracle round on
+   blocking problems, then the implementation). The order was the audit,
+   the decisions D6 to D8, the implementation, the tests and the
+   documents last, and no Oracle round; the deviation was not in this
+   list until the decision round after the stage. The owner decided that
+   the round is held late (D9); 9.6 records it. V10b and V11b follow
+   principle 4 as written.
+8. (V9h) The plan has no item for the per-spin rows of `quasiparticle`
+   and `self_energy`; they came from the audit (9.1 F) and the decision
+   D10. The note of the question round that the golden
+   `v2-quasiparticle-ring` would be regenerated was wrong: it is the
+   lattice-type set, and no golden changes. The `spin` column of the
+   cluster rows follows `site`, as the one of the lattice rows follows
+   `orb`; the decision named the column, not its place.
+9. (V9i) The review of Oracle corrected the documents, not the code:
+   four statements of `lattice.md` section 6, one of `flex.md`, one of
+   the module doc of `kpoint_gw.rs` and one qualifier of `lattice.md`
+   section 5 (9.6).
+
+### 9.5 Gates of V9
+
+The gates ran twice. The first run closed V9a to V9f, on `5346ce7` (V1
+to V6 committed by the owner on 2026-12-08 at 09:49) plus the
+uncommitted changes of V7, V8 and V9, against KadanoffBaym `9ba596d`
+(clean tree), on 2026-12-08 (about 18:10 to 18:40): `cargo fmt --check`
+pass; `cargo clippy --all-targets -- -D warnings` pass; `cargo doc
+--no-deps` without warnings; quick profile 760 passed, 0 failed, 28
+ignored; release profile 760 passed, 0 failed, 28 ignored. 739 (V8) +
+21 = 760: the unit cases `model::cluster::tests` and
+`model::lattice::tests` one each, the three `ed` modules one each
+(`zeeman_field_splits_the_atom_levels`), `config::cluster::tests` two
+(`zeeman_table`, `zeeman_field`), `sigma::kpoint_gw::tests` one
+(`vertex_in_the_spin_structure`); the integration cases `tests/zeeman.rs`
+ten (Z1 to Z10), `tests/cli.rs` one (`zeeman_tables`),
+`tests/lattice_bonds.rs` one (B10), `tests/observables.rs` one (W3-10).
+
+The second run closed the supplements V9h and V9i on the same tree plus
+their changes, against the same KadanoffBaym commit, on 2026-12-08
+(about 19:25 to 19:50, a load average of about 27 from other processes):
+the same three static gates pass; quick profile 761 passed, 0 failed, 28
+ignored over 34 executables and the doc tests; release profile 761
+passed, 0 failed, 28 ignored. 760 + 1 = 761: Z11 of `tests/zeeman.rs`; the
+unit test `cluster_row_takes_the_spin_sum_and_the_spin_average` became
+`cluster_row_takes_the_element`, so the count of the library is
+unchanged. The 28 ignored cases are the golden writers; no golden was
+regenerated. The decisions D9 and D10 are closed; no decision is open.
+
+### 9.6 The post-hoc review of Oracle (V9i, the decision D9)
+
+Oracle reviewed `docs/theory/lattice.md` section 6 and the
+spin-structure paragraph of `docs/theory/flex.md` against
+`src/sigma/kpoint_gw.rs` and the `gw` example of KadanoffBaym on
+2026-12-08, blocking problems only, one round. It found the Rust path
+consistent with the explicit-spin equation (the sign of the kernel, the
+time endpoint of the vertex, the split into the spin blocks, the
+contraction and the `auxiliaries()` output) and four blocking items in
+the texts. Each was verified against the texts and the library source
+before it was amended:
+
+1. Section 6 wrote the two polarization blocks as one `P_q`; the code
+   uses `P_{q sigma}` of each spin's own Green's function (with one
+   polarization for both spins the `U^2` term of `W^{sigma sigma}` would
+   be wrong in a field). Amended: `cal{P}_q = diag(P_{q up}, P_{q down})`,
+   and the kernel with the vertex at the second argument of a block.
+2. The pure-`U` recursion quoted the wrong spin blocks (`chi_{sigma
+   sigma} = P + P U chi_{-sigma -sigma}`), which expanded to the `U^3`
+   term the text excludes. Amended: `chi_{sigma sigma} = P_{q sigma} +
+   P_{q sigma} U chi_{-sigma sigma}` and `chi_{-sigma sigma} = P_{q
+   -sigma} U chi_{sigma sigma}`; the power count follows.
+3. `x = P / (1 - U^2 P * P)` (`flex.md` and the module doc of
+   `kpoint_gw.rs`) is exact for a constant `U` alone; a driven `U (t)`
+   carries the vertex at the time of the convolution. Amended: `x = P +
+   (P U) * (P U) * x` with `(P U)(t, t') = P(t, t') U(t')`, the old form
+   kept for a constant `U`.
+4. "The two agree at order `U^2` only" (with the `gw` example) lacked
+   its conditions. The example builds its polarization with the line
+   `k - q` first (`examples/gw/main.rs:473-486`), which is `P_{-q}` of
+   section 5; `P_q = P_{-q}` needs `G_{-k} = G_k`, which a Peierls pulse
+   breaks, and with bonds the second order already differs (`V P V + (U
+   + V) P (U + V)` against `(U + V) P (U + V)`). Amended in section 6;
+   the sentence of section 5 ("for a one-site basis `P_q` is even in
+   `q`") carries the condition "without a Peierls pulse". The claim about
+   the pulse was measured once (a scratch test, deleted): the free ring
+   of eight cells under the pulse `e0 = 1`, `omega = 6`, `t0 = 0.5`,
+   `width = 0.25`, 60 steps of `0.025`, the polarization per spin by
+   `bubble1_step`: `|P_q - P_{-q}|` `1.9e-15` (`q = 1`) and `3.7e-15`
+   (`q = 2`) without the pulse, `1.2e-2` and `4.0e-2` under it, against
+   `|P_q|` `0.25` and `0.48`: `4.8` and `8.3` per cent.
+
+The amendments touch texts and one doc comment; no result changes. The
+second run of the gates of 9.5 includes them.
+
+## 10. The approximation layer (V10)
+
+### 10.1 The key `tph-full` (V10a, gap G19)
+
+The interface is `docs/acceptance/v4-contracts.md`, section 9.1.
+
+| Stage | Files | Cases | Measured values | Golden | Gates |
+|---|---|---|---|---|---|
+| V10a | `src/config/cluster.rs` (`KANAMORI_APPROXIMATIONS`), `src/config/typed.rs` (`auxiliary_channels`: the channel `ph`), `src/run/approximation.rs` (the variant `KanamoriTPHFull` and its four arms), `configs/kanamori-tph-full.toml` (new), `tests/kanamori_third.rs` (K2, `TPHf` in C, G and the named writer), `tests/cli.rs` (`tph_full_key`), `tests/examples.rs` (the example), `README.md`, `docs/theory/kanamori-third-order.md`, `docs/acceptance/golden.md`, `docs/acceptance/v4-contracts.md` | `tests/kanamori_third.rs` K2, C (with `TPHf`), G; `tests/cli.rs::tph_full_key`; `tests/examples.rs` E1 (the new row) | notes 1 to 5 | `v4-kanamori-tph-full-atom-quench`, one file per profile | pass |
+
+Notes.
+
+1. *The relation to the Hubbard TPH: the conclusion of the check of the
+   plan.* The plan asked for the reduction of `tph-full` to the Hubbard
+   TPH at `U' = J = 0`, checked in the ratio form of K1, with the
+   conclusion recorded here. Measured by case K2 (the quick profile; the
+   excess over the pure second Born term of the model; `TPH` is the
+   particle-hole T-matrix of `tph.rs`, `TPHf` the ladder of the full
+   kernel):
+
+   | model | `l0` | `TPH` | `TPHf` | `TPHf - TPH` | third-order residual |
+   |---|---|---|---|---|---|
+   | Hubbard dimer | 1 | -0.0043 | +1.0022 | +1.0065 | 2.27e-2 |
+   | Hubbard dimer | 0.5 | -0.0016 | +0.9998 | +1.0014 | 6.21e-3 |
+   | two-orbital atom | 1 | +0.0133 | +1.0345 | +1.0212 | 2.70e-2 |
+   | two-orbital atom | 0.5 | +0.0014 | +1.0090 | +1.0076 | 9.79e-3 |
+
+   The ladder of the full antisymmetrized kernel carries the second-order
+   skeleton twice (both pairings of the two opposite-spin lines are in the
+   tuple list, section 3 of the theory document), the density rung of
+   `tph.rs` once: `tph-full` is the Hubbard TPH plus the second Born, on
+   the dimer as on the atom. The third-order coefficient of the difference
+   minus the second Born is a small fraction of the third-order coefficient
+   of the ladder over the second Born and shrinks with the base (the
+   higher orders left in the four-point formula). So there is no
+   reduction to the Hubbard `tph`. The Limits remark of
+   `docs/theory/kanamori-third-order.md` (section 2) claimed one ("the
+   ladder is `TMatrixPH`"; with several orbitals "the two definitions
+   differ from the fourth order on"); it is replaced by the measured
+   relation. The relation is the reason the Kanamori combinations take
+   the weight `- 2` of the second Born where the Hubbard ones take `- 1`,
+   and case T2 holds through it. The first form of case K2 was written on
+   the remark's claim and failed on the dimer (`TPHf - TPH` `+1.006`); the
+   failure is the finding, and the case now asserts the measured relation
+   (the ratios `0`, `1`, `1` within `0.05`; the residual below `0.05` of
+   the signal and shrinking with the base).
+2. *The other corrections of the theory document.* The second-order
+   formula of section 3 was labelled `i (v Phi v Phi v) G` while its own
+   expansion has two vertices: the label is `i (v Phi v) G`, the first
+   term of `Sigma = i [v (Phi - Phi v Phi + ...)] v G` (the closing `v`
+   was missing in the text). Section 5 states that the Kanamori FLEX
+   needs no separate density channel (the full particle-hole ladder
+   resums the density ring; an independent GW term would count it twice).
+   Section 7 registers the key, the example and the cases; the status
+   line carries the correction.
+3. *Conservation and the golden.* Case C with `TPHf`: `|dN|/N` `3.5e-5`
+   and `|dE|/N` `2.3e-5` at the order 2, `1.5e-7` and `1.5e-6` at the
+   order 4 (the quick profile). The golden `v4-kanamori-tph-full-atom-quench`
+   is the quench of case C at the order 4 on the grid of the profile: `22`
+   lines in the quick profile (`nt = 20`) and `42` in the release one
+   (`nt = 40`), each written by `write_golden_tph_full_atom_quench` in its
+   profile (`3.85 s` and `21.87 s`); case G compares against it to
+   `1e-12` and passes in both profiles.
+4. *The example.* `configs/kanamori-tph-full.toml` is the atom of
+   `kanamori-toa` (the hopping `0.5`, `U = 0.5`, `U' = 0.3`, `J = 0.15`,
+   `mu = 0.5`, no drive) on the release grid of that example (50 steps,
+   100 Matsubara points, the order 4). Measured: the quick preset `N^M`
+   `2.0237663821474188`, `|dN|/N` `9.95e-9`, `|dE|/N` `5.33e-8`, `7.19 s`
+   with the debug binary; the release preset `N^M` `2.0237664552569963`,
+   `1.95e-8`, `8.67e-9`, `37.49 s` with the release binary. The thresholds
+   of E1 are `1e-7` and `1e-7`. A first version took the strong atom of
+   `kanamori-tpp` (`U = 2`, `U' = 1.2`, `J = 0.3`, `mu = 1.5`) and its
+   release grid (100 steps, 200 Matsubara points, the order 5): `34.8 s`
+   on the quick preset with the debug binary (`N^M` `1.7494089627471523`,
+   `6.17e-5`, `3.55e-3`) and `310.56 s` on the release preset (`N^M`
+   `1.7492220412103734`, `6.0e-5`, `1.24e-4`, `680 MB`); the full kernel
+   has `16` pairs and its VIE2 is solved on the fine Matsubara grid. The
+   weak atom was chosen for the cost; the strong one is the alternative
+   if the owner prefers the comparison with `hf`, `2b` and `tpp`.
+5. *The CLI case.* `tph_full_key`: the key is accepted by `[kanamori]`
+   (the summary `approximation = tph-full` and
+   `observables.two_particle.channel = ph`, the header
+   `# t quantity channel i j omega re im` of `two_particle.txt`) and
+   refused by `[cluster]` (`expected one of hf, 2b, gw, tpp, tph, flex,
+   toa, found "tph-full"`); `14.6 s` on `nt = 10`, `ntau = 64`, the
+   window `2`, `nfft = 64` (the first grid, `nt = 20` and `ntau = 128`,
+   took `61 s` under a load average of `27`).
+
+### 10.2 Deviations from the plan (V10a)
+
+1. The plan names `configs/kanamori-tph.toml` as the pattern of the
+   example; no such file exists (the channel examples are
+   `kanamori-tpp.toml` and `kanamori-toa.toml`). The new example is the
+   third of that section of README.
+2. The "reduction to the Hubbard TPH" of the plan is not a reduction
+   (note 1): the case asserts the measured relation and the theory
+   document is corrected.
+3. The parameters and the release grid of the example are a choice of the
+   stage (note 4).
+4. The first form of case K2 triggered `clippy::type_complexity`; a local
+   type alias resolves it, without an `allow`.
+5. E2 does not run the new example on the release preset (it runs three
+   named examples); the release numbers of note 4 were measured by hand.
+
+### 10.3 Gates of V10a
+
+On `5346ce7` plus the uncommitted changes of V7 to V10a (88 entries),
+against KadanoffBaym `9ba596d` (clean tree), on 2026-12-08 from 21:10 to
+21:26 (a load average of `1.4` to `2.5`): `cargo fmt --check` pass;
+`cargo clippy --all-targets -- -D warnings` pass (after the type alias of
+10.2, item 4); `cargo doc --no-deps` without warnings; quick profile 764
+passed, 0 failed, 29 ignored (21:12 to 21:17); release profile 764
+passed, 0 failed, 29 ignored (21:17 to 21:26); over 34 test targets: the
+unit tests of the library, the `32` integration binaries and the doc
+tests. 761 (V9) + 3 = 764: K2 and G of `tests/kanamori_third.rs` and
+`tph_full_key` of `tests/cli.rs`. The 29th ignored case is the named
+writer `write_golden_tph_full_atom_quench`. Two golden files were written
+(one per profile); no other golden was regenerated. No decision is open;
+the choice of note 4 is reported to the owner for overruling.
+
+### 10.4 The multi-orbital FLEX and TOA (V10b, gap G30)
+
+Done in the order of design principle 4: the survey, the theory
+documents, one Oracle round, the implementation, the tests.
+
+*Survey.* The limit sat in four constructors (`src/sigma/flex.rs`,
+`toa.rs`, `kpoint_flex.rs`, `kpoint_toa.rs`, the assertions
+`n_orb() == 1`) and in the two configuration diagnostics of
+`src/config/typed.rs`. Every component is indexed by the
+site-orbital (`eps` and `u` one entry per site-orbital, the bubbles
+and the ladders of `gw.rs`, `tpp.rs` and `tph.rs` over
+`n_site_orbitals()`), and the derivations of `flex.md` and `toa.md`
+never use one orbital per site. With the intra-orbital `U` alone a
+cluster of `n` sites with `n_orb` orbitals is the single-orbital
+cluster of `n * n_orb` sites (the isomorphism of section 12 of both
+documents). The guards that stay are the library panics on a `V` bond
+or a Kanamori vertex (the configuration reports the bond on the line
+of `v`; `[cluster]` takes no `up` or `j`).
+
+*Theory.* `docs/theory/flex.md`, section 12 (line 402 to the end),
+and `docs/theory/toa.md`, section 12 (line 380 to the end), with the
+applicability sentences of both documents: the combinations are
+unchanged (`-2 Sigma^2B + Sigma^GW + Sigma^TPP + Sigma^TPH`, TOA the
+same), the bubbles and the ladders are matrices over the
+site-orbitals, and the equations are `X_ij = Q_ij - sum_k Q_ik U_k
+X_kj` (the matrix convolution of the library).
+
+*Oracle* (one round, blocking issues only, the background task
+`bg_633e44d2`): four findings, each verified against the code and
+taken. (1) The explicit ladder equations of my first text lacked the
+sum over the intermediate site-orbital. (2) The total energy is
+conserved only when the Hamiltonian has no explicit time dependence;
+the particle number under any drive. (3) The tests that require the
+refusal had to be converted as well: four `#[should_panic]` unit
+cases, the configuration unit test and two cases of `tests/cli.rs`
+(my Status line said that nothing else changes). (4) The check of the
+lattice against the cluster needs a Fourier transform of the `s x s`
+blocks that keeps the two orbital indices; the two existing helpers
+assert a single orbital. No re-review. Not touched and reported to
+the owner: the older `flex.md` section 2 and `born2.md` section 2 say
+"under any drive" for the energy.
+
+*Implementation.* The four assertions and the two configuration
+diagnostics are gone; the module remarks of the four files and of
+`src/run/approximation.rs` state the new range. `check_electronic`
+lost its `model` parameter, unused since (two call sites). The unit
+cases F6 of `flex.rs`, T0 of `toa.rs`, K1 of `kpoint_flex.rs` and T0
+of `kpoint_toa.rs` are the acceptance of two orbitals per site
+(`takes_a_cluster_with_several_orbitals_per_site` and
+`takes_a_lattice_with_several_orbitals_per_site`), the configuration
+unit test `unsupported_combinations_are_reported` accepts `flex` and
+`toa` with two orbitals on the cluster and on the lattice, and the
+two refusal cases of `tests/cli.rs` are one acceptance case,
+`several_orbitals_per_site_resolve_with_flex_and_toa` (the dry run
+exits `0` and echoes the names). The helper
+`fourier_to_cluster_orbitals` of `tests/util/lattice.rs` transforms
+the blocks of a lattice with one site and `n_orb` orbitals per cell
+back and keeps the two orbital indices.
+
+*Tests* (`tests/multi_orbital.rs`: 8.41 s on the quick profile in
+debug, 27.27 s on the release profile; the numbers are those of both
+profiles unless two are given):
+
+| case | what | measured |
+|---|---|---|
+| M1 | one site with two orbitals against two single-orbital sites (FLEX, TOA) | `G` and `Sigma` `0.000e0`: identical to the last bit |
+| M2 | the rings `N = 2, 3, 4` with two orbitals, momentum space against the cluster | FLEX `G` `1.134e-15`, `1.114e-15`, `2.526e-15` and `Sigma` `2.444e-15`, `3.237e-15`, `5.350e-15`; TOA `G` `1.343e-15`, `2.776e-15`, `1.666e-15` and `Sigma` `2.453e-15`, `3.270e-15`, `5.551e-15` (the bound `1e-10` of the plan) |
+| M3 | `N` and `E` after the quench `U: 1 -> 2` on the orbital `0` of the ring of two cells | FLEX `|dN|/N` `8.083e-4`, `|dE|/N` `1.502e-3`; TOA `1.042e-3`, `1.415e-3` (quick); FLEX `5.791e-5`, `1.599e-4`; TOA `2.106e-5`, `1.187e-4` (release); the bound `5e-3` of case C of `flex.md` |
+| M4 | the distance of the Matsubara elements `(0, 0)` and `(0, 2)` to the exact thermal state (`KanamoriModel`, `U' = J = 0`, two-orbital atom) at `l = 1 / 4`, `1 / 8`, `1 / 16`, `1 / 32` | second Born `1.168e-3`, `2.023e-4`, `2.419e-5`, `2.866e-6`; FLEX `8.880e-4`, `1.234e-4`, `1.006e-5`, `6.804e-7`; TOA `3.718e-4`, `4.759e-5`, `5.017e-6`, `3.710e-7`; the exponent `log2 (e (l) / e (l / 2))` between the two smallest couplings `3.078`, `3.886`, `3.757` (the bounds `2.5` to `3.5` and `3.5` to `4.5`, fixed before the run) |
+| M5 | the golden standard `v4-multi-orbital-flex-quench` | `0.000e0` in both profiles (22 lines quick, 42 release) |
+
+The single-orbital goldens are unchanged: no other golden was
+regenerated, and the gates compare every golden.
+
+### 10.5 Deviations from the plan (V10b)
+
+1. The weak-coupling check is the scaling of the error (M4), not the
+   extraction of the third-order coefficient the plan words. M4 at
+   its first form (`l = 1`, `1 / 2`, `1 / 4`) failed (the exponents
+   `1.43` for the second Born and `2.42` for FLEX). The distance does
+   not depend on the number of Matsubara points (`64`, `128`, `256`
+   agree to three digits; the scratch diagnostic is deleted), and at
+   `U = 0` the run and the exact diagonalization agree to `1.4e-12`:
+   the cause was the size of the higher orders, not the numerics. At
+   the couplings `1 / 4` to `1 / 32` the second Born sits at `3.08`
+   and FLEX and TOA at `3.89` and `3.76`, not yet `4` (the fifth
+   order still contributes). M1 and M2 carry the single-orbital
+   third-order checks over to the multi-orbital cluster and lattice;
+   the decision is D11 in the table of 1.6.
+2. The cluster of M3 and M5 is the ring of two cells (8
+   spin-orbitals). On the ring of four cells (16 spin-orbitals) the
+   named writer took `36.55 s` in debug and `230.05 s` in the
+   release build (M3 there: FLEX `3.755e-4` and `7.458e-4`, TOA
+   `3.128e-4` and `7.107e-4`), too heavy for the gates. The two
+   golden files of the four-cell ring, written the same afternoon,
+   were overwritten by the named writer before any acceptance. The
+   two measured rows are in the Scale limits of README.
+3. `check_electronic` lost its `model` parameter, unused since the
+   diagnostics are gone (two call sites).
+4. The helper `fourier_to_cluster_orbitals` is new
+   (`tests/util/lattice.rs`).
+5. Process: two slips of the todo rule (a read before the todo
+   update after an edit round: after the document appends and after
+   the source edits of group A). The order of principle 4 itself was
+   kept.
+
+### 10.6 Gates of V10
+
+On `5346ce7` plus the uncommitted changes of V7 to V10b (93
+entries), against KadanoffBaym `9ba596d` (clean tree), on
+2026-12-08: `cargo fmt --check` pass; `cargo clippy --all-targets
+-- -D warnings` pass; `cargo doc --no-deps` without warnings; quick
+profile 770 passed, 0 failed, 30 ignored (22:55 to 23:09); release
+profile 770 passed, 0 failed, 30 ignored (23:17 to 23:36); over 35
+test targets: the unit tests of the library and of the binary, the
+`33` integration binaries, and the doc tests. 764 (V10a) + 6 = 770:
+the five active cases of `tests/multi_orbital.rs` and one net more in
+the older targets. The V10b changes there are the four converted
+unit cases (their count is unchanged) and the CLI suite (two refusal
+cases replaced by one acceptance case), so one case of the difference
+is not attributed: the per-target counts of V10a were not recorded.
+The 30th ignored case is the named writer
+`write_golden_multi_orbital_flex_quench`. Two golden files were
+written (one per profile); no other golden was regenerated. The
+suites sharing the helper file were re-run on the quick profile
+before the gates: `flex` 6 / 0 / 1, `lattice` 16 / 0 / 2,
+`lattice_bonds` 10 / 0 / 0, `lattice_flex` 4 / 0 / 1, `toa` 13 / 0 /
+2. The decision D11 is open (10.5, item 1). Reported to the owner
+for overruling: 10.5, item 2, the two older "under any drive"
+sentences, and the two process slips.

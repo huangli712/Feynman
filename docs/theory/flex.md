@@ -18,9 +18,10 @@ the name of the approximation. The pair and particle-hole bubbles that
 ## 1. Scope
 
 The `cluster` table with the on-site `U` of `born2.md`: no `V_ij` bond,
-no Kanamori vertex, no Holstein term, single-orbital sites alone (the
-constructor asserts `n_orb() == 1` since N5, 2026-12-04; several
-orbitals per site are a configuration diagnostic). Any other table or
+no Kanamori vertex, no Holstein term; since V10b (2026-12-08) the sites
+may carry several orbitals with the intra-orbital `U` alone (section
+12; until then single-orbital sites alone, the assertion N5 of
+2026-12-04). Any other table or
 model is rejected with `RunError::Unsupported`.
 
 The first batch is the spin-symmetric Hubbard cluster: a spin-diagonal
@@ -272,9 +273,10 @@ goldens unchanged.
 Delivered on 2026-12-04 (N1 of `.omo/plans/feynman-v3-capabilities.md`,
 after the S9B audit `docs/assessment/2026-12-04-lattice-flex-audit.md`);
 the implementation is `src/sigma/kpoint_flex.rs`. The scope is the
-on-site `U` alone and single-orbital sites: the constructor asserts
-`n_orb() == 1` (N5, 2026-12-04); a basis of several single-orbital
-sites per cell is taken.
+on-site `U` alone: a basis of several single-orbital sites per cell is
+taken, and since V10b (2026-12-08) several orbitals per site (section
+12; until then the constructor asserted `n_orb() == 1`, N5 of
+2026-12-04).
 
 *Definition.* The combination of section 2 with the momentum-space
 components, each with its Hartree part, on the same `G`:
@@ -303,11 +305,16 @@ S_q = P_q + P_q (U + 2 V) * S_q,  \qquad  D_q = P_q - P_q U * D_q,
 ```
 
 and the susceptibility of a spin block is `x = (S + D) / 2`. For the
-on-site `U` alone `x = P / (1 - U^2 P * P)`: the second Born and its even
-rings, no `U^3` term, the spin selection of the cluster GW (`gw.md`,
-section 3). The decoupling needs a spin-independent Green's function: the
-one-particle Hamiltonian and the initial state of the lattice table are
-spin independent and no drive of the table breaks it.
+on-site `U` alone `x = P + (P U) * (P U) * x` with
+`(P U)(t, t') = P(t, t') U(t')` (that is `P / (1 - U^2 P * P)` for a
+constant `U`): the second Born and its even rings, no `U^3` term, the
+spin selection of the cluster GW (`gw.md`, section 3). The decoupling needs a spin-independent Green's function; since
+V9 (2026-12-08) the lattice GW solves the four spin blocks of the
+susceptibility instead (`lattice.md`, section 6), so a Zeeman field
+(`hf.md`, section 1), which makes the Green's function of the two spins
+differ, is covered: every component of the combination is evaluated
+spin-resolved, and the combination and its weights are unchanged (Z3 to
+Z5 of `tests/zeeman.rs`).
 
 *Diagram content.* Every component is the Fourier image of its cluster
 counterpart (`tests/lattice.rs`, R3 and R10), so the combination is
@@ -383,3 +390,159 @@ approximation.
    The sign of the frozen contract, of `tph.md` and of `tph.rs` was
    corrected on the same day with the consent of the owner, and this
    document follows the corrected form.
+
+## 11. The Zeeman field (V9)
+
+With a Zeeman field (`hf.md`, section 1) every component of the
+combination is evaluated spin-resolved, on a cluster as in momentum
+space (the spin-structure paragraph of section 8), and the weights are
+unchanged; the error of the site-spin densities against the exact
+diagonalization starts at `U^4` (Z3 to Z5 of `tests/zeeman.rs`).
+
+## 12. The multi-orbital form (V10b)
+
+The FLEX approximation of a cluster whose sites carry several orbitals,
+with the intra-orbital on-site interaction alone (V10b of the v4 plan,
+gap G30). This section is the design written before the implementation,
+in the order of design principle 4 of the plan.
+
+*The model.* `n` sites with `n_orb` orbitals each, the site-orbital
+`i = site * n_orb + orb`, a one-body Hamiltonian `h` over the
+site-orbitals, and the interaction
+
+```math
+H_{int} = \sum_i U_i (t)\, n_{i \uparrow} n_{i \downarrow},
+```
+
+the intra-orbital `U` alone: no `U'_i`, no `J_i`, no `V_ij` bond. The
+site-orbitals of one site are coupled by the hopping alone.
+
+*Why the equations hold.* Sections 2 to 5 never use the number of
+orbitals of a site. Their indices are the spin-orbital `a = (i, \sigma)`
+and its site `i`; the vertices carry `U_i \delta_{i j}` (section 3); the
+three bubbles are one contraction per element over the pairs `(i, j)`;
+the counts of section 5 rest on the structure of the vertex alone, its
+two pairs of legs on the same `i` and one of each spin, and on the
+exchange channel being empty for it. With `i` read as the site-orbital,
+the intra-orbital `U` has that structure on the site-orbitals: the
+interaction is the on-site Hubbard interaction on a cluster whose sites
+are the site-orbitals and whose hopping matrix is `h`.
+
+*Statement.* With the site index read as the site-orbital index, every
+equation and every count of sections 2 to 5 holds. The polarization
+`P_{a b}`, the pair bubble `\Pi^{p p}_{i j}` and the particle-hole
+bubble `\Pi^{p h, \sigma}_{i j}` are matrices over the site-orbitals,
+off diagonal through the hopping between them, and the ladders and the
+density channel are matrix equations on them: the kernel `F = s Q V` of
+`ladder.rs` is the matrix product of the bubble with the vertex. With
+`A U_k * B` the time convolution of `A` with `B` through `U_k` at the
+middle time and `Q` the bubble of the ladder `X` (`\Pi^{p p}` or
+`\Pi^{p h, \sigma}`),
+
+```math
+X_{i j \sigma} = Q_{i j \sigma} - \sum_k Q_{i k \sigma}\, U_k * X_{k j \sigma},
+```
+
+```math
+\chi_{i \sigma, j \sigma'} = \delta_{\sigma \sigma'}\, P_{i j \sigma}
+    + \sum_k P_{i k \sigma}\, U_k * \chi_{k -\sigma, j \sigma'}
+```
+
+(`P_{i j \sigma}` is `P_{a b}` with `a = (i, \sigma)` and
+`b = (j, \sigma)`). A ladder element `(i, j)` couples the elements
+`(k, j)` over every site-orbital `k`: the pair at `(j, j)` propagates
+to `(k, k)`, interacts there and propagates on to `(i, i)`, the on-site
+ladder of `tpp.md` and `tph.md` on `n n_orb` sites and no other
+structure; the susceptibility of the density channel has its bare
+polarization in the equal-spin blocks alone and is driven through the
+opposite-spin ones, as `gw.md` on `n n_orb` sites. The self-energies
+close as in section 4, the second Born term runs over the pairs `(i, j)`
+of site-orbitals, and the combination and its weights are unchanged:
+
+```text
+Sigma^FLEX = - 2 Sigma^2B + Sigma^GW + Sigma^TPP + Sigma^TPH
+```
+
+the Hartree term once (`- 2 + 1 + 1 + 1`), the second order once, the
+two third-order chains once each. `\Sigma^FLEX` is `\Phi`-derivable: `N`
+is conserved under any drive, and the total energy once the Hamiltonian
+has no explicit time dependence, after a quench to a constant one
+(`toa.md`, section 6).
+
+A cluster of `n` sites with `n_orb` orbitals each and the intra-orbital
+`U` alone is a single-orbital Hubbard cluster of `n n_orb` sites, and
+its FLEX approximation is the FLEX approximation of that cluster. The
+cost is the one of `n n_orb` sites: the blocks are those of
+`2 n n_orb` spin-orbitals.
+
+*What is not covered.* The Kanamori couplings `U'` and `J`: the third
+order of the antisymmetrized vertex has further contractions and other
+weights (`kanamori-third-order.md`); the combinations of that vertex are
+`KanamoriFlex` and `KanamoriToa`, the keys `flex` and `toa` of the
+`[kanamori]` table, and the `[cluster]` table takes no `U'` or `J`. The
+constructor of `Flex` keeps its assertion on a Kanamori vertex, as the
+components do. A `V_ij` bond stays a configuration diagnostic
+(`check_electronic` of `src/config/typed.rs`), and Holstein is not
+covered.
+
+*The lattice.* The same holds in momentum space (section 8). A cell of
+`n_b` sites with `n_orb` orbitals each carries `s = n_b n_orb`
+site-orbitals, the site-orbital index `site * n_orb + orb`, and `u` is
+listed per site-orbital. The components are written on the `s x s`
+blocks of every `(k, spin)` (`kpoint_born2.rs`, `kpoint_gw.rs`,
+`kpoint_ladder.rs`): the bubbles element by element over the
+site-orbitals of the cell, as the cluster bubbles are element by
+element over the site-orbitals, the ladders solved per `(q, spin)` on
+the kernel `F = s Q U`, the matrix product with the `s x s` vertex,
+`W = U T U` the matrix product over the site-orbitals. In these files
+the number of orbitals per site enters the cell-periodic phases of
+`Core::cell_phase` (`kpoint_hf.rs`) alone, where the orbitals of one
+site share the position of the site (besides the two assertions
+`n_orb() == 1` that V10b removes). The combination of section 8 and its
+weights are unchanged for any `s`; a non-local `V` stays refused.
+
+*Checks.* The implementation is accepted by:
+
+1. The single-orbital cases and golden standards are unchanged.
+2. The isomorphism on the cluster: one site with two orbitals, the
+   hopping `t` between them and the intra-orbital `U` give the same `G`
+   and `Sigma` under FLEX as two single-orbital sites with the hopping
+   `t`, to the rounding.
+3. The rings of `N = 2, 3, 4` cells with two orbitals: the
+   momentum-space FLEX against the cluster FLEX after the Fourier
+   transform, `G` and `Sigma` within `1e-10`. The transform takes the
+   `s x s` blocks of every `(k, spin)` onto the ring of cells and keeps
+   the two orbital indices (the cluster site-orbital `cell * n_orb +
+   orb`, the basis positions in the phases when the cell has several
+   sites); the existing helpers of `tests/util/lattice.rs` assert
+   single-orbital cells, so the case brings its own (the case F1 of
+   `tests/lattice_flex.rs` otherwise).
+4. `N` and the total energy are conserved after a quench on the
+   multi-orbital cluster, on the interval of the constant Hamiltonian.
+5. Against the exact thermal state (`KanamoriModel` at `U' = J = 0`) in
+   the weak-coupling regime: the distance of the Matsubara elements to
+   the exact state scales as the fourth power of the coupling, the third
+   order being exact, as for the single-orbital cluster (section 6).
+
+*Status*: implemented on 2026-12-08. The assertions `n_orb() == 1` of
+`flex.rs` and `kpoint_flex.rs` and the two configuration diagnostics of
+`src/config/typed.rs` are removed; the unit cases F6 of `flex.rs` and
+K1 of `kpoint_flex.rs`, the configuration unit test and the CLI cases
+are the acceptance of several orbitals per site. The checks of this
+section are `tests/multi_orbital.rs`: M1, one site with two orbitals
+against two single-orbital sites, gives `G` and `Sigma` identical to
+the last bit under FLEX; M2, the rings of `N = 2, 3, 4` cells with two
+orbitals, gives the momentum-space FLEX against the cluster FLEX within
+`2.6e-15` (`G`) and `5.4e-15` (`Sigma`); M3, the conservation after a
+quench on the ring of two cells, `|dN|/N` `8.1e-4` and `|dE|/N`
+`1.5e-3` on the quick grid and `5.8e-5` and `1.6e-4` on the release
+grid; M5, the golden standard `v4-multi-orbital-flex-quench`. The
+check of the weak coupling is the case M4 of the same suite, with the
+second Born and the TOA (`toa.md`, section 12): the error of FLEX
+decreases from `8.9e-4` at the coupling `1 / 4` to `6.8e-7` at `1 / 32`.
+
+*Review*: one Oracle round on blocking problems (2026-12-08) found four,
+all corrected above: the three rung equations lacked the sum over the
+intermediate site-orbital and wrongly closed the on-site element; the
+energy conservation was stated for any drive; the refusal tests and the
+Fourier transform of the checks were not listed.

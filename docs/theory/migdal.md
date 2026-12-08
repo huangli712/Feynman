@@ -46,6 +46,17 @@ The Hamiltonian is written with `X = b + b^dag`; the library normalizes
 the displacement as `(b + b^dag) / sqrt(2)`, so every free propagator
 below is twice the library's `green_single_pole`.
 
+The frequency is a coupling: constant, or driven by the targets `omega`
+(every q point) and `omega.i` of `[holstein]` (section 3.1). A driven
+frequency needs `Omega_q (t) = Omega_{-q} (t) > 0` at every time, the
+initial state included: `X_q = b_q + b^dag_{-q}`, and the definitions of
+`b_q` and of the thermal state pair the two q points. The configuration
+reports a lone `omega.i` whose q point is not self-inverse (`-q = q`
+modulo the reciprocal lattice), unequal initial values of `q` and `-q`,
+and a frequency that is not positive after the drive, before the run
+(the exit code 1); the constructor of the model enforces the same rules.
+The equations of motion above are those of a constant frequency.
+
 ## 2. The coherent displacement and its field
 
 The initial state is a translation-invariant equilibrium, so
@@ -78,6 +89,14 @@ not need its own density). The mean field of `H_ep` shifts the energy of
 every electron by `g_0 (t) x (t)`: the approximation adds `g_0 x` to the
 diagonal of `h_eff` of every `(k, sigma)` (the Matsubara slot: `g_0 x_0`).
 
+With a driven frequency the same equation holds with `Omega_0 (t)` and
+the constant `Omega_0` of the initial state in the normalization of `X =
+b + b^dag` (section 3.1): the oscillator starts from `x_0` at rest and
+is driven by the full source `- 2 Omega_0 g_0 (t) n (t)`
+(`Holstein::displacement_driven`). The deviation form alone would miss
+the coherent response of a pure frequency quench: the equilibrium at the
+frequency `Omega_1` is `x_0 Omega_0^2 / Omega_1^2`, not `x_0`.
+
 ## 3. The free phonon propagator
 
 The propagator per cell of the mode `q`,
@@ -97,6 +116,91 @@ D0^M (tau) = - [ e^{Omega tau} n_B - e^{-Omega tau} (n_B + 1) ],
 
 The phonon number of a free mode follows from the second moments,
 `< X^2 > = < P^2 > = 2 n_B + 1` and `b^dag b = ( X^2 + P^2 - 2 ) / 4`.
+
+### 3.1 A driven frequency
+
+With `Omega_q (t)` the free mode is the regular phase-space propagation
+`x' = p`, `p' = - Omega_q (t)^2 x` (unit mass) of the thermal state of
+the initial frequency `Omega_0 = Omega_q (t <= 0)`, in the normalization
+`X = sqrt(2 Omega_0) x` that the initial state fixes (`[X, P] = 2 i`
+with `P = sqrt(2 / Omega_0) p`, so `X' = Omega_0 P` at every time). With
+`(u, v; u', v')` the classical propagator from `0` to `t` (`x (t) = u
+x (0) + v p (0)`, `p (t) = u' x (0) + v' p (0)`, the determinant one),
+
+```math
+X (t) = u X_0 + v Omega_0 P_0,
+```
+
+```math
+< X (t) X (t') > = (2 n_B + 1) (u u' + Omega_0^2 v v') + i Omega_0 (u v' - v u'),
+    < X (tau) X_0 > = A (tau),    < X (tau) P_0 > = - i B (tau),
+```
+
+```math
+A (tau) = (n_B + 1) e^{- Omega_0 tau} + n_B e^{Omega_0 tau},
+    B (tau) = n_B e^{Omega_0 tau} - (n_B + 1) e^{- Omega_0 tau},
+```
+
+with `n_B = n_B (Omega_0)` and the primes marking the earlier time. The
+components the library stores follow (`free_driven` of
+`src/sigma/migdal.rs`):
+
+```math
+D0^< (t, t') = - i (2 n_B + 1) (u u' + Omega_0^2 v v') + Omega_0 (u v' - v u'),
+    D0^R (t, t') = 2 Omega_0 (u v' - v u'),
+```
+
+```math
+D0^lmix (t, tau) = - i u A (tau) - Omega_0 v B (tau),
+```
+
+and `D0^M (tau)` is the equilibrium of the initial state, unchanged. At
+a constant frequency `(u, v) = (cos Omega t, sin Omega t / Omega)` and
+the formulas reduce to those above: the two paths agree to `6e-14` on
+every stored element
+(`sigma::migdal::tests::free_propagator_of_a_constant_frequency_through_the_phase_space`).
+After the quench `Omega_0 -> Omega_1` at `g = 0`, `< X^2 > (t) = (2 n_B
++ 1) [ cos^2 Omega_1 t + (Omega_0 / Omega_1)^2 sin^2 Omega_1 t ]` and
+`D0^R (t, t') = - 2 (Omega_0 / Omega_1) sin Omega_1 (t - t')`: the
+equal-time commutator is kept
+(`sigma::migdal::tests::frequency_quench_of_the_free_mode`, `1e-13`).
+
+*Remarks* : *The propagator*
+
+`Holstein::propagator` integrates the two fundamental solutions and the
+response `w` to a constant unit source (`w'' + Omega (t)^2 w = 1` from
+rest) by the classical Runge-Kutta of the order 4 on the real-time
+steps; the sub-steps of a step double until the states of `sub` and
+`2 sub` sub-steps agree to `1e-13`
+(`model::holstein::tests::propagator_of_a_constant_frequency`: `3e-13`
+against the closed form). The scalar bosonic Dyson equation of the
+library with `h = Omega (t)` keeps the occupation and accumulates the
+phase of `b` alone; it does not describe a frequency quench and is not
+used.
+
+*Remarks* : *The displacement*
+
+The coherent mode obeys `x'' + Omega_0 (t)^2 x = - 2 Omega_0 g_0 (t) n
+(t)` from `x_0` at rest. With `w` the response to a unit source and
+`v (t) u (s) - u (t) v (s)` the kernel from `s` to `t` (the determinant
+one),
+
+```math
+x (t) = u (t) x_0 + Omega_0^2 x_0 w (t) - 2 Omega_0 int_0^t ds [ v (t) u (s) - u (t) v (s) ] [ g_0 (s) n (s) - g_0 n_0 ],
+```
+
+the constant part `- 2 Omega_0 g_0 n_0` of the source through `w` (no
+quadrature), the deviation by the Gregory weights of the solver order on
+the steps, as in section 2; `p = x' / Omega_0`. At a constant frequency
+this is the deviation form of section 2 (`9e-14`,
+`model::holstein::tests::driven_displacement_reduces_to_the_constant_one`).
+Under the quench `Omega_0 -> Omega_1` at a constant coupling and
+density, `x (t) = x_0 [ Omega_0^2 + (Omega_1^2 - Omega_0^2) cos Omega_1 t
+] / Omega_1^2` (`model::holstein::tests::frequency_quench_moves_the_displacement`).
+A frequency that is driven takes the time-dependent path from the
+Matsubara stage on; a frequency driven to its own value reproduces the
+constant path: `G` to `2e-15`, the observables to `8e-13`
+(`tests/holstein.rs` H21).
 
 ## 4. The Migdal equations
 
@@ -178,10 +282,13 @@ The entries of the approximation follow the driver: the Matsubara entry
 builds `Pi^M`, the kernels and `D^M` for every `q` and writes `Sigma^M`
 and the field `g_0 x_0` with `n_0` the density of the input; the
 start-up entry does the same on the steps `0..=k` (the polarization of
-the whole block first, then its kernels, before `vie2_start`); a
-propagation step does it for its step alone. The quantities `D_q`,
-`g_q g_q D_q` and `D_q * Pi_q` of the latest entry and the displacement
-are kept for the observables.
+the whole block first, then its kernels, before `vie2_start`; the
+sources `g_0 n - g_0 n_0` of the whole block before the displacements,
+because the start-up rows of the Gregory weights read the sources up to
+the order `k`: the displacement of a step `t < k` needs the density of
+the later steps of the block); a propagation step does it for its step
+alone. The quantities `D_q`, `g_q g_q D_q` and `D_q * Pi_q` of the latest
+entry and the displacement are kept for the observables.
 
 The Hubbard-Holstein approximation is the sum of the second Born
 self-energy of `lattice.md` (its Hartree-Fock block included) and the
@@ -369,6 +476,27 @@ w_k Re Tr[h_k rho_{k sigma}]` and the interaction energy `E_U` of
 `2b+migdal+cross` case adds the cross diagram's `E_U^{cross}` of section
 4.1 to it, and `E_ep` its `E_ep^{cross}`).
 
+With a driven frequency (section 3.1) the second moments give the energy
+of every mode at the frequency of the step, and the number follows from
+it (`observables::mode_energy_driven`, `mode_occupation_driven`):
+
+```math
+E_ph = [ x'^2 + Omega_0 (t)^2 x^2 ] / (4 Omega_0) + 1 / 4 sum_q w_q [ i d_1 d_2 D_q^< + Omega_q (t)^2 i D_q^< ] / Omega_0,
+```
+
+```math
+n_ph = E (q = 0) / Omega_0 (t) + sum_q w_q E_q / Omega_q (t) - 1 / 2,
+```
+
+the first term the coherent `q = 0` mode (`x' = Omega_0 p`), the
+constant the zero point of the modes (`sum_q w_q = 1`; the coherent
+amplitude carries none). At a constant frequency both reduce to the
+expressions above. The conserved quantity after the drives stop is the
+same: on the ring of `N = 4` after the ramp `Omega: 1 -> 0.8` on `[0,
+0.5]` at `g = 0.3`, `N` and `E_0 + E_ep + E_ph` per cell drift by `4.0e-3`
+and `9.0e-3` on the quick preset, `6.4e-5` and `1.5e-4` on the release
+preset (`tests/holstein.rs` H22), as after the ramp of `g` (H1).
+
 ## 6. The workspace and the threads
 
 One bosonic set with a `1 x 1` block per q point for each of `D0_q`,
@@ -404,3 +532,13 @@ evolution after a quench to a constant `K_1`. The truncation is
 converged when the observables no longer change with `M`; the
 approximation error curves of `docs/acceptance/p12-cases.md` report the
 convergence table.
+
+## 8. The Zeeman field (V9)
+
+`Pi_q = sum_sigma P_{q sigma}` with
+`P_{q sigma} = -i sum_k w_k G_{k - q, sigma} G_{k sigma}` and
+`Sigma_{k sigma} = i sum_q w_q G_{k - q, sigma} D_q` are spin-resolved: a
+Zeeman field (`hf.md`, section 1) makes `G_{k up}` differ from
+`G_{k down}` and the phonon couples to their sum; the equations are
+unchanged (Z9 of `tests/zeeman.rs`: the polarization the approximation
+keeps equals the bubble of the solved `G` summed over the spins).

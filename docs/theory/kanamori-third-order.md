@@ -6,8 +6,9 @@ conventions of `kanamori.md` hold: `H_int = (1/4) sum \bar v_{a b, c d}
 c^dag_a c^dag_b c_d c_c`, the tuple list of `model::BareVertex` with the
 three antisymmetric images of every operator, the signs and the factors
 of `i` of `vertex.md`, section 5, and the second Born self-energy of
-`kanamori.md`, section 4. The approximations are `KanamoriToa` and
-`KanamoriFlex` (section 7), the keys `toa` and `flex` of `[kanamori]`.
+`kanamori.md`, section 4. The approximations are `KanamoriTPHFull`,
+`KanamoriToa` and `KanamoriFlex` (section 7), the keys `tph-full`, `toa`
+and `flex` of `[kanamori]`.
 
 ## 1. The question
 
@@ -63,14 +64,25 @@ kernel is the generalization of the diagonal density rung,
 
 *Remarks* : *Limits*
 
-With one orbital per site the rung of `tph.rs` is the block of the pairs
-of opposite spins, the diagonal pairs decouple for a spin-diagonal `G`
-(their bubbles vanish), and the ladder is `TMatrixPH`: on the Hubbard
-dimer `KanamoriToa` and `KanamoriFlex` reproduce `Toa` and `Flex` to the
-rounding (`tests/kanamori_third.rs`, case T2). With several orbitals and
-`U' = J = 0` the diagonal pairs stay active through the off-diagonal
-elements of `G`; the two definitions then differ from the fourth order
-on, both being exact through the third order.
+With `U' = J = 0` the ladder of the full kernel is not the particle-hole
+T-matrix of `tph.rs` (`TMatrixPH`, the key `tph` of `[cluster]`): the
+antisymmetrized kernel carries the second-order skeleton twice (section
+3: both pairings of the two opposite-spin lines are in the tuple list),
+the density rung of `tph.rs` once. In the ratio form of case K1 of
+`tests/kanamori_third.rs`, against the pure second Born term, the excess
+over the second Born is `1` for the ladder of the full kernel and `0`
+for the T-matrix of `tph.rs`, on the Hubbard dimer (one orbital per
+site) and on the two-orbital atom alike: the ladder is that T-matrix
+plus the second Born (case K2, 2026-12-08; the excess of the difference
+`+1.0065` and `+1.0014` on the dimer, `+1.0212` and `+1.0076` on the
+atom, at the bases `U0` and `U0 / 2`). The third order agrees within the
+remainder of the four-point formula: the third-order coefficient of the
+difference minus the second Born is `2.3e-2` and `6.2e-3` of the signal
+on the dimer, `2.7e-2` and `9.8e-3` on the atom, and shrinks with the
+base. This is the relation behind case T2, where `KanamoriToa` and
+`KanamoriFlex` reproduce `Toa` and `Flex` on the Hubbard dimer: the
+Kanamori combinations take the weight `- 2` of the second Born where the
+Hubbard ones take `- 1`.
 
 *Remarks* : *The Kanamori TPH*
 
@@ -85,11 +97,11 @@ below.
 Each channel with the full vertex reproduces the complete second-order
 skeleton at order `v^2`: the particle-particle channel once, as
 `kanamori.md`, section 6, states for TPP; the particle-hole channel
-twice. The ladder is `Sigma = i [v (Phi - Phi v Phi + ...)] G`, and its
-second-order term is
+twice. The ladder is `Sigma = i [v (Phi - Phi v Phi + ...)] v G`
+(section 2), and its second-order term is
 
 ```math
-i (v \Phi v \Phi v)_{(p r), (q s)} G_{r s}(1, 2)
+i (v \Phi v)_{(p r), (q s)} G_{r s}(1, 2)
     = \sum_{a b c d} \bar v_{p b, a r}\, \bar v_{c s, q d}\,
         G_{a c}(1, 2)\, G_{d b}(2, 1)\, G_{r s}(1, 2),
 ```
@@ -141,7 +153,11 @@ At `U' = J = 0` on single-orbital sites the two approximations are the
 Hubbard ones, and the two sets of weights describe the same
 approximation: the particle-hole channel of `tph.rs` carries the second
 Born once and the third channel, GW, adds the density ring that the full
-kernel carries by itself. The two densities of rings differ from the
+kernel carries by itself. The Kanamori FLEX therefore needs no separate
+density channel: its full particle-hole ladder resums the density ring on
+its own, and an independent GW term would count that ring twice (the
+weight `- 2` of the second Born entry leaves the second Born once, `1 +
+2 - 2`), so none is added. The two densities of rings differ from the
 fourth order on: the FLEX of the Hubbard cluster counts the density ring
 twice at the fourth order (`flex.md`, section 5), the Kanamori FLEX
 resums every kernel element of the vertex in the one particle-hole
@@ -184,8 +200,16 @@ local exponent `1.95` at the smallest coupling (case T1,
 - The full kernel of the two-orbital atom has `16` pairs (`12` of
   `KanamoriTPH` and the `4` diagonal ones); the Matsubara solve of the
   ladder grows as the cube of that number.
+- The key `tph-full` of `[kanamori]` (V10a, 2026-12-08): `KanamoriTPHFull`
+  alone, `ClusterApproximation::KanamoriTPHFull` in
+  `src/run/approximation.rs`, with the two-particle output of its channel
+  `ph`; the example `configs/kanamori-tph-full.toml` is the atom of
+  section 6 without a quench (`U = 0.5`).
 - The acceptance cases are `tests/kanamori_third.rs` (K1, T1, T2, C;
-  `docs/acceptance/v3-kanamori-third.md`).
+  `docs/acceptance/v3-kanamori-third.md`; K2, the relation to the
+  particle-hole T-matrix of `tph.rs`, and G, the golden standard
+  `v4-kanamori-tph-full-atom-quench` of the quench of case C: V10a,
+  `docs/acceptance/v4-index.md`, section 10).
 - The entry on the start-up steps `0..=k` writes the bubble of every
   step before the rungs, as `LadderCore::write_start`: the quadrature of
   the rung at a step `n <= k` reads the bubbles of the steps up to `k`
@@ -200,4 +224,16 @@ local exponent `1.95` at the smallest coupling (case T1,
 measured against the exact diagonalization on 2026-12-04; the
 conservation after a quench of `U` is case C. The Oracle review of the
 2026-12-04 found the single-pass start entry of `KanamoriTruncated`
-above; it is corrected, and no other blocking issue was reported.
+above; it is corrected, and no other blocking issue was reported. Since
+V10a (2026-12-08) the key `tph-full` selects the full particle-hole
+ladder alone; its case K2 corrected the Limits remark of section 2 (the
+ladder is the particle-hole T-matrix of `tph.rs` plus the second Born).
+
+## 8. The Zeeman field (V9)
+
+The Zeeman field (`hf.md`, section 1) enters the one-particle
+Hamiltonian alone; the Kanamori vertex and the equations of this document
+are unchanged and are evaluated spin-resolved. With `U' = J = 0` and the
+same field on the two orbitals of every site the model is the Hubbard
+one (Z6 of `tests/zeeman.rs`, under Hartree-Fock, the second Born, GW and
+the two ladders).

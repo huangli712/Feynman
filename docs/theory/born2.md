@@ -214,3 +214,15 @@ is empty and no inner error exists.
 5. The exact-diagonalization reference covers a quench to a constant
    Hamiltonian in real time; other drives have no exact reference
    (section 5).
+
+## 8. The Zeeman field (V9)
+
+With a Zeeman field (`hf.md`, section 1) `G_up` differs from `G_down`:
+the element `(2B)` is evaluated as written, the opposite-spin lines of
+the bubble under the spin-diagonal external ones, and the mixed form
+corrected in P6 stays wrong. The Hartree term `U_i n_{i -sigma}` and the
+second order are spin-resolved by construction; at zero coupling the
+approximation is the free propagation and after an interaction quench
+the particle number and the energy are conserved as without the field
+(Z3 to Z5 of `tests/zeeman.rs`: the error of the site-spin densities
+against the exact diagonalization starts at `U^3`).

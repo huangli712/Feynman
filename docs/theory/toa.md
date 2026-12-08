@@ -16,12 +16,13 @@ the library's `bubble1` and `bubble2`. The bubbles that `tpp.md` and
 ## 1. Scope
 
 The `cluster` table with the on-site `U` of `born2.md` (no `V_ij` bond,
-no Kanamori vertex, no Holstein term, single-orbital sites alone: the
-constructor asserts `n_orb() == 1` since N5, 2026-12-04) and the
+no Kanamori vertex, no Holstein term) and the
 `lattice` table with the
-on-site `U` (no `V` term, as in `kpoint_ladder.md`; single-orbital
-sites alone, a basis of several single-orbital sites per cell is
-taken). Any other table or
+on-site `U` (no `V` term, as in `kpoint_ladder.md`; a basis of several
+single-orbital sites per cell is taken). Since V10b (2026-12-08) the
+sites may carry several orbitals with the intra-orbital `U` alone
+(section 12; until then single-orbital sites alone, the assertion N5 of
+2026-12-04). Any other table or
 model is rejected with `RunError::Unsupported`: **Kanamori and Holstein
 are not supported.** The third order of the antisymmetrized Kanamori
 vertex has further contractions (the exchange channels of `kanamori.md`)
@@ -365,3 +366,121 @@ under the quench `U: 0 -> 2`) and `configs/lattice-toa.toml`.
    through `bubble1_step`. Corrected before S16, with the reversed-line
    indices of section 7 and the pass rules of the cases C, E and F.
 4. Kanamori and Holstein are not supported (section 1).
+
+## 11. The Zeeman field (V9)
+
+The combination `- 2 Sigma^{(2)} + Sigma^{GW} + Sigma^{pp} + Sigma^{ph}`
+is evaluated spin-resolved; a Zeeman field (`hf.md`, section 1) breaks
+the particle-hole symmetry, so the third-order term does not cancel even
+at half filling, and the error of the site-spin densities against the
+exact diagonalization starts at `U^4` (Z5 of `tests/zeeman.rs`); zero
+coupling is the free propagation and the particle number and the energy
+are conserved after the quench (Z3, Z4).
+
+## 12. The multi-orbital form (V10b)
+
+The third-order approximation of a cluster whose sites carry several
+orbitals, with the intra-orbital on-site interaction alone (V10b of the
+v4 plan, gap G30): the model and the reasoning of `flex.md`, section 12.
+This section is the design written before the implementation.
+
+*Why the equations hold.* Sections 2 to 4 never use the number of
+orbitals of a site. The Wick count of section 3 uses the structure of
+the vertex alone: its two pairs of legs sit on the same site, one of
+each spin, and the exchange channel is empty. With the site read as the
+site-orbital `i = site * n_orb + orb`, the intra-orbital `U` has the
+same structure on the site-orbitals, so the third-order 1PI diagrams
+without a self-energy insertion are the two chains of section 3, with
+the three vertices on site-orbitals `i`, `k` and `j`.
+
+*Statement.* With the site index read as the site-orbital index, every
+equation and every count of sections 2 to 4 holds: the bubbles
+`\Pi^{p p}_{i j}` and `\Pi^{p h, \sigma}_{i j}` are matrices over the
+site-orbitals; the truncated ladders `T^{(3)} = \Pi - \Pi \bar V * \Pi`
+are formed on them by the matrix convolution of `toa.rs`, with `A U_k *
+B` the time convolution of `A` with `B` through `U_k` at the middle
+time,
+
+```math
+T^{(3)}_{i j \sigma} = \Pi_{i j \sigma} - \sum_k \Pi_{i k \sigma}\, U_k * \Pi_{k j \sigma},
+```
+
+the sum over the site-orbital of the middle vertex, as in the bare form
+of section 4; the closing contractions are those of the ladders; the
+combination is unchanged:
+
+```text
+Sigma^TOA = L^{(3)}_pp + L^{(3)}_ph - Sigma^2B
+```
+
+the Hartree term once (`1 + 1 - 1`), the second order once, the two
+third-order chains once each. `\Sigma^TOA` is `\Phi`-derivable: `N` is
+conserved under any drive, and the total energy once the Hamiltonian
+has no explicit time dependence (section 6). A cluster of `n` sites
+with `n_orb` orbitals each and the intra-orbital `U` alone is a
+single-orbital Hubbard cluster of `n n_orb` sites, and its TOA is the
+TOA of that cluster: exact through the third order, no claim beyond.
+
+*What is not covered.* As in `flex.md`, section 12: the Kanamori
+couplings (the combinations of that vertex are `KanamoriToa` and
+`KanamoriFlex` of `kanamori-third-order.md`, whose third order has
+further contractions), a `V_ij` bond (a configuration diagnostic),
+Holstein.
+
+*The lattice.* Section 7 is already written on the orbital indices of
+the cell: the bubbles over the site-orbitals, the truncated rungs as
+matrix products over them, the contractions with the reversed-line
+indices. The cells may carry several orbitals per site with the
+intra-orbital `U` alone; in the momentum-space code the number of
+orbitals per site enters the cell-periodic phases alone (`flex.md`,
+section 12). A non-local `V` stays refused.
+
+*Checks.* With the implementation:
+
+1. The single-orbital cases and golden standards are unchanged.
+2. The isomorphism on the cluster: one site with two orbitals and the
+   hopping `t` between them give the same `G` and `Sigma` under TOA as
+   two single-orbital sites with the hopping `t`, to the rounding.
+3. The rings of `N = 2, 3, 4` cells with two orbitals: the
+   momentum-space TOA against the cluster TOA after the Fourier
+   transform of the `s x s` blocks that keeps the two orbital indices
+   (`flex.md`, section 12, the check 3), `G` and `Sigma` within `1e-10`.
+4. `N` and the total energy are conserved after a quench on the
+   multi-orbital cluster, on the interval of the constant Hamiltonian.
+5. Against the exact thermal state (`KanamoriModel` at `U' = J = 0`) in
+   the weak-coupling regime: the distance to the exact state scales as
+   the fourth power of the coupling, the third order being exact, as in
+   sections 3 and 8.
+
+*Status*: implemented on 2026-12-08. The assertions `n_orb() == 1` of
+`toa.rs` and `kpoint_toa.rs` and the two configuration diagnostics of
+`src/config/typed.rs` are removed; the unit cases T0 of `toa.rs` and
+`kpoint_toa.rs`, the configuration unit test and the CLI cases are the
+acceptance of several orbitals per site. The checks of this section
+are `tests/multi_orbital.rs`: M1 gives `G` and `Sigma` identical to the
+last bit for one site with two orbitals against two single-orbital
+sites; M2, the rings of `N = 2, 3, 4` cells with two orbitals, gives
+the momentum-space TOA against the cluster TOA within `2.8e-15` (`G`)
+and `5.6e-15` (`Sigma`); M3, the conservation after a quench on the
+ring of two cells, `|dN|/N` `1.0e-3` and `|dE|/N` `1.4e-3` on the
+quick grid and `2.1e-5` and `1.2e-4` on the release grid. M4 is the
+weak coupling against the exact thermal state of `KanamoriModel` at
+`U' = J = 0` on the two-orbital atom: the distance of the Matsubara
+elements `(0, 0)` and `(0, 2)` to the exact state at the couplings
+`l = 1 / 4`, `1 / 8`, `1 / 16` and `1 / 32` is, for the second Born,
+`1.168e-3`, `2.023e-4`, `2.419e-5`, `2.866e-6`, for the TOA `3.718e-4`,
+`4.759e-5`, `5.017e-6`, `3.710e-7` and for FLEX `8.880e-4`, `1.234e-4`,
+`1.006e-5`, `6.804e-7`; the exponent `log2 (e (l) / e (l / 2))` between
+the two smallest couplings is `3.08` for the second Born, `3.76` for
+the TOA and `3.89` for FLEX, and `3.06`, `3.25`, `3.62` between the
+next larger pair: the second Born lacks the third order, the TOA and
+FLEX do not, and their fourth order is not yet isolated at these
+couplings (the fifth order still contributes). The distance does not
+depend on the number of Matsubara points (`64`, `128` and `256` agree
+to three digits), so it is the error of the approximation.
+
+*Review*: one Oracle round on blocking problems (2026-12-08), common
+with `flex.md`, section 12: the rung equation lacked the sum over the
+intermediate site-orbital, the energy conservation was stated for any
+drive, the refusal tests and the Fourier transform of the checks were
+not listed; all corrected above.
