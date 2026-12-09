@@ -345,6 +345,34 @@ fn approximation_and_selection_errors() {
     assert_config_error(&out, &["output.elements.0.j", "index 2 out of range"]);
 }
 
+/// The keys of `optical_conductivity` against the model (V11): on a
+/// cluster table the key `axis` is required and every hopping carries its
+/// key vector `r`; both are configuration errors that name their key.
+#[test]
+fn optical_axis_diagnostics() {
+    let optics = |tail: &str| {
+        format!(
+            "[cluster]\nsites = 2\nhopping = [{{ i = 0, j = 1, t = -0.6 }}]{SOLVER}\
+             \n[observables]\nlist = [\"optical_conductivity\"]\
+             \n[observables.optical_conductivity]\nt = [10]\nwindow = 8\nnfft = 256\n{tail}"
+        )
+    };
+    let path = scratch("optical-axis", &optics(""));
+    let out = dry(&["cluster", path.as_str()]);
+    assert_config_error(
+        &out,
+        &["observables.optical_conductivity.axis: missing required key"],
+    );
+    let path = scratch("optical-key", &optics("axis = [0]\n"));
+    let out = dry(&["cluster", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "cluster.hopping.0: the observable `optical_conductivity` needs the key vector `r` of the hopping",
+        ],
+    );
+}
+
 /// An approximation that takes the on-site `U` alone with a non-local
 /// `V` bond is a configuration error with the key path and the line (its
 /// constructor would panic), and so is a non-zero `u` of `[holstein]`.

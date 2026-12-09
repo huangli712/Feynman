@@ -1741,7 +1741,7 @@ fn w3_1_two_orbital_lattice_takes_dos_t_and_optics() {
     }
     for (name, header) in [
         ("dos_t.txt", "# t omega A"),
-        ("optical_conductivity.txt", "# t omega ReSigma ImSigma"),
+        ("optical_conductivity.txt", "# t axis omega ReSigma ImSigma"),
     ] {
         assert_eq!(
             fs::read_to_string(dir.join(name)).unwrap().lines().next(),
@@ -1781,7 +1781,8 @@ fn w3_1_two_orbital_lattice_takes_dos_t_and_optics() {
     assert_eq!(optical.len(), 129);
     assert_eq!(optical[0][1], 0.0);
     assert_eq!(optical[0][2], 0.0);
-    assert!(optical[0][3] > 0.0, "{}", optical[0][3]);
+    assert_eq!(optical[0][3], 0.0);
+    assert!(optical[0][4] > 0.0, "{}", optical[0][4]);
     // V6b: the momentum-resolved spectra take the two orbitals and carry
     // the orbital column after the k point
     let text = format!(
