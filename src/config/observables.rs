@@ -295,6 +295,8 @@ impl ObservableKind {
                             | ObservableKind::MatsubaraSpectrum
                             | ObservableKind::TwoParticle
                             | ObservableKind::DosTime
+                            // V11: the optical response of the cluster
+                            | ObservableKind::OpticalConductivity
                     )
             }
             Model::Lattice => total || terms || (self.on_lattice() && self.has_no_phonons()),
@@ -401,6 +403,19 @@ pub struct TwoParticleSpec {
     pub elements: Vec<(usize, usize)>,
 }
 
+/// The parameters of `optical_conductivity` (V11 of the v4 plan).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpticalSpec {
+    /// The Cartesian components `x` of the current: the first axis alone
+    /// when the key `axis` is absent (a lattice-type model; the key is
+    /// required on a cluster or a Kanamori table).
+    pub axes: Vec<usize>,
+
+    /// Whether the report carries the unverified Drude estimate of the
+    /// time grid (`drude`, `false` when absent).
+    pub drude: bool,
+}
+
 /// One entry of `observables.list` with its parameters.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObservableSpec {
@@ -418,6 +433,10 @@ pub struct ObservableSpec {
     /// The parameters of `two_particle`, present for that observable
     /// alone.
     pub two_particle: Option<TwoParticleSpec>,
+
+    /// The parameters of `optical_conductivity`, present for that
+    /// observable alone.
+    pub optical: Option<OpticalSpec>,
 
     /// The selected k points of `tr_arpes` (every k point when empty).
     pub ks: Vec<usize>,
@@ -476,6 +495,16 @@ impl Observables {
                         .flat_map(|&(i, j)| [i.to_string(), j.to_string()])
                         .collect();
                     writeln!(f, "observables.{name}.elements = {}", pairs.join(" "))?;
+                }
+            }
+            if let Some(o) = &spec.optical {
+                // the first axis alone and no estimate are the defaults
+                if o.axes != [0] {
+                    let axes: Vec<String> = o.axes.iter().map(|x| x.to_string()).collect();
+                    writeln!(f, "observables.{name}.axis = {}", axes.join(" "))?;
+                }
+                if o.drude {
+                    writeln!(f, "observables.{name}.drude = true")?;
                 }
             }
             let Some(w) = &spec.wigner else {
@@ -570,6 +599,7 @@ pub fn read_observables(table: &Table, path: &str, diags: &mut Vec<Diag>) -> Opt
             wigner: None,
             two_particle: None,
             pade: None,
+            optical: None,
             ks: Vec::new(),
             orbs: Vec::new(),
         });
@@ -605,6 +635,14 @@ pub fn read_observables(table: &Table, path: &str, diags: &mut Vec<Diag>) -> Opt
                         if kind == ObservableKind::TwoParticle {
                             match read_two_particle(sub, &key_path, diags) {
                                 Some(tp) => spec.two_particle = Some(tp),
+                                None => ok = false,
+                            }
+                        }
+                        // the axes and the Drude estimate of the optical
+                        // conductivity
+                        if kind == ObservableKind::OpticalConductivity {
+                            match read_optical(sub, &key_path, diags) {
+                                Some(o) => spec.optical = Some(o),
                                 None => ok = false,
                             }
                         }
@@ -664,9 +702,9 @@ fn read_parameters(
             }
             "k" if kind.takes_k() => ks = integer_array(entry, &key_path, diags),
             "orbs" if kind.takes_orbs() => orbs = integer_array(entry, &key_path, diags),
-            // the other keys of `two_particle` are read, or reported, by
-            // `read_two_particle`
-            _ if kind.takes_q() => {}
+            // the other keys of `optical_conductivity` and of `two_particle`
+            // are read, or reported, by their own readers
+            _ if kind == ObservableKind::OpticalConductivity || kind.takes_q() => {}
             _ => diags.push(Diag::at(&key_path, entry.line, "unknown key")),
         }
         if matches!(entry.key.as_str(), "t" | "window" | "nfft") {
@@ -770,6 +808,63 @@ fn read_two_particle(table: &Table, path: &str, diags: &mut Vec<Diag>) -> Option
             .unwrap_or_default(),
         elements: elements.unwrap_or_default(),
     })
+}
+
+/// Reads the keys of `optical_conductivity` in its sub-table: `axis`, an
+/// integer or an array of them (the first axis alone when absent), and
+/// `drude` (`false` when absent); `None` when a value is invalid. That
+/// the key `axis` is required, and the range of the axes, are checked
+/// against the model by `typed::resolve`.
+fn read_optical(table: &Table, path: &str, diags: &mut Vec<Diag>) -> Option<OpticalSpec> {
+    let mut axes = None;
+    let mut drude = None;
+    // whether a value was invalid: its diagnostic is written
+    let mut valid = true;
+    for entry in &table.entries {
+        let key_path = join_path(path, &entry.key);
+        // the diagnostics written for the key
+        let before = diags.len();
+        match entry.key.as_str() {
+            "axis" => {
+                axes = integer_or_array(entry, &key_path, diags);
+                if matches!(&axes, Some(list) if list.is_empty()) {
+                    diags.push(Diag::at(
+                        &key_path,
+                        entry.line,
+                        "expected at least one axis",
+                    ));
+                }
+            }
+            "drude" => drude = boolean_value(entry, &key_path, diags),
+            // the Wigner parameters, read by `read_parameters`
+            "t" | "window" | "nfft" | "omega_max" | "window_shape" => {}
+            _ => diags.push(Diag::at(&key_path, entry.line, "unknown key")),
+        }
+        valid &= diags.len() == before;
+    }
+    valid.then_some(OpticalSpec {
+        axes: axes
+            .unwrap_or_else(|| vec![0])
+            .into_iter()
+            .filter_map(|x| usize::try_from(x).ok())
+            .collect(),
+        drude: drude.unwrap_or(false),
+    })
+}
+
+/// A boolean value; the diagnostic names the type found.
+fn boolean_value(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<bool> {
+    match entry.value {
+        Value::Boolean(b) => Some(b),
+        _ => {
+            diags.push(Diag::at(
+                path,
+                entry.line,
+                format!("expected boolean, found {}", entry.value.type_name()),
+            ));
+            None
+        }
+    }
 }
 
 /// A quoted string (a list of one) or an array of quoted strings, the
@@ -1378,6 +1473,11 @@ mod tests {
         assert!(supports("phonon_spectrum", Model::Holstein));
         assert!(!supports("phonon_spectrum", Model::Lattice));
         assert!(supports("optical_conductivity", Model::HubbardHolstein));
+        // V11: the optical response of a cluster, of a Kanamori table and
+        // of a lattice
+        assert!(supports("optical_conductivity", Model::Cluster));
+        assert!(supports("optical_conductivity", Model::Kanamori));
+        assert!(supports("optical_conductivity", Model::Lattice));
         // the single-orbital condition: the momentum-resolved spectrum on
         // every model, `quasiparticle` on a lattice-type model alone
         // V6b: the momentum-resolved spectra and the quasiparticle rows take
@@ -1493,6 +1593,59 @@ mod tests {
         assert_eq!(ObservableKind::TrPes.min_nfft(8), 34);
         assert_eq!(ObservableKind::TrArpes.min_nfft(8), 18);
         assert!(ObservableKind::PhononSpectrum.takes_t_array());
+    }
+
+    /// The keys of `optical_conductivity` (V11 of the v4 plan): `axis`,
+    /// an integer or an array (the first axis alone when absent) and
+    /// `drude` (`false` when absent); an empty array, a value of the
+    /// wrong type and the key of another table are diagnostics; the
+    /// summary echoes an axis other than the first and a `drude = true`.
+    #[test]
+    fn optical_keys_are_read() {
+        let read = |text: &str| {
+            let root = parse(text).unwrap();
+            let table = root.get("observables").and_then(Value::as_table).unwrap();
+            let mut diags = Vec::new();
+            let out = read_observables(table, "observables", &mut diags);
+            (out, diags)
+        };
+        const BASE: &str = "[observables]\nlist = [\"optical_conductivity\"]\n\
+                            [observables.optical_conductivity]\nt = [10]\nwindow = 8\nnfft = 256\n";
+        // the defaults: the first axis, no estimate, nothing echoed
+        let (out, diags) = read(BASE);
+        assert!(diags.is_empty(), "{diags:?}");
+        let observables = out.unwrap();
+        let spec = observables.list[0].optical.as_ref().unwrap();
+        assert_eq!(spec.axes, [0]);
+        assert!(!spec.drude);
+        assert!(!observables.to_string().contains(".axis = "));
+        // the keys given, in either form
+        let text = format!("{BASE}axis = [0, 1]\ndrude = true\n");
+        let (out, diags) = read(&text);
+        assert!(diags.is_empty(), "{diags:?}");
+        let observables = out.unwrap();
+        let spec = observables.list[0].optical.as_ref().unwrap();
+        assert_eq!(spec.axes, [0, 1]);
+        assert!(spec.drude);
+        let summary = observables.to_string();
+        assert!(summary.contains("observables.optical_conductivity.axis = 0 1\n"));
+        assert!(summary.contains("observables.optical_conductivity.drude = true\n"));
+        let (out, diags) = read(&format!("{BASE}axis = 1\n"));
+        assert!(diags.is_empty(), "{diags:?}");
+        assert_eq!(out.unwrap().list[0].optical.as_ref().unwrap().axes, [1]);
+        // an empty array, a value of the wrong type and the key of
+        // another table
+        let (out, diags) = read(&format!("{BASE}axis = []\ndrude = 1\nk = [0]\n"));
+        assert!(out.is_none());
+        let texts: Vec<String> = diags.iter().map(|d| d.to_string()).collect();
+        assert_eq!(
+            texts,
+            [
+                "observables.optical_conductivity.axis (line 7): expected at least one axis",
+                "observables.optical_conductivity.drude (line 8): expected boolean, found integer",
+                "observables.optical_conductivity.k (line 9): unknown key",
+            ]
+        );
     }
 
     /// The empty list is allowed and enables nothing.

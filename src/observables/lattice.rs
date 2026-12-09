@@ -233,10 +233,10 @@ pub fn current(tstp: i64, lattice: &Lattice, g: &GreenSet, a: f64, h: f64) -> f6
     for k in 0..lattice.nk() {
         let kv = lattice.k_point(KPointIdx(k));
         let v = if tstp == MATSUBARA {
-            lattice.velocity(&kv, a, Coupling::initial)
+            lattice.velocity(&kv, a, 0, Coupling::initial)
         } else {
             let t = tstp as f64 * h;
-            lattice.velocity(&kv, a, |c| c.value(t))
+            lattice.velocity(&kv, a, 0, |c| c.value(t))
         };
         for spin in 0..SPIN {
             let rho = density_matrix(g.get(KPointIdx(k), spin), tstp);

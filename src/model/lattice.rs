@@ -631,8 +631,10 @@ impl Lattice {
     /// Whether the lattice is the stationary free reference of the
     /// optical response (`docs/acceptance/v2-contracts.md`, section 9.4):
     /// no on-site interaction at any time, no bond, no pulse and no
-    /// drive of a one-particle coupling. The Kubo bubble of such a run
-    /// vanishes and its Drude weight is the diamagnetic term.
+    /// drive of a one-particle coupling. Together with
+    /// `has_decoupled_bands` such a lattice is the stationary free
+    /// reference whose Drude weight is the diamagnetic term
+    /// (`docs/theory/optical.md`, section 6).
     pub fn is_stationary_free(&self) -> bool {
         let constant = |c: &Coupling| c.drive.is_none();
         self.pulse.is_none()
@@ -642,6 +644,17 @@ impl Lattice {
             && self.eps.iter().all(constant)
             && self.zeeman.iter().all(constant)
             && self.hopping.iter().all(|term| constant(&term.c))
+    }
+
+    /// Whether the bands of the lattice are mutually decoupled: every
+    /// hopping joins a site-orbital to itself, so the velocity is
+    /// diagonal in the site-orbitals, like the Hamiltonian, and the Kubo
+    /// bubble of a stationary free lattice vanishes. A sufficient
+    /// condition: the bubble also vanishes when the velocity commutes
+    /// with the Hamiltonian at every k point (`docs/theory/optical.md`,
+    /// section 6).
+    pub fn has_decoupled_bands(&self) -> bool {
+        self.hopping.iter().all(|term| term.a == term.b)
     }
 
     /// The field `E(t)` on the KB steps (`pulse_field`).
@@ -685,33 +698,57 @@ impl Lattice {
         h
     }
 
-    /// The velocity block `dh_k / dk_1` of the k point at time `t` with
-    /// the vector potential `a`: the band velocity at `k - a e_1`, the
-    /// current matrix of the spin channel.
-    pub fn velocity(&self, k: &[f64], a: f64, at: impl Fn(&Coupling) -> f64) -> DenseMat {
+    /// The velocity block `dh_k / dk_x` of the k point at time `t` with
+    /// the vector potential `a`, along the Cartesian axis `axis`: the
+    /// band velocity at `k - a e_alpha`, the component `x` of the
+    /// current matrix of the spin channel (`e_alpha` the direction of
+    /// the field, the first axis without one; `docs/theory/optical.md`,
+    /// section 9).
+    pub fn velocity(
+        &self,
+        k: &[f64],
+        a: f64,
+        axis: usize,
+        at: impl Fn(&Coupling) -> f64,
+    ) -> DenseMat {
         let s = self.n_site_orbitals();
+        assert!(
+            axis < self.dim(),
+            "Lattice::velocity: the axis {axis} is out of range"
+        );
         let mut v = DenseMat::zeros(s);
         for term in &self.hopping {
             let d = self.displacement(term);
-            let x = Complex::new(0.0, d[0]) * self.phase(k, a, &d).scale(at(&term.c));
+            let x = Complex::new(0.0, d[axis]) * self.phase(k, a, &d).scale(at(&term.c));
             v.set(term.a, term.b, v.get(term.a, term.b) + x);
             v.set(term.b, term.a, v.get(term.b, term.a) + x.conj());
         }
         v
     }
 
-    /// The curvature block `d^2 h_k / d k_1^2` of the k point at time
-    /// `t` with the vector potential `a`: the band curvature at
-    /// `k - a e_1`, the diamagnetic (contact) term of the optical
-    /// response (`docs/acceptance/v2-contracts.md`, section 9.1); the
-    /// second derivative of `t e^{i (k - a e_1) . D}` with respect to
-    /// `k_1` is `- D_1^2` times the phase.
-    pub fn curvature(&self, k: &[f64], a: f64, at: impl Fn(&Coupling) -> f64) -> DenseMat {
+    /// The curvature block `d^2 h_k / d k_x^2` of the k point at time
+    /// `t` with the vector potential `a`, along the Cartesian axis
+    /// `axis`: the band curvature at `k - a e_alpha`, the component `x`
+    /// of the diamagnetic (contact) term of the optical response
+    /// (`docs/acceptance/v2-contracts.md`, section 9.1); the second
+    /// derivative of `t e^{i (k - a e_alpha) . D}` with respect to `k_x`
+    /// is `- D_x^2` times the phase.
+    pub fn curvature(
+        &self,
+        k: &[f64],
+        a: f64,
+        axis: usize,
+        at: impl Fn(&Coupling) -> f64,
+    ) -> DenseMat {
         let s = self.n_site_orbitals();
+        assert!(
+            axis < self.dim(),
+            "Lattice::curvature: the axis {axis} is out of range"
+        );
         let mut c = DenseMat::zeros(s);
         for term in &self.hopping {
             let d = self.displacement(term);
-            let x = (-d[0] * d[0]) * self.phase(k, a, &d).scale(at(&term.c));
+            let x = (-d[axis] * d[axis]) * self.phase(k, a, &d).scale(at(&term.c));
             c.set(term.a, term.b, c.get(term.a, term.b) + x);
             c.set(term.b, term.a, c.get(term.b, term.a) + x.conj());
         }
@@ -957,12 +994,12 @@ mod tests {
         .unwrap();
         for k in [0.3, 1.1, 2.4] {
             for a in [0.0, 0.4] {
-                let c = chain.curvature(&[k], a, Coupling::initial).get(0, 0).re;
+                let c = chain.curvature(&[k], a, 0, Coupling::initial).get(0, 0).re;
                 // d^2 (2 t_1 cos(k - a) + 2 t_2 cos(2 (k - a))) / dk^2
                 let want = 2.0 * (k - a).cos() + 2.4 * (2.0 * (k - a)).cos();
                 assert!((c - want).abs() < 1e-14, "{c}");
                 let dk = 1e-4;
-                let v = |x: f64| chain.velocity(&[x], a, Coupling::initial).get(0, 0).re;
+                let v = |x: f64| chain.velocity(&[x], a, 0, Coupling::initial).get(0, 0).re;
                 assert!(
                     (c - (v(k + dk) - v(k - dk)) / (2.0 * dk)).abs() < 1e-7,
                     "{c}"
@@ -995,10 +1032,127 @@ mod tests {
         )
         .unwrap();
         let c = square
-            .curvature(&[0.7, 1.3], 0.2, Coupling::initial)
+            .curvature(&[0.7, 1.3], 0.2, 0, Coupling::initial)
             .get(0, 0)
             .re;
         assert!((c - 2.0 * 0.5_f64.cos()).abs() < 1e-14, "{c}");
+    }
+
+    /// Case L2 (V11): the velocity and the curvature take the Cartesian
+    /// axis: along `x` and along `y` they are the first and the second
+    /// derivative of the dispersion in `k_x` and in `k_y`, the vector
+    /// potential shifting the first component alone, and the square
+    /// lattice gives the component `y` at `(k_x, k_y)` as the component
+    /// `x` at `(k_y, k_x)`.
+    #[test]
+    fn velocity_and_curvature_take_the_axis() {
+        let c = Coupling::constant;
+        let build = |tx: f64, ty: f64| {
+            Lattice::new(
+                vec![4, 4],
+                vec![vec![1.0, 0.0], vec![0.0, 1.0]],
+                vec![vec![0.0, 0.0]],
+                1,
+                vec![c(0.0)],
+                vec![
+                    Term {
+                        a: 0,
+                        b: 0,
+                        r: vec![1, 0],
+                        c: c(tx),
+                    },
+                    Term {
+                        a: 0,
+                        b: 0,
+                        r: vec![0, 1],
+                        c: c(ty),
+                    },
+                ],
+                vec![c(0.0)],
+                vec![],
+                c(0.0),
+            )
+            .unwrap()
+        };
+        let (tx, ty) = (-1.0, -0.7);
+        let lattice = build(tx, ty);
+        for (kx, ky) in [(0.3, 1.1), (2.4, -0.6)] {
+            for a in [0.0, 0.4] {
+                // eps = 2 tx cos (k_x - a) + 2 ty cos (k_y)
+                let vx = lattice.velocity(&[kx, ky], a, 0, Coupling::initial);
+                let vy = lattice.velocity(&[kx, ky], a, 1, Coupling::initial);
+                assert!((vx.get(0, 0).re + 2.0 * tx * (kx - a).sin()).abs() < 1e-14);
+                assert!((vy.get(0, 0).re + 2.0 * ty * ky.sin()).abs() < 1e-14);
+                let cx = lattice.curvature(&[kx, ky], a, 0, Coupling::initial);
+                let cy = lattice.curvature(&[kx, ky], a, 1, Coupling::initial);
+                assert!((cx.get(0, 0).re + 2.0 * tx * (kx - a).cos()).abs() < 1e-14);
+                assert!((cy.get(0, 0).re + 2.0 * ty * ky.cos()).abs() < 1e-14);
+            }
+        }
+        // the square lattice: the component y at (k_x, k_y) is the
+        // component x at (k_y, k_x)
+        let square = build(-1.0, -1.0);
+        let vy = square.velocity(&[0.3, 1.1], 0.0, 1, Coupling::initial);
+        let vx = square.velocity(&[1.1, 0.3], 0.0, 0, Coupling::initial);
+        assert!((vy.get(0, 0).re - vx.get(0, 0).re).abs() < 1e-14);
+        assert!((vy.get(0, 0).re - 2.0 * 1.1_f64.sin()).abs() < 1e-14);
+    }
+
+    /// Case L2 (V11): an axis out of range panics.
+    #[test]
+    #[should_panic(expected = "the axis 2 is out of range")]
+    fn an_axis_out_of_range_panics() {
+        let lattice = ring(4, -1.0, 0.0, 1.0);
+        let _ = lattice.velocity(&[0.0], 0.0, 2, Coupling::initial);
+    }
+
+    /// Case L2 (V11): the bands are mutually decoupled when every hopping
+    /// joins a site-orbital to itself: one band always, two orbitals with
+    /// a dispersion each; a hopping between two site-orbitals declares
+    /// them coupled, a hybridization without displacement included
+    /// (`docs/theory/optical.md`, section 6).
+    #[test]
+    fn decoupled_bands() {
+        let c = Coupling::constant;
+        assert!(ring(4, -1.0, 0.0, 1.0).has_decoupled_bands());
+        let two_orbitals = |hybrid: Option<f64>| {
+            let mut hopping = vec![
+                Term {
+                    a: 0,
+                    b: 0,
+                    r: vec![1],
+                    c: c(-1.0),
+                },
+                Term {
+                    a: 1,
+                    b: 1,
+                    r: vec![1],
+                    c: c(-0.5),
+                },
+            ];
+            if let Some(t) = hybrid {
+                hopping.push(Term {
+                    a: 0,
+                    b: 1,
+                    r: vec![0],
+                    c: c(t),
+                });
+            }
+            Lattice::new(
+                vec![4],
+                vec![vec![1.0]],
+                vec![vec![0.0]],
+                2,
+                vec![c(0.0); 2],
+                hopping,
+                vec![c(0.0); 2],
+                vec![],
+                c(0.0),
+            )
+            .unwrap()
+        };
+        assert!(two_orbitals(None).has_decoupled_bands());
+        assert!(!two_orbitals(Some(0.3)).has_decoupled_bands());
     }
 
     /// Case L1: the stationary free reference of the optical response
@@ -1165,7 +1319,7 @@ mod tests {
             let a = 0.3;
             let h = lattice.block(&kv, 0, a, 0.0, at).get(0, 0).re;
             assert!((h + 2.0 * (k - a).cos()).abs() < 1e-14, "{h}");
-            let v = lattice.velocity(&kv, a, at).get(0, 0).re;
+            let v = lattice.velocity(&kv, a, 0, at).get(0, 0).re;
             // d(2 t cos(k - a)) / dk = -2 t sin(k - a)
             assert!((v - 2.0 * (k - a).sin()).abs() < 1e-14, "{v}");
         }

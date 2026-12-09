@@ -162,7 +162,7 @@ pub(super) fn run(
         files.push(table(&dir, "current.txt", &labels, currents)?);
     }
     let drift_n = drift_from(&n, n_m);
-    let (observable_files, double_occupancy_total_rows, fdt_failed) = write_all(
+    let (observable_files, double_occupancy_total_rows, fdt_failed, drude_estimates) = write_all(
         &dir,
         &config.observables,
         &ObservableInput {
@@ -178,6 +178,7 @@ pub(super) fn run(
             orb: cluster.n_orb(),
             lattice: None,
             h_phys: Some(&grid.h_phys),
+            cluster: Some(&cluster),
             phonons: None,
             a_field: &[],
             e_pot: &e_pot,
@@ -213,6 +214,7 @@ pub(super) fn run(
         drift_n,
         drift_e: drift(&etot, 0, norm),
         fdt_failed,
+        drude_estimates,
         double_occupancy_total_rows,
         statistics: diagnostics.on.then_some(statistics),
     })

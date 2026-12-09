@@ -14,7 +14,9 @@
 //! the run with a diagnostic that names it instead of writing its file.
 //! The FDT fit of a probe step without a solution is the exception: the
 //! probe step is skipped and named in the report (`run.fdt_failed`), and
-//! `fdt.txt` is left out when every probe step fails.
+//! `fdt.txt` is left out when every probe step fails. The Drude
+//! estimates of the optical conductivity (`drude = true`) go to the
+//! report as `run.drude_estimate` lines, unverified.
 
 use std::path::Path;
 
@@ -25,24 +27,26 @@ use kadanoffbaym::weights::Integrator;
 
 use kadanoffbaym::observables::density_matrix;
 
-use crate::config::{ObservableKind, ObservableSpec, Observables, PadeSpec, WignerSpec};
+use crate::config::{
+    ObservableKind, ObservableSpec, Observables, OpticalSpec, PadeSpec, WignerSpec,
+};
 use crate::greens::{GreenSet, KPointIdx, SpinLayout};
-use crate::model::Lattice;
+use crate::model::{Cluster, Lattice};
 use crate::observables::{Spectrum, WindowShape};
-use crate::run::RunError;
+use crate::run::{DrudeEstimate, RunError};
 use crate::sigma::{AuxChannel, KPointMigdal, SelfEnergy};
 
 use crate::greens::{SPIN, cluster_index};
 
 use crate::observables::{
-    cell_double_occupancy, conductivity_shaped, continuity_series, diamagnetic, dos_rows,
-    dos_t_rows, double_occupancy, double_occupancy_total, effective_temperature, fdt_peaks,
-    frequencies, hf_potential_energy, hf_potential_energy_k, kinetic_energy_k, kinetic_energy_site,
-    ldos_rows_cluster, ldos_rows_lattice, mode_occupation, mode_occupation_driven,
-    momentum_fluctuation, occupation, pade_diagonal, pes_spectrum, phonon_spectrum_rows,
-    quasiparticle, quasiparticle_cluster, response, spectral_diagonal_shaped,
-    spectral_function_shaped, spin_density, tr_arpes_rows_with, wigner_elements_shaped,
-    wigner_shaped, wigner_two_sided_shaped, within,
+    bubble, cell_double_occupancy, cluster_bubble, cluster_diamagnetic, conductivity_shaped,
+    continuity_series, diamagnetic, dos_rows, dos_t_rows, double_occupancy, double_occupancy_total,
+    drude_estimate, effective_temperature, fdt_peaks, frequencies, hf_potential_energy,
+    hf_potential_energy_k, kinetic_energy_k, kinetic_energy_site, ldos_rows_cluster,
+    ldos_rows_lattice, mode_occupation, mode_occupation_driven, momentum_fluctuation, occupation,
+    pade_diagonal, pes_spectrum, phonon_spectrum_rows, quasiparticle, quasiparticle_cluster,
+    response_from, spectral_diagonal_shaped, spectral_function_shaped, spin_density,
+    tr_arpes_rows_with, wigner_elements_shaped, wigner_shaped, wigner_two_sided_shaped, within,
 };
 
 use crate::output::write_table;
@@ -93,6 +97,10 @@ pub(super) struct ObservableInput<'a> {
     /// lattice-type model).
     pub h_phys: Option<&'a TimeFunction>,
 
+    /// The cluster of the cluster and Kanamori tables, for the optical
+    /// response with `h_phys` (`None` for a lattice-type model).
+    pub cluster: Option<&'a Cluster>,
+
     /// The solved Migdal part of a Holstein run: the read-only access to
     /// the phonon propagators `D_q` (`None` for the other models).
     pub phonons: Option<&'a KPointMigdal>,
@@ -123,14 +131,16 @@ pub(super) struct ObservableInput<'a> {
 
 /// The files of the registry in the order of the list, the number of
 /// rows of the total double occupancy (`None` when that observable is
-/// not enabled), and the probe steps whose FDT fit has no solution.
-type Registry = (Vec<String>, Option<usize>, Vec<i64>);
+/// not enabled), the probe steps whose FDT fit has no solution, and
+/// the unverified Drude estimates of the report.
+type Registry = (Vec<String>, Option<usize>, Vec<i64>, Vec<DrudeEstimate>);
 
 /// Writes the files of the enabled observables into `dir` and returns
 /// their names in the order of the list with the number of rows of the
 /// total double occupancy (`None` when that observable is not enabled)
-/// and the probe steps whose FDT fit has no solution; nothing is written
-/// when no observable is enabled.
+/// and the probe steps whose FDT fit has no solution, with the Drude
+/// estimates of the report; nothing is written when no observable is
+/// enabled.
 pub(super) fn write_all(
     dir: &Path,
     observables: &Observables,
@@ -139,12 +149,13 @@ pub(super) fn write_all(
     let mut files = Vec::new();
     let mut total_rows = None;
     let mut fdt_failed = Vec::new();
+    let mut drude_estimates = Vec::new();
     for spec in &observables.list {
-        let (names, rows) = write_one(dir, spec, input, &mut fdt_failed)?;
+        let (names, rows) = write_one(dir, spec, input, &mut fdt_failed, &mut drude_estimates)?;
         files.extend(names.into_iter().map(str::to_string));
         total_rows = rows.or(total_rows);
     }
-    Ok((files, total_rows, fdt_failed))
+    Ok((files, total_rows, fdt_failed, drude_estimates))
 }
 
 /// The files of one observable and the number of rows of the total double
@@ -156,12 +167,14 @@ type Rows = Vec<Vec<f64>>;
 
 /// Writes the files of one observable: their names in the order of the
 /// report, and the number of rows of the total double occupancy;
-/// `fdt_failed` takes the probe steps whose FDT fit has no solution.
+/// `fdt_failed` takes the probe steps whose FDT fit has no solution and
+/// `drude` the Drude estimates of the report.
 fn write_one(
     dir: &Path,
     spec: &ObservableSpec,
     input: &ObservableInput,
     fdt_failed: &mut Vec<i64>,
+    drude: &mut Vec<DrudeEstimate>,
 ) -> Result<Written, RunError> {
     let kind = spec.kind;
     let (header, rows) = match kind {
@@ -217,9 +230,7 @@ fn write_one(
         ObservableKind::PhononOccupation => phonon_occupation_file_rows(input)?,
         ObservableKind::PhononFluctuation => phonon_fluctuation_file_rows(input)?,
         ObservableKind::PhononSpectrum => phonon_spectrum_file_rows(input, parameters(spec)?)?,
-        ObservableKind::OpticalConductivity => {
-            optical_conductivity_file_rows(input, parameters(spec)?)?
-        }
+        ObservableKind::OpticalConductivity => optical_conductivity_file_rows(input, spec, drude)?,
     };
     write_table(&dir.join(kind.file()), &header, &rows)?;
     Ok((vec![kind.file()], None))
@@ -1138,41 +1149,141 @@ fn energy_terms_file_rows(
     ))
 }
 
-/// The rows of `optical_conductivity.txt` for a lattice-type model
-/// (the full bubble and the diamagnetic term of the cell orbitals):
-/// `# t omega ReSigma ImSigma`, the windowed optical response
-/// at the RPA level at every probe step
-/// (`docs/acceptance/v2-contracts.md`, section 9), the rows of the
-/// positive frequencies within the cutoff. The Drude row (`omega = 0`,
-/// `ReSigma = 0`, `ImSigma = D = K`) is written for the stationary free
-/// reference only: a lattice without phonons, interaction, drive or
-/// pulse, whose Kubo bubble vanishes. Any other run has the rows of the
-/// windowed kernel itself and asserts no Drude weight (section 9.4).
+/// The rows of `optical_conductivity.txt` of a lattice-type model or of
+/// a cluster (V11 of the v4 plan): `# t axis omega ReSigma ImSigma`, the
+/// windowed optical response at the RPA level along every axis of the
+/// observable at every probe step (`docs/acceptance/v2-contracts.md`,
+/// section 9), the rows of the positive frequencies within the cutoff.
+/// The Drude row (`omega = 0`, `ReSigma = 0`, `ImSigma = D = K`) is
+/// written for the stationary free reference only: a lattice without
+/// phonons, interaction, drive or pulse whose bands are mutually
+/// decoupled, whose Kubo bubble vanishes. Any other run has the rows of
+/// the windowed kernel itself and asserts no Drude weight; with
+/// `drude = true` its unverified estimates of the time grid go to
+/// `drude`, for the report (`docs/theory/optical.md`, section 6).
 fn optical_conductivity_file_rows(
     input: &ObservableInput,
-    w: &WignerSpec,
+    spec: &ObservableSpec,
+    drude: &mut Vec<DrudeEstimate>,
 ) -> Result<(Vec<&'static str>, Vec<Vec<f64>>), RunError> {
-    let Some(lattice) = input.lattice else {
+    let w = parameters(spec)?;
+    let default = OpticalSpec {
+        axes: vec![0],
+        drude: false,
+    };
+    let o = spec.optical.as_ref().unwrap_or(&default);
+    let Some(kernel) = Kernel::of(input) else {
         return Err(RunError::Observable(
-            "`optical_conductivity` is not defined for a cluster".to_string(),
+            "`optical_conductivity` needs a lattice or a cluster with its Hamiltonian".to_string(),
         ));
     };
-    let (g, a_field, dt) = (input.g, input.a_field, input.dt);
     let integ = Integrator::new(input.order);
-    let free = input.phonons.is_none() && lattice.is_stationary_free();
+    // the stationary free reference: its Drude weight is the diamagnetic
+    // term and its regular part vanishes
+    let free = input.phonons.is_none()
+        && input
+            .lattice
+            .is_some_and(|l| l.is_stationary_free() && l.has_decoupled_bands());
     let mut rows = Vec::new();
-    for &t in &w.t {
-        let drude = free.then(|| diamagnetic(t, lattice, g, a_field, dt));
-        let c = conductivity_shaped(w.window_shape, t, w.window, w.nfft, dt, drude, |x, s| {
-            response(x, s, lattice, g, a_field, dt, &integ)
-        });
-        rows.extend(
-            c.rows(dt)
-                .into_iter()
-                .filter(|row| within(row[1], w.omega_max)),
-        );
+    for &axis in &o.axes {
+        let k_term = |x: i64| kernel.diamagnetic(input, x, axis);
+        let chi = |x: i64, m: i64| kernel.bubble(input, x, m, axis);
+        for &t in &w.t {
+            let response = |x: i64, s: i64| response_from(x, s, k_term, chi, input.dt, &integ);
+            let drude_weight = free.then(|| k_term(t));
+            let c = conductivity_shaped(
+                w.window_shape,
+                t,
+                w.window,
+                w.nfft,
+                input.dt,
+                drude_weight,
+                response,
+            );
+            rows.extend(
+                c.rows(input.dt)
+                    .into_iter()
+                    .filter(|row| within(row[1], w.omega_max))
+                    .map(|mut row| {
+                        row.insert(1, axis as f64);
+                        row
+                    }),
+            );
+            if o.drude && !free {
+                drude.push(drude_estimate_of(input, &kernel, &integ, t, axis));
+            }
+        }
     }
-    Ok((vec!["t", "omega", "ReSigma", "ImSigma"], rows))
+    Ok((vec!["t", "axis", "omega", "ReSigma", "ImSigma"], rows))
+}
+
+/// The solved model of the optical kernel: the k points of a lattice
+/// with the vector potential, or the dense block of a cluster with its
+/// physical Hamiltonian.
+enum Kernel<'a> {
+    /// A lattice-type model.
+    Lattice(&'a Lattice),
+
+    /// A cluster with its physical one-particle Hamiltonian.
+    Cluster(&'a Cluster, &'a TimeFunction),
+}
+
+impl<'a> Kernel<'a> {
+    /// The kernel of the input; `None` when the input carries neither a
+    /// lattice nor a cluster with its Hamiltonian.
+    fn of(input: &'a ObservableInput<'a>) -> Option<Kernel<'a>> {
+        if let Some(lattice) = input.lattice {
+            return Some(Kernel::Lattice(lattice));
+        }
+        Some(Kernel::Cluster(input.cluster?, input.h_phys?))
+    }
+
+    /// The diamagnetic term at the step `tstp` along the axis.
+    fn diamagnetic(&self, input: &ObservableInput, tstp: i64, axis: usize) -> f64 {
+        match self {
+            Kernel::Lattice(lattice) => {
+                diamagnetic(tstp, lattice, input.g, input.a_field, input.dt, axis)
+            }
+            Kernel::Cluster(cluster, h_phys) => {
+                cluster_diamagnetic(tstp, cluster, h_phys, input.g, axis)
+            }
+        }
+    }
+
+    /// The Kubo bubble at `(t, m)` along the axis.
+    fn bubble(&self, input: &ObservableInput, t: i64, m: i64, axis: usize) -> Complex {
+        match self {
+            Kernel::Lattice(lattice) => {
+                bubble(t, m, lattice, input.g, input.a_field, input.dt, axis)
+            }
+            Kernel::Cluster(cluster, h_phys) => {
+                cluster_bubble(t, m, cluster, h_phys, input.g, axis)
+            }
+        }
+    }
+}
+
+/// The unverified Drude estimate of a probe step along an axis: the
+/// damping `eta = 1 / (T h)` and its half (`docs/theory/optical.md`,
+/// section 6); their difference is a check of the stability in the
+/// damping, not a convergence proof.
+fn drude_estimate_of(
+    input: &ObservableInput,
+    kernel: &Kernel,
+    integ: &Integrator,
+    t: i64,
+    axis: usize,
+) -> DrudeEstimate {
+    let eta = 1.0 / (t as f64 * input.dt);
+    let k_term = kernel.diamagnetic(input, t, axis);
+    let chi = |x: i64, m: i64| kernel.bubble(input, x, m, axis);
+    DrudeEstimate {
+        t,
+        axis,
+        eta,
+        value: drude_estimate(t, k_term, chi, input.dt, eta, integ),
+        half: drude_estimate(t, k_term, chi, input.dt, eta / 2.0, integ),
+    }
 }
 
 /// The rows of `spin_density.txt`: `# t site orb spin n` for a cluster
@@ -1305,10 +1416,10 @@ mod tests {
 
     use kadanoffbaym::complex::Complex;
 
-    use crate::config::{ObservableSpec, WignerSpec};
+    use crate::config::{ObservableSpec, OpticalSpec, WignerSpec};
     use crate::driver::SolverContext;
     use crate::greens::{HamiltonianSet, SpinLayout};
-    use crate::model::{Coupling, Term};
+    use crate::model::{Cluster, Coupling, Term};
     use crate::sigma::SolveError;
 
     use crate::observables::{one_particle_block, total_kinetic_energy};
@@ -1342,6 +1453,7 @@ mod tests {
                 wigner: w,
                 pade: None,
                 two_particle: None,
+                optical: None,
                 ks: Vec::new(),
                 orbs: Vec::new(),
             }],
@@ -1445,6 +1557,7 @@ mod tests {
             orb: 1,
             lattice: Some(lattice),
             h_phys: None,
+            cluster: None,
             phonons: None,
             a_field: &ZERO_FIELD,
             e_pot: &[],
@@ -1470,7 +1583,7 @@ mod tests {
     fn empty_list_writes_nothing() {
         let dir = scratch();
         let (lattice, g, sigma) = free_ring(2, 20);
-        let (files, total_rows, _) = write_all(
+        let (files, total_rows, _, _) = write_all(
             &dir,
             &Observables::default(),
             &input_of(&lattice, &g, &sigma, 20),
@@ -1484,7 +1597,7 @@ mod tests {
 
     /// A kind with a missing sub-table and the phonon kinds without a
     /// propagator fail the run and name themselves; the optical
-    /// conductivity of a cluster is rejected.
+    /// conductivity without a model is rejected.
     #[test]
     fn missing_input_is_an_error() {
         let dir = scratch();
@@ -1503,7 +1616,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             error.to_string(),
-            "observable: `optical_conductivity` is not defined for a cluster"
+            "observable: `optical_conductivity` needs a lattice or a cluster with its Hamiltonian"
         );
         let error = write_all(&dir, &single(ObservableKind::Ldos, None), &input).unwrap_err();
         assert_eq!(error.to_string(), "observable: `ldos` needs its parameters");
@@ -1592,7 +1705,7 @@ mod tests {
             e_pot: &e_pot,
             ..input_of(&lattice, &g, &sigma, 20)
         };
-        let (files, total_rows, _) =
+        let (files, total_rows, _, _) =
             write_all(&dir, &single(ObservableKind::EnergyTerms, None), &input).unwrap();
         assert_eq!(total_rows, None);
         assert_eq!(files, ["kinetic_k.txt", "energy_split.txt"]);
@@ -1629,16 +1742,17 @@ mod tests {
     }
 
     /// `optical_conductivity.txt` of the stationary free ring at the
-    /// probe step 10: the header, the Drude row `omega = 0` with
-    /// `ReSigma = 0` and `ImSigma = D = K`, the diamagnetic term built
-    /// here from the density matrices and the poles at `- 2` and `+ 2`,
-    /// and a regular part vanishing on the `32` positive frequencies.
+    /// probe step 10 (V11: the column of the axis): the header, the Drude
+    /// row `omega = 0` with `ReSigma = 0` and `ImSigma = D = K`, the
+    /// diamagnetic term built here from the density matrices and the
+    /// poles at `- 2` and `+ 2`, and a regular part vanishing on the `32`
+    /// positive frequencies.
     #[test]
     fn optical_conductivity_of_a_free_ring() {
         let dir = scratch();
         let (lattice, g, sigma) = free_ring(2, 20);
         let input = input_of(&lattice, &g, &sigma, 20);
-        let (files, total_rows, _) = write_all(
+        let (files, total_rows, _, _) = write_all(
             &dir,
             &single(ObservableKind::OpticalConductivity, Some(wigner_spec(10))),
             &input,
@@ -1648,7 +1762,7 @@ mod tests {
         assert_eq!(files, ["optical_conductivity.txt"]);
         let text = fs::read_to_string(dir.join("optical_conductivity.txt")).unwrap();
         let mut lines = text.lines();
-        assert_eq!(lines.next(), Some("# t omega ReSigma ImSigma"));
+        assert_eq!(lines.next(), Some("# t axis omega ReSigma ImSigma"));
         let rows: Vec<Vec<f64>> = lines
             .map(|line| {
                 line.split_whitespace()
@@ -1657,7 +1771,10 @@ mod tests {
             })
             .collect();
         assert_eq!(rows.len(), 33);
-        assert!(rows.iter().all(|row| row.len() == 4 && row[0] == 1.0));
+        assert!(
+            rows.iter()
+                .all(|row| row.len() == 5 && row[0] == 1.0 && row[1] == 0.0)
+        );
         // K = sum_{k sigma} w_k Re rho_{k sigma} (- eps_k), eps_k = - 2 cos k
         let mut k_term = 0.0;
         for k in 0..2 {
@@ -1667,20 +1784,164 @@ mod tests {
                 k_term += 0.5 * rho.get(0, 0).re * (-eps);
             }
         }
-        assert_eq!(rows[0][1], 0.0);
         assert_eq!(rows[0][2], 0.0);
+        assert_eq!(rows[0][3], 0.0);
         assert!(
-            (rows[0][3] - k_term).abs() < 1e-13,
+            (rows[0][4] - k_term).abs() < 1e-13,
             "{} {k_term}",
-            rows[0][3]
+            rows[0][4]
         );
         let most = rows[1..]
             .iter()
-            .flat_map(|row| &row[2..])
+            .flat_map(|row| &row[3..])
             .fold(0.0_f64, |m, x| m.max(x.abs()));
         assert!(most < 1e-12, "{most:.3e}");
-        assert!(rows[1..].iter().all(|row| row[1] > 0.0));
-        assert!(rows.windows(2).all(|w| w[0][1] < w[1][1]));
+        assert!(rows[1..].iter().all(|row| row[2] > 0.0));
+        assert!(rows.windows(2).all(|w| w[0][2] < w[1][2]));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The reference cell of `docs/theory/optical.md`, two sites of a
+    /// cell with coupled bands, free at `mu = 0`: the lattice and its
+    /// Green's functions on a grid of steps of `0.1` at `beta = 5`, with
+    /// the zero two-time self-energy.
+    fn reference_cell(nt: i64) -> (Lattice, GreenSet, GreenSet) {
+        let lattice = Lattice::new(
+            vec![1],
+            vec![vec![1.0]],
+            vec![vec![0.0], vec![0.5]],
+            1,
+            vec![Coupling::constant(-0.4), Coupling::constant(0.3)],
+            vec![Term {
+                a: 0,
+                b: 1,
+                r: vec![0],
+                c: Coupling::constant(-0.6),
+            }],
+            vec![Coupling::constant(0.0); 2],
+            vec![],
+            Coupling::constant(0.0),
+        )
+        .unwrap();
+        let contour = Contour::new(nt, 8, 1, 1, nt as f64 * 0.1, 5.0);
+        let layout = SpinLayout::Diagonal { n_orb: 2 };
+        let mut g = GreenSet::zeros(&contour, layout, lattice.nk());
+        for spin in 0..SPIN {
+            let hb = one_particle_block(&lattice, 0, spin, MATSUBARA, 0.1, 0.0);
+            from_ham(g.get_mut(KPointIdx(0), spin), 0.0, &hb, 5.0, 0.1);
+        }
+        let sigma = GreenSet::zeros(&contour, layout, lattice.nk());
+        (lattice, g, sigma)
+    }
+
+    /// The optical conductivity of the observables `kind` with the axes
+    /// and the Drude key of its sub-table, at the probe step 10.
+    fn optical_with(axes: Vec<usize>, drude: bool) -> Observables {
+        Observables {
+            list: vec![ObservableSpec {
+                kind: ObservableKind::OpticalConductivity,
+                wigner: Some(wigner_spec(10)),
+                pade: None,
+                two_particle: None,
+                optical: Some(OpticalSpec { axes, drude }),
+                ks: Vec::new(),
+                orbs: Vec::new(),
+            }],
+        }
+    }
+
+    /// The reference cell of the theory, two coupled bands (V11): the
+    /// stationary free lattice without decoupled bands has no Drude row,
+    /// and `drude = true` gives one unverified estimate per probe step
+    /// and axis in the registry; the free ring with its Drude row gives
+    /// none.
+    #[test]
+    fn the_reference_cell_has_no_drude_row() {
+        let dir = scratch();
+        let (lattice, g, sigma) = reference_cell(20);
+        let input = input_of(&lattice, &g, &sigma, 20);
+        let (files, _, _, estimates) =
+            write_all(&dir, &optical_with(vec![0], false), &input).unwrap();
+        assert_eq!(files, ["optical_conductivity.txt"]);
+        assert!(estimates.is_empty());
+        let rows = rows_of(&dir, "optical_conductivity.txt");
+        assert!(!rows.is_empty() && rows.iter().all(|row| row[2] > 0.0));
+        // the estimates of the report: one per probe step and axis
+        let (_, _, _, estimates) = write_all(&dir, &optical_with(vec![0], true), &input).unwrap();
+        assert_eq!(estimates.len(), 1);
+        let e = &estimates[0];
+        assert_eq!((e.t, e.axis), (10, 0));
+        assert!((e.eta - 1.0).abs() < 1e-15);
+        assert!(e.value.is_finite() && e.half.is_finite());
+        // the free ring keeps its Drude row: no estimate
+        let (ring, g, sigma) = free_ring(2, 20);
+        let input = input_of(&ring, &g, &sigma, 20);
+        let (_, _, _, estimates) = write_all(&dir, &optical_with(vec![0], true), &input).unwrap();
+        assert!(estimates.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A cluster through the registry gives the rows of the lattice of
+    /// its Gamma point (V11, section 10): the free dimer cluster, whose
+    /// hopping carries the key vector `0.5` of the reference cell, and
+    /// the cell at its single k point; the two axes of the cluster give
+    /// the rows of the first axis and those of the second.
+    #[test]
+    fn a_cluster_gives_the_rows_of_the_lattice_of_its_gamma_point() {
+        let dir = scratch();
+        let (lattice, g, sigma) = reference_cell(20);
+        let cluster = Cluster::new(
+            2,
+            1,
+            vec![Coupling::constant(-0.4), Coupling::constant(0.3)],
+            vec![(0, 1, Coupling::constant(-0.6))],
+            vec![Coupling::constant(0.0); 2],
+            vec![],
+            Coupling::constant(0.0),
+        )
+        .unwrap()
+        .with_bond_vectors(vec![vec![0.5]])
+        .unwrap();
+        let contour = Contour::new(20, 8, 1, 1, 2.0, 5.0);
+        let h_phys = cluster.one_particle(&contour);
+        let layout = SpinLayout::Dense { n_orb: 2 };
+        let mut gc = GreenSet::zeros(&contour, layout, 1);
+        let sigma_c = GreenSet::zeros(&contour, layout, 1);
+        let hb = DenseMat::from_slice(4, 4, h_phys.block(MATSUBARA));
+        from_ham(gc.get_mut(KPointIdx(0), 0), 0.0, &hb, 5.0, 0.1);
+        let input = ObservableInput {
+            g: &gc,
+            sigma: &sigma_c,
+            lattice: None,
+            cluster: Some(&cluster),
+            h_phys: Some(&h_phys),
+            sites: 2,
+            ..input_of(&lattice, &g, &sigma, 20)
+        };
+        write_all(
+            &dir,
+            &optical_with(vec![0], false),
+            &input_of(&lattice, &g, &sigma, 20),
+        )
+        .unwrap();
+        let rows_lattice = rows_of(&dir, "optical_conductivity.txt");
+        write_all(&dir, &optical_with(vec![0], false), &input).unwrap();
+        let rows_cluster = rows_of(&dir, "optical_conductivity.txt");
+        assert_eq!(rows_lattice.len(), rows_cluster.len());
+        let worst = rows_lattice
+            .iter()
+            .flatten()
+            .zip(rows_cluster.iter().flatten())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f64, f64::max);
+        assert!(worst < 1e-12, "{worst:.3e}");
+        // the two axes of the cluster
+        write_all(&dir, &optical_with(vec![0, 1], false), &input).unwrap();
+        let rows = rows_of(&dir, "optical_conductivity.txt");
+        let n = rows_lattice.len();
+        assert_eq!(rows.len(), 2 * n);
+        assert!(rows[..n].iter().all(|row| row[1] == 0.0));
+        assert!(rows[n..].iter().all(|row| row[1] == 1.0));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1698,6 +1959,7 @@ mod tests {
             wigner: None,
             pade: None,
             two_particle: None,
+            optical: None,
             ks: Vec::new(),
             orbs: Vec::new(),
         };
@@ -1706,6 +1968,7 @@ mod tests {
             wigner: Some(wigner_spec(10)),
             pade: None,
             two_particle: None,
+            optical: None,
             ks: Vec::new(),
             orbs: Vec::new(),
         };
@@ -1722,7 +1985,7 @@ mod tests {
                 with(ObservableKind::DosTime),
             ],
         };
-        let (files, total_rows, _) = write_all(&dir, &observables, &input).unwrap();
+        let (files, total_rows, _, _) = write_all(&dir, &observables, &input).unwrap();
         assert_eq!(total_rows, None);
         assert_eq!(
             files,
@@ -1832,7 +2095,7 @@ mod tests {
             ..input_of(&lattice, &g, &sigma, 20)
         };
         let observables = single(ObservableKind::DoubleOccupancyTotal, None);
-        let (files, rows, _) = write_all(&dir, &observables, &input).unwrap();
+        let (files, rows, _, _) = write_all(&dir, &observables, &input).unwrap();
         assert_eq!(files, ["double_occupancy_total.txt"]);
         assert_eq!(rows, Some(20));
         let text = fs::read_to_string(dir.join("double_occupancy_total.txt")).unwrap();
@@ -1854,7 +2117,7 @@ mod tests {
             uniform_u: &|_| None,
             ..input
         };
-        let (files, rows, _) = write_all(&dir, &observables, &input).unwrap();
+        let (files, rows, _, _) = write_all(&dir, &observables, &input).unwrap();
         assert!(files.is_empty());
         assert_eq!(rows, Some(0));
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
@@ -1894,6 +2157,7 @@ mod tests {
             }),
             pade: None,
             two_particle: None,
+            optical: None,
             ks: Vec::new(),
             orbs: Vec::new(),
         };
@@ -1903,7 +2167,7 @@ mod tests {
                 spec(ObservableKind::Quasiparticle, vec![10]),
             ],
         };
-        let (files, total_rows, _) = write_all(&dir, &observables, &input).unwrap();
+        let (files, total_rows, _, _) = write_all(&dir, &observables, &input).unwrap();
         assert_eq!(total_rows, None);
         assert_eq!(files, ["self_energy.txt", "quasiparticle.txt"]);
         let text = fs::read_to_string(dir.join("self_energy.txt")).unwrap();

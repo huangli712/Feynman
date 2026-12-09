@@ -28,6 +28,28 @@ use crate::driver::{
 
 use crate::run::{cluster, holstein, lattice};
 
+/// The unverified Drude estimate of the report (`drude = true` of the
+/// optical conductivity, V11 of the v4 plan): the estimate of the time
+/// grid at the damping `eta = 1 / (T h)` and at its half.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrudeEstimate {
+    /// The probe step `T`.
+    pub t: i64,
+
+    /// The Cartesian axis of the response.
+    pub axis: usize,
+
+    /// The damping `eta`.
+    pub eta: f64,
+
+    /// The estimate `K + Re sum_n g_n e^{ - eta tau_n } chi^R` at `eta`.
+    pub value: f64,
+
+    /// The estimate at `eta / 2`: its difference from `value` is a check
+    /// of the stability in the damping, not a convergence proof.
+    pub half: f64,
+}
+
 /// The outcome of a run: the files written and the conservation
 /// diagnostics of the series.
 #[derive(Clone, Debug)]
@@ -63,6 +85,11 @@ pub struct RunReport {
     /// step is in the list.
     pub fdt_failed: Vec<i64>,
 
+    /// The unverified Drude estimates of the optical conductivity
+    /// (`drude = true` of the observable), empty otherwise; one line
+    /// `run.drude_estimate` per estimate.
+    pub drude_estimates: Vec<DrudeEstimate>,
+
     /// The rows of `double_occupancy_total.txt` when that observable is
     /// enabled: the steps with a uniform, non-zero `U`; `0` when `U = 0`
     /// at every step and no file is written (`None` otherwise).
@@ -87,6 +114,17 @@ impl Display for RunReport {
         }
         if let Some(rows) = self.double_occupancy_total_rows {
             writeln!(f, "run.double_occupancy_total_rows = {rows}")?;
+        }
+        for e in &self.drude_estimates {
+            writeln!(
+                f,
+                "run.drude_estimate = {} {} {} {} {} (unverified)",
+                e.t,
+                e.axis,
+                fmt_g17(e.eta),
+                fmt_g17(e.value),
+                fmt_g17(e.half)
+            )?;
         }
         if let Some(s) = &self.statistics {
             writeln!(f, "run.time_matsubara = {:.3}", s.time_matsubara)?;

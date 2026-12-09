@@ -20,7 +20,7 @@ use kadanoffbaym::io::fmt_g17;
 use crate::config::cluster::{ClusterSpec, Target};
 use crate::config::holstein::HolsteinSpec;
 use crate::config::lattice::LatticeSpec;
-use crate::config::observables::{ObservableKind, Observables, TwoParticleSpec};
+use crate::config::observables::{ObservableKind, Observables, OpticalSpec, TwoParticleSpec};
 use crate::config::value::{Diag, Entry, Table, Value};
 use crate::greens::{MomentumGrid, QPointIdx};
 use crate::model::{DriveShape, HolsteinError};
@@ -807,6 +807,23 @@ fn check_observables(
                 }
             }
         }
+        // the axes of the optical conductivity against the model (V11 of
+        // the v4 plan)
+        if let Some(o) = &spec.optical {
+            let has_axis = table
+                .and_then(|t| t.entry(name))
+                .and_then(|e| e.value.as_table())
+                .is_some_and(|s| s.entry("axis").is_some());
+            check_optical(
+                o,
+                model,
+                has_axis,
+                cluster,
+                lattice.or(holstein.map(|h| &h.lattice)),
+                &sub_line,
+                diags,
+            );
+        }
         // the Pade spectrum has no probe step and no window: its values
         // were checked when the sub-table was read
         let Some(w) = &spec.wigner else {
@@ -830,6 +847,95 @@ fn check_observables(
                 );
             }
         }
+    }
+}
+
+/// The diagnostics of the axes of `optical_conductivity` out of range:
+/// `dim` is the number of the allowed axes and `what` names them.
+fn report_axes(
+    optical: &OpticalSpec,
+    dim: usize,
+    what: &str,
+    line_of: &impl Fn(&str) -> usize,
+    diags: &mut Vec<Diag>,
+) {
+    let name = ObservableKind::OpticalConductivity.name();
+    for (i, &x) in optical.axes.iter().enumerate() {
+        if x >= dim {
+            let path = if optical.axes.len() == 1 {
+                format!("observables.{name}.axis")
+            } else {
+                format!("observables.{name}.axis.{i}")
+            };
+            diags.push(Diag::at(
+                &path,
+                line_of("axis"),
+                format!("expected an integer in 0..={}, found {x}: {what}", dim - 1),
+            ));
+        }
+    }
+}
+
+/// Checks the keys of `optical_conductivity` against the model (V11 of
+/// the v4 plan): the axes stay below the dimension of a lattice-type
+/// model; on a cluster or a Kanamori table the key `axis` is required,
+/// every hopping carries its key vector `r`, and the axes stay below the
+/// number of Cartesian components of the key vectors (a cluster without
+/// hoppings has no current and takes any axis).
+fn check_optical(
+    optical: &OpticalSpec,
+    model: Model,
+    has_axis: bool,
+    cluster: Option<&ClusterSpec>,
+    lattice: Option<&LatticeSpec>,
+    line_of: &impl Fn(&str) -> usize,
+    diags: &mut Vec<Diag>,
+) {
+    let name = ObservableKind::OpticalConductivity.name();
+    if let Some(spec) = lattice {
+        let dim = spec.nk.len();
+        report_axes(
+            optical,
+            dim,
+            &format!("the lattice has {dim} dimension(s)"),
+            line_of,
+            diags,
+        );
+        return;
+    }
+    let Some(c) = cluster else {
+        return;
+    };
+    if !has_axis {
+        diags.push(Diag::nowhere(
+            &format!("observables.{name}.axis"),
+            "missing required key",
+        ));
+    }
+    if c.hopping.is_empty() {
+        return;
+    }
+    let dim = c
+        .hopping_r
+        .iter()
+        .find(|r| !r.is_empty())
+        .map_or(0, Vec::len);
+    for k in 0..c.hopping.len() {
+        if c.hopping_r.get(k).is_none_or(|r| r.is_empty()) {
+            diags.push(Diag::nowhere(
+                &format!("{}.hopping.{k}", model.name()),
+                format!("the observable `{name}` needs the key vector `r` of the hopping"),
+            ));
+        }
+    }
+    if dim > 0 {
+        report_axes(
+            optical,
+            dim,
+            &format!("the key vectors of the hoppings have {dim} Cartesian component(s)"),
+            line_of,
+            diags,
+        );
     }
 }
 
@@ -3356,5 +3462,87 @@ mod tests {
                 "observables.optical_conductivity.t.0 (line 13): expected an integer in 4..=18, found 2"
             ]
         );
+    }
+
+    /// The keys of `optical_conductivity` against the model (V11 of the
+    /// v4 plan): the axes below the dimension of a lattice; on a cluster
+    /// or a Kanamori table the key `axis` is required, every hopping
+    /// carries its key vector `r`, and the axes stay below the number of
+    /// components of the key vectors; a cluster without hoppings has no
+    /// current and takes any axis.
+    #[test]
+    fn optical_axes_against_the_model() {
+        const OPTICS: &str = "[observables]\nlist = [\"optical_conductivity\"]\n\
+                             [observables.optical_conductivity]\nt = [10]\nwindow = 4\nnfft = 64\n";
+        let texts = |text: &str, model: Model| -> Vec<String> {
+            resolve_as(text, model)
+                .err()
+                .unwrap_or_default()
+                .iter()
+                .map(|d| d.to_string())
+                .collect()
+        };
+        // a lattice of one dimension
+        let chain = format!(
+            "[lattice]\nnk = [2]\nhopping = [{{ oi = 0, oj = 0, r = [1], t = -1.0 }}]\n\
+             {SOLVER_TABLE}{OPTICS}"
+        );
+        assert!(texts(&chain, Model::Lattice).is_empty());
+        assert_eq!(
+            texts(&format!("{chain}axis = 1\n"), Model::Lattice),
+            [
+                "observables.optical_conductivity.axis (line 16): expected an integer in 0..=0, found 1: the lattice has 1 dimension(s)"
+            ]
+        );
+        // a cluster of two sites: the hopping with or without its key
+        // vector, the key `axis` present or absent
+        let dimer = |r: &str, axis: &str| {
+            format!(
+                "[cluster]\nsites = 2\nhopping = [{{ i = 0, j = 1, {r}t = -0.6 }}]\n\
+                 {SOLVER_TABLE}{OPTICS}{axis}"
+            )
+        };
+        assert_eq!(
+            texts(&dimer("r = [1], ", ""), Model::Cluster),
+            ["observables.optical_conductivity.axis: missing required key"]
+        );
+        assert_eq!(
+            texts(&dimer("", "axis = [0]\n"), Model::Cluster),
+            [
+                "cluster.hopping.0: the observable `optical_conductivity` needs the key vector `r` of the hopping"
+            ]
+        );
+        assert_eq!(
+            texts(&dimer("r = [1], ", "axis = [1]\n"), Model::Cluster),
+            [
+                "observables.optical_conductivity.axis (line 16): expected an integer in 0..=0, found 1: the key vectors of the hoppings have 1 Cartesian component(s)"
+            ]
+        );
+        assert_eq!(
+            texts(&dimer("r = [1, 0], ", "axis = [0, 2]\n"), Model::Cluster),
+            [
+                "observables.optical_conductivity.axis.1 (line 16): expected an integer in 0..=1, found 2: the key vectors of the hoppings have 2 Cartesian component(s)"
+            ]
+        );
+        let ok = dimer("r = [1, 0], ", "axis = [0, 1]\n");
+        assert!(texts(&ok, Model::Cluster).is_empty());
+        let config = resolve_as(&ok, Model::Cluster).unwrap();
+        assert_eq!(
+            config.observables.list[0].optical.as_ref().unwrap().axes,
+            [0, 1]
+        );
+        // the Kanamori table follows the rule of the cluster
+        let kanamori = format!(
+            "[kanamori]\nsites = 2\norbitals = 1\nu = [1.0, 1.0]\n\
+             hopping = [{{ i = 0, j = 1, r = [1], t = -0.6 }}]\n{SOLVER_TABLE}{OPTICS}"
+        );
+        assert_eq!(
+            texts(&kanamori, Model::Kanamori),
+            ["observables.optical_conductivity.axis: missing required key"]
+        );
+        assert!(texts(&format!("{kanamori}axis = [0]\n"), Model::Kanamori).is_empty());
+        // a cluster without hoppings has no current: any axis
+        let atom = format!("[cluster]\nsites = 2\n{SOLVER_TABLE}{OPTICS}axis = [3]\n");
+        assert!(texts(&atom, Model::Cluster).is_empty());
     }
 }

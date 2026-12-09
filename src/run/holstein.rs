@@ -405,7 +405,7 @@ pub(super) fn run(
     // for `[holstein]`): the potential energy of the energy split
     let e_pot: Vec<f64> = series.iter().map(|s| s[5]).collect();
     let drift_n = drift_from(&n, n_m);
-    let (observable_files, double_occupancy_total_rows, fdt_failed) = write_all(
+    let (observable_files, double_occupancy_total_rows, fdt_failed, drude_estimates) = write_all(
         &dir,
         &config.observables,
         &ObservableInput {
@@ -422,6 +422,7 @@ pub(super) fn run(
             orb: grid.lattice.n_site_orbitals(),
             lattice: Some(&grid.lattice),
             h_phys: None,
+            cluster: None,
             phonons: Some(part.migdal()),
             a_field: &grid.a_field,
             e_pot: &e_pot,
@@ -459,6 +460,7 @@ pub(super) fn run(
         drift_n,
         drift_e: drift(&etot, 0, norm),
         fdt_failed,
+        drude_estimates,
         double_occupancy_total_rows,
         statistics: diagnostics.on.then_some(statistics),
     })

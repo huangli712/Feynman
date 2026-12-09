@@ -488,6 +488,47 @@ impl Cluster {
         &self.bond_vectors[k]
     }
 
+    /// The factor matrix `E_x` of the current along the Cartesian axis
+    /// `axis`: the current matrix of the cluster is `E_x` times the
+    /// block of the one-particle Hamiltonian element by element,
+    /// `J_x = - d h / d A_x` for a vector potential `A_x e_x` added to
+    /// the Peierls phase (`docs/theory/optical.md`, section 10). The
+    /// hopping whose key vector `D_ij` points from `i` to `j` puts
+    /// `i D_ij,x` at `(i sigma) (j sigma)` and `- i D_ij,x` at
+    /// `(j sigma) (i sigma)`, on both spins, by the rule of the
+    /// Hamiltonian: a pair listed twice keeps its last hopping. A
+    /// hopping without a key vector, or whose key vector has no
+    /// component `x`, carries no current; an on-site term carries none.
+    pub fn current_factor(&self, axis: usize) -> DenseMat {
+        let d = self.n_spin_orbitals();
+        let mut e = DenseMat::zeros(d);
+        for ((i, j, _), key) in self.hopping.iter().zip(&self.bond_vectors) {
+            let x = key.get(axis).copied().unwrap_or(0.0);
+            for s in 0..SPIN {
+                e.set(i * SPIN + s, j * SPIN + s, Complex::new(0.0, x));
+                e.set(j * SPIN + s, i * SPIN + s, Complex::new(0.0, -x));
+            }
+        }
+        e
+    }
+
+    /// The factor matrix `D_x^2` of the curvature along the Cartesian
+    /// axis `axis`: the second derivative of the Hamiltonian with
+    /// respect to `A_x` is `- D_x^2` times its block element by
+    /// element; the rule of [`Self::current_factor`].
+    pub fn curvature_factor(&self, axis: usize) -> DenseMat {
+        let d = self.n_spin_orbitals();
+        let mut f = DenseMat::zeros(d);
+        for ((i, j, _), key) in self.hopping.iter().zip(&self.bond_vectors) {
+            let x = key.get(axis).copied().unwrap_or(0.0);
+            for s in 0..SPIN {
+                f.set(i * SPIN + s, j * SPIN + s, Complex::new(x * x, 0.0));
+                f.set(j * SPIN + s, i * SPIN + s, Complex::new(x * x, 0.0));
+            }
+        }
+        f
+    }
+
     /// The field `E(t)` on the KB steps (`pulse_field`).
     pub fn electric_field(&self, nt: i64, h: f64) -> Vec<f64> {
         pulse_field(self.pulse.as_ref(), nt, h)
@@ -1203,6 +1244,117 @@ mod tests {
         let free = dimer.hamiltonian_in_field(&contour, 0.0, &[]);
         assert_eq!(at(free.block(1), 2, 0), Complex::new(1.0, 0.0));
         assert_eq!(at(free.block(1), 0, 2).im.to_bits(), 0);
+    }
+
+    /// The elementwise product of two square matrices.
+    fn product(a: &DenseMat, b: &DenseMat) -> DenseMat {
+        let mut out = DenseMat::zeros(a.nrows());
+        for i in 0..a.nrows() {
+            for j in 0..a.nrows() {
+                out.set(i, j, a.get(i, j) * b.get(i, j));
+            }
+        }
+        out
+    }
+
+    /// Case C7 (V11): the factors of the current and of the curvature
+    /// along an axis: `E_x` and `- D_x^2` times the block of the
+    /// Hamiltonian are the first and the second derivative of the block
+    /// with respect to a vector potential along `x`: the central
+    /// differences of the blocks along the first axis, the one the
+    /// field-free builder shifts, and the entries along the second axis.
+    #[test]
+    fn current_factors_are_the_derivatives_of_the_hamiltonian() {
+        let cluster = Cluster::new(
+            2,
+            1,
+            vec![Coupling::constant(-0.4), Coupling::constant(0.3)],
+            vec![(0, 1, Coupling::constant(-0.6))],
+            vec![Coupling::constant(0.0); 2],
+            vec![],
+            Coupling::constant(0.0),
+        )
+        .unwrap()
+        .with_bond_vectors(vec![vec![0.5, 1.5]])
+        .unwrap();
+        let contour = Contour::new(2, 8, 2, 2, 0.2, 5.0);
+        // the dense block of step 1 for the constant vector potential `a`
+        let block = |a: f64| -> DenseMat {
+            let h = cluster.one_particle_in_field(&contour, &[a; 4]);
+            DenseMat::from_slice(4, 4, h.block(1))
+        };
+        let (h, da) = (block(0.0), 1e-5);
+        let (plus, minus) = (block(da), block(-da));
+        let e = cluster.current_factor(0);
+        // the second derivative is - D_x^2 times the block
+        let mut f = cluster.curvature_factor(0);
+        f.scale(-1.0);
+        let (current, curvature) = (product(&e, &h), product(&f, &h));
+        for i in 0..4 {
+            for j in 0..4 {
+                let first = -(plus.get(i, j) - minus.get(i, j)) / (2.0 * da);
+                let second = (plus.get(i, j) - 2.0 * h.get(i, j) + minus.get(i, j)) / (da * da);
+                assert!((current.get(i, j) - first).abs() < 1e-9, "{i} {j}");
+                assert!((curvature.get(i, j) - second).abs() < 1e-6, "{i} {j}");
+            }
+        }
+        // the second axis: i D_y t on h_ij, - i D_y t on h_ji, and
+        // - D_y^2 t on both
+        let (e, mut f) = (cluster.current_factor(1), cluster.curvature_factor(1));
+        f.scale(-1.0);
+        let (current, curvature) = (product(&e, &h), product(&f, &h));
+        assert!((current.get(0, 2) - Complex::new(0.0, -0.9)).abs() < 1e-15);
+        assert!((current.get(3, 1) - Complex::new(0.0, 0.9)).abs() < 1e-15);
+        assert!((current.get(0, 0)).abs() == 0.0);
+        assert!((curvature.get(1, 3) - Complex::new(1.35, 0.0)).abs() < 1e-14);
+        assert!((curvature.get(3, 1) - Complex::new(1.35, 0.0)).abs() < 1e-14);
+    }
+
+    /// Case C7 (V11): a pair listed twice keeps its last hopping in the
+    /// Hamiltonian and in the factors alike; a cluster without key
+    /// vectors has no current factor.
+    #[test]
+    fn the_factors_follow_the_last_hopping() {
+        let c = Coupling::constant;
+        let cluster = Cluster::new(
+            2,
+            1,
+            vec![c(0.0); 2],
+            vec![(0, 1, c(-0.6)), (0, 1, c(-0.2))],
+            vec![c(0.0); 2],
+            vec![],
+            c(0.0),
+        )
+        .unwrap()
+        .with_bond_vectors(vec![vec![0.5], vec![2.0]])
+        .unwrap();
+        let h = cluster.one_particle(&Contour::new(2, 8, 2, 2, 0.2, 5.0));
+        assert_eq!(h.block(1)[2], Complex::new(-0.2, 0.0));
+        let e = cluster.current_factor(0);
+        assert_eq!(e.get(0, 2), Complex::new(0.0, 2.0));
+        assert_eq!(e.get(3, 1), Complex::new(0.0, -2.0));
+        assert_eq!(
+            cluster.curvature_factor(0).get(3, 1),
+            Complex::new(4.0, 0.0)
+        );
+        let bare = Cluster::new(
+            2,
+            1,
+            vec![c(0.0); 2],
+            vec![(0, 1, c(-0.6))],
+            vec![c(0.0); 2],
+            vec![],
+            c(0.0),
+        )
+        .unwrap();
+        for axis in [0, 1] {
+            assert!(
+                bare.current_factor(axis)
+                    .raw()
+                    .iter()
+                    .all(|x| *x == Complex::ZERO)
+            );
+        }
     }
 
     /// The field and the vector potential: zero without a pulse, `E (t)`

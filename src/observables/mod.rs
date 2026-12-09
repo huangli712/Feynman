@@ -11,8 +11,8 @@
 //! conservation diagnostics (`energy`), the observables of the
 //! momentum-space run (`lattice`), the phonon observables of the
 //! Holstein model (`phonon`) and the phonon spectral function of the modes
-//! (`phonon_spectrum`), the RPA optical response of a lattice
-//! (`optical`), the Pade spectrum of the Matsubara component (`pade`),
+//! (`phonon_spectrum`), the RPA optical response of a lattice or a
+//! cluster (`optical`), the Pade spectrum of the Matsubara component (`pade`),
 //! the time-resolved spectral function
 //! (`spectrum`) and the bond current of a cluster (`bond`). The
 //! correlation energy is the library's routine.
@@ -50,8 +50,11 @@ pub use lattice::{hf_potential_energy_k, kinetic_energy_k};
 pub use lattice::{momentum_density_matrices, occupation, one_particle_block};
 pub use lattice::{potential_energy, total_kinetic_energy};
 pub use ldos::{dos_rows, ldos_rows_cluster, ldos_rows_lattice, within};
-pub use optical::Conductivity;
-pub use optical::{bubble, conductivity, conductivity_shaped, diamagnetic, response};
+pub use optical::{Conductivity, Mode};
+pub use optical::{
+    abel_bounds, abel_integral, bubble, cluster_bubble, cluster_diamagnetic, conductivity,
+    conductivity_shaped, diamagnetic, drude_estimate, drude_reference, response, response_from,
+};
 pub use pade::pade_diagonal;
 pub use phonon::{cell_occupation, mode_occupation, mode_occupation_matsubara};
 pub use phonon::{
