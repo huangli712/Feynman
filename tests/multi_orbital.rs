@@ -454,6 +454,104 @@ fn m4_weak_coupling_error_scales_as_the_fourth_power() {
     }
 }
 
+/// The weights of the four-point formula for the third-order coefficient
+/// of a function of the coupling tabulated at `l0, l0 / 2, l0 / 4,
+/// l0 / 8`: they remove the first, second and fourth orders and keep
+/// the constant term (`tests/toa.rs`, the case E1).
+const WEIGHTS: [f64; 4] = [-8.0 / 3.0, 176.0 / 3.0, -832.0 / 3.0, 1024.0 / 3.0];
+
+/// The third-order coefficient, at every element, of a function of the
+/// coupling tabulated at `l0, l0 / 2, l0 / 4, l0 / 8`.
+fn third_order(values: [Vec<f64>; 4]) -> Vec<f64> {
+    let n = values[0].len();
+    (0..n)
+        .map(|i| {
+            values
+                .iter()
+                .zip(WEIGHTS)
+                .map(|(x, w)| w * x[i])
+                .sum::<f64>()
+        })
+        .collect()
+}
+
+/// The elementwise difference of two vectors.
+fn difference(a: &[f64], b: &[f64]) -> Vec<f64> {
+    a.iter().zip(b).map(|(x, y)| x - y).collect()
+}
+
+/// The largest absolute value of a vector.
+fn norm(x: &[f64]) -> f64 {
+    x.iter().map(|v| v.abs()).fold(0.0f64, f64::max)
+}
+
+/// The bounds of case M6: the fractions of the exact pair that the
+/// distances of TOA and of FLEX stay below, at the bases `l0 = 1/8` and
+/// `l0 = 1/16` (three times the measured values).
+const LIMITS: [[f64; 2]; 2] = [[0.9, 1.3], [0.42, 0.52]];
+
+/// Case M6 (the decision D11 = B of the owner): the third order of the
+/// multi-orbital FLEX and TOA is the exact one, in the literal form of
+/// the plan. On the two-orbital atom of case M4 the Matsubara elements
+/// of the exact thermal state, of the second Born, of FLEX and of TOA at
+/// `l0`, `l0 / 2`, `l0 / 4` and `l0 / 8` go through the four-point
+/// formula for the third-order coefficient (`tests/toa.rs`, the case
+/// E1). The formula removes the first, second and fourth orders and
+/// keeps the constant term, so the free value is subtracted from every
+/// table first; the second Born carries a third-order term of its own
+/// through its Hartree part, so the coefficients are compared as the
+/// differences to the second Born: `FLEX - 2B` and `TOA - 2B` against
+/// the exact pair `ED - 2B`. FLEX and TOA are exact through the third
+/// order: each difference agrees with the pair up to the fifth order
+/// left by the formula. The distance is a fraction of the pair, 0.29
+/// and 0.42 at `l0 = 1/8` and 0.14 and 0.17 at `l0 = 1/16` (the bounds
+/// are three times the measured values), and shrinks by more than
+/// twenty when `l0` is halved (measured 27 and 32). A candidate without
+/// any third order, the zero, sits at exactly the norm of the pair, which
+/// the bounds reject.
+#[test]
+fn m6_third_order_against_ed() {
+    let free = exact(0.0);
+    let mut residual = [[0.0f64; 2]; 2];
+    for (b, l0) in [0.125, 0.0625].into_iter().enumerate() {
+        let couplings = [l0, l0 / 2.0, l0 / 4.0, l0 / 8.0];
+        let coefficient =
+            |x: fn(f64) -> Vec<f64>| third_order(couplings.map(|l| difference(&x(l), &free)));
+        let pair_exact = coefficient(exact);
+        let born = coefficient(|l| approximated(Approx::Born, l));
+        let flex = coefficient(|l| approximated(Approx::Flex, l));
+        let toa = coefficient(|l| approximated(Approx::Toa, l));
+        let pair = difference(&pair_exact, &born);
+        let size = norm(&pair);
+        residual[b] = [
+            distance(&pair, &difference(&toa, &born)),
+            distance(&pair, &difference(&flex, &born)),
+        ];
+        let [limit_toa, limit_flex] = LIMITS[b];
+        assert!(
+            residual[b][0] <= limit_toa * size && residual[b][1] <= limit_flex * size,
+            "l0 {l0}: |ED - TOA| {:.3e}, |ED - FLEX| {:.3e}, the pair {size:.3e}",
+            residual[b][0],
+            residual[b][1]
+        );
+        // the negative control: a candidate without any third order, the
+        // zero, sits at exactly the norm of the pair, which the bounds
+        // `LIMITS` reject
+        let zero = vec![0.0; pair.len()];
+        assert!(
+            (distance(&zero, &pair) - size).abs() <= 1e-12 * size,
+            "l0 {l0}: the zero candidate is at {:.3e} from the pair of norm {size:.3e}",
+            distance(&zero, &pair)
+        );
+    }
+    assert!(
+        residual[1][0] <= residual[0][0] / 20.0 && residual[1][1] <= residual[0][1] / 20.0,
+        "the residual does not shrink with the base halved: {}, {}",
+        residual[1][0] / residual[0][0],
+        residual[1][1] / residual[0][1]
+    );
+}
+
 /// The golden rows of the quench of the cluster of the ring of two
 /// cells with two orbitals under FLEX on the grid of the active profile
 /// (the run of case M3): `t`, `N`, `E_kin`, `E_pot`, `E_tot`,

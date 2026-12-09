@@ -18,6 +18,14 @@
 //! cell with coupled bands and its unverified Drude estimate (S14-7),
 //! the cluster against the lattice of its Gamma point (S14-8), a key
 //! vector along `y` (S14-9) and the f-sum of the Hartree ring (S14-10).
+//!
+//! V14 of the v4 plan (`docs/theory/optical.md`, section 12): the
+//! conserving response by finite differences of a probe of the vector
+//! potential against the bubble file at `U = 0` (S14-11), the
+//! weak-coupling order against the exact Lehmann kernel of the Hubbard
+//! dimer (S14-12), the cluster against the lattice of its Gamma point
+//! (S14-13), the threads (S14-14), the analytic kernel of the stationary
+//! free reference and the Kanamori table.
 
 // the shared helpers of `util` are used in full by the other test binaries
 #![allow(dead_code, unused_imports)]
@@ -29,14 +37,21 @@ use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 
+use kadanoffbaym::complex::Complex;
+
 use feynman::config::Config;
 use feynman::config::Diag;
 use feynman::config::Model;
 use feynman::config::{Overrides, Preset};
+use feynman::ed::{HubbardModel, SectorModel, ThermalState};
+use feynman::observables::WindowShape;
 use feynman::run::RunReport;
 
 use feynman::config::{parse, resolve};
 use feynman::run::execute;
+
+use feynman::ed::eigh_symmetric;
+use feynman::observables::conductivity_shaped;
 
 use util::{read_table, scratch};
 
@@ -613,5 +628,548 @@ fn s14_10_the_f_sum_of_the_hartree_ring_is_recorded() {
         "S14-10: the one-sided integral {sum:.12} against K {k_term:.12} in the Hartree ring at U = 1"
     );
     assert!(sum.is_finite() && sum > 0.0, "{sum:.15e}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// --- V14 of the v4 plan: the conserving response ---
+
+/// The optical conductivity at the conserving level (V14 of the v4 plan):
+/// the probe step `t` with the window `window` and the padded length
+/// `128`, along the first axis, the step of the probe of the amplitude
+/// `eps` when given.
+fn conserving(t: usize, window: usize, eps: Option<f64>) -> String {
+    let mut text = format!(
+        "[observables]\nlist = [\"optical_conductivity\"]\n\
+         [observables.optical_conductivity]\nt = [{t}]\nwindow = {window}\nnfft = 128\n\
+         axis = [0]\nresponse = \"conserving\"\n"
+    );
+    if let Some(eps) = eps {
+        text.push_str(&format!("eps = {eps}\n"));
+    }
+    text
+}
+
+/// Runs `text` into `dir` as the model `model` and returns the report of
+/// the run.
+fn report_as(model: Model, text: &str, dir: &Path) -> RunReport {
+    execute(&config_of(model, text, dir, None).unwrap(), &mut |_| {}).unwrap()
+}
+
+/// The rows of `optical_conductivity.txt` along the first axis without the
+/// column of the axis: `(t, omega, Re sigma, Im sigma)`.
+fn plain(dir: &Path) -> Vec<Vec<f64>> {
+    along(dir, 0)
+        .iter()
+        .map(|r| vec![r[0], r[2], r[3], r[4]])
+        .collect()
+}
+
+/// The largest absolute difference of two tables of the same shape.
+fn gap(a: &[Vec<f64>], b: &[Vec<f64>]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    a.iter()
+        .flatten()
+        .zip(b.iter().flatten())
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f64::max)
+}
+
+/// The elementwise difference of two tables of the same shape.
+fn minus(a: &[Vec<f64>], b: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| x.iter().zip(y).map(|(p, q)| p - q).collect())
+        .collect()
+}
+
+/// Case S14-11 (V14, section 12.4, item 1): at `U = 0` the conserving
+/// file of the free reference cell, two coupled bands, stands against its
+/// bubble file: a check of convergence on the time grid, not an exact one.
+/// On the probe time `1.25` with the window `0.6` in time, on `h = 0.05`
+/// and on `h / 2`. Measured `1.7e-4` on `h` and `4.3e-5` on `h / 2`, the
+/// ratio `4.0`: the second order of the combined kernel. Frozen: the
+/// difference on `h / 2` below a third of that on `h`, and at most `5e-4`
+/// on `h`.
+#[test]
+fn s14_11_conserving_against_the_bubble_at_u0() {
+    let mut gaps = Vec::new();
+    for (nt, t, window) in [(50, 25, 12), (100, 50, 24)] {
+        let (bubble, probed) = (
+            scratch(&format!("s14-11-bubble-{nt}")),
+            scratch(&format!("s14-11-probed-{nt}")),
+        );
+        run(
+            &format!("{}{}", cell(nt), optics("[0]", t, window, false, None)),
+            &bubble,
+            None,
+        );
+        let report = report_as(
+            Model::Lattice,
+            &format!("{}{}", cell(nt), conserving(t, window, None)),
+            &probed,
+        );
+        let (a, b) = (along(&bubble, 0), &along(&probed, 0));
+        gaps.push(difference(&a, b));
+        eprintln!(
+            "S14-11: on nt = {nt} the conserving file against the bubble file of the free reference cell: {:.3e} on {} rows; {} probe solves",
+            gaps[nt / 50 - 1],
+            a.len(),
+            report.probe_solves
+        );
+        assert_eq!(report.probe_solves, 2 * (window + 1));
+        assert_eq!(a.len(), b.len());
+        for dir in [bubble, probed] {
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+    eprintln!(
+        "S14-11: the difference on h against h / 2: ratio {:.2}",
+        gaps[0] / gaps[1]
+    );
+    assert!(gaps.iter().all(|g| g.is_finite() && *g > 0.0), "{gaps:?}");
+    assert!(gaps[1] < gaps[0] / 3.0, "{gaps:?}");
+    assert!(gaps[0] <= 5e-4, "{gaps:?}");
+}
+
+/// The stationary free reference with decoupled bands takes the analytic
+/// kernel at the conserving level (V14, section 12.1): the free ring of
+/// `RING` solves nothing and keeps its Drude row, the diamagnetic term of
+/// the bubble file. The constant `K (t)` is not exactly stationary: its
+/// variation over the window, at the accuracy of the run, is the regular
+/// part of the file (`8.6e-9` at the worst frequency, as the regular part of
+/// the bubble file in the case S14-1), and the bubble file stands next to it
+/// within `3.3e-9`; frozen at `1e-7`, the bound of the case S14-1.
+#[test]
+fn s14_11b_the_free_reference_takes_the_analytic_kernel() {
+    let (bubble, probed) = (scratch("v14-free-bubble"), scratch("v14-free-probed"));
+    run(&format!("{RING}{}", tables(20)), &bubble, None);
+    let text = format!(
+        "{RING}[observables]\nlist = [\"momentum_density\", \"optical_conductivity\"]\n\
+         [observables.optical_conductivity]\nt = [50]\nwindow = 20\nnfft = 256\n\
+         response = \"conserving\"\n"
+    );
+    let report = report_as(Model::Lattice, &text, &probed);
+    let (a, b) = (optical(&bubble), optical(&probed));
+    assert_eq!(report.probe_solves, 0);
+    assert_eq!(a.len(), 129);
+    assert_eq!(a[0], b[0]);
+    let most = b[1..]
+        .iter()
+        .flat_map(|r| &r[3..])
+        .fold(0.0_f64, |m, x| m.max(x.abs()));
+    eprintln!(
+        "S14-11b: the regular part of the analytic kernel at the worst frequency {most:.3e}; the bubble file against it {:.3e}",
+        difference(&a, &b)
+    );
+    assert!(most <= 1e-7, "{most:.3e}");
+    assert!(difference(&a, &b) <= 1e-7, "{:.3e}", difference(&a, &b));
+    for dir in [bubble, probed] {
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// The exact response kernel of the Hubbard dimer at equilibrium
+/// (`docs/theory/optical.md`, section 12.4, item 2): the diamagnetic term
+/// `K` and the Lehmann terms `a (cos (omega tau) - 1)` of the transitions
+/// between the eigenstates of a particle-number sector,
+/// `a = 2 (p_m - p_n) | J_mn |^2 / omega` at `omega = E_n - E_m`, with `J`
+/// the current operator and `p` the Boltzmann weights.
+struct Lehmann {
+    /// The diamagnetic term `K`.
+    k: f64,
+
+    /// The amplitudes and the frequencies of the terms.
+    terms: Vec<(f64, f64)>,
+}
+
+impl Lehmann {
+    /// The kernel `sigma (t, s) = K + int_s^t chi^R (t, u) d u` at the
+    /// delay `tau`.
+    fn sigma(&self, tau: f64) -> f64 {
+        self.k
+            + self
+                .terms
+                .iter()
+                .map(|&(a, omega)| a * ((omega * tau).cos() - 1.0))
+                .sum::<f64>()
+    }
+}
+
+/// The exact kernel of the Hubbard dimer (the hopping `- 1` of the key
+/// vector `1`, `mu = U / 2`) at the inverse temperature `beta`, by the
+/// exact diagonalization: the eigen-decomposition of every particle
+/// sector, the current operator
+/// `J = i D t sum_sigma ( c^dag_0sigma c_1sigma - c^dag_1sigma c_0sigma )`
+/// built from the annihilation matrices of the sector below and rotated
+/// into the eigenbasis, and the diamagnetic term
+/// `K = - D^2 t sum_sigma ( rho_0sigma,1sigma + rho_1sigma,0sigma )` from
+/// the exact density matrix.
+fn exact_dimer(u: f64, beta: f64) -> Lehmann {
+    const D: f64 = 1.0;
+    let t = -1.0;
+    let model = HubbardModel::new(2, vec![0.0; 2], vec![(0, 1, t)], vec![u; 2], u / 2.0);
+    let n = model.n_spin_orbitals();
+    // the eigen-decomposition of every sector and the Boltzmann weights
+    let sectors = model.sectors();
+    let diag: Vec<(Vec<f64>, Vec<f64>)> = (0..=n)
+        .map(|p| eigh_symmetric(&model.sector_matrix(&sectors[p]), model.sector_dim(p)))
+        .collect();
+    let emin = diag
+        .iter()
+        .flat_map(|(e, _)| e.iter())
+        .copied()
+        .fold(f64::INFINITY, f64::min);
+    let raw: Vec<Vec<f64>> = diag
+        .iter()
+        .map(|(e, _)| e.iter().map(|x| (-beta * (x - emin)).exp()).collect())
+        .collect();
+    let z: f64 = raw.iter().flatten().sum();
+    let weights: Vec<Vec<f64>> = raw
+        .iter()
+        .map(|w| w.iter().map(|x| x / z).collect())
+        .collect();
+    let mut terms = Vec::new();
+    for particles in 1..n {
+        let (lower, this) = (model.sector_dim(particles - 1), model.sector_dim(particles));
+        let (values, vectors) = &diag[particles];
+        // `X = D t sum_sigma ( c^dag_0sigma c_1sigma - c^dag_1sigma c_0sigma )`
+        // in the basis of the patterns, from the sector below: `J = i X`
+        let mut x = vec![0.0; this * this];
+        for sigma in 0..2 {
+            let (c0, c1) = (
+                model.annihilation_matrix(particles - 1, sigma),
+                model.annihilation_matrix(particles - 1, 2 + sigma),
+            );
+            for m in 0..this {
+                for j in 0..this {
+                    let mut acc = 0.0;
+                    for q in 0..lower {
+                        acc += c0[q * this + m] * c1[q * this + j]
+                            - c1[q * this + m] * c0[q * this + j];
+                    }
+                    x[m * this + j] += D * t * acc;
+                }
+            }
+        }
+        // rotated into the eigenbasis, `V^T X V`
+        for a in 0..this {
+            for b in (a + 1)..this {
+                let mut j = 0.0;
+                for m in 0..this {
+                    for l in 0..this {
+                        j += vectors[m * this + a] * x[m * this + l] * vectors[l * this + b];
+                    }
+                }
+                let omega = values[b] - values[a];
+                if omega.abs() > 1e-12 {
+                    terms.push((
+                        2.0 * (weights[particles][a] - weights[particles][b]) * j * j / omega,
+                        omega,
+                    ));
+                }
+            }
+        }
+    }
+    let rho = ThermalState::new(&model, beta).density_matrix(&model);
+    let k = (0..2)
+        .map(|sigma| -(D * D * t) * (rho[sigma * n + 2 + sigma] + rho[(2 + sigma) * n + sigma]))
+        .sum();
+    Lehmann { k, terms }
+}
+
+/// The windowed rows `(t, omega, Re sigma, Im sigma)` of a kernel on the
+/// grid of the step `h`: the probe step `t`, the window `window`, the Hann
+/// window and the padded length `128`, the parameters of the files of the
+/// cases.
+fn kernel_rows(
+    kernel: &impl Fn(i64, i64) -> f64,
+    t: usize,
+    window: usize,
+    h: f64,
+) -> Vec<Vec<f64>> {
+    conductivity_shaped(WindowShape::Hann, t as i64, window, 128, h, None, |x, s| {
+        Complex::new(kernel(x, s), 0.0)
+    })
+    .rows(h)
+}
+
+/// The Hubbard dimer of the exact diagonalization: the hopping `- 1` of
+/// the key vector `1`, `U` at half filling `mu = U / 2`, the approximation
+/// `name`, on the grid `grid`.
+fn hubbard_dimer(name: &str, u: f64, grid: &str) -> String {
+    format!(
+        "[cluster]\nsites = 2\napproximation = \"{name}\"\nonsite = [0.0, 0.0]\n\
+         hopping = [{{ i = 0, j = 1, r = [1], t = -1.0 }}]\nu = [{u}, {u}]\nmu = {}\n{grid}",
+        u / 2.0
+    )
+}
+
+/// The linear combination `a x + b y + c z` of three tables of the same
+/// shape.
+fn combine(
+    a: f64,
+    x: &[Vec<f64>],
+    b: f64,
+    y: &[Vec<f64>],
+    c: f64,
+    z: &[Vec<f64>],
+) -> Vec<Vec<f64>> {
+    x.iter()
+        .zip(y)
+        .zip(z)
+        .map(|((p, q), r)| {
+            p.iter()
+                .zip(q)
+                .zip(r)
+                .map(|((u, v), w)| a * u + b * v + c * w)
+                .collect()
+        })
+        .collect()
+}
+
+/// Case S14-12 (V14, section 12.4, item 2): the weak-coupling order against
+/// the exact diagonalization. On the Hubbard dimer in equilibrium, with
+/// the exact kernel of the Lehmann sum of the current passed through the
+/// window of the observable, the distances `d (U)` between the parts of
+/// the rows that depend on `U` (the rows at `U` without the rows at
+/// `U = 0`) and their exponents `log2 (d (U) / d (U / 2))` between the
+/// couplings `1/32`, `1/16` and `1/8`:
+///
+/// * the bubble of the `hf` run does not depend on `U` (`Sigma^HF = U / 2`
+///   is a shift of `mu`), so it misses the exact part as `U`;
+/// * the conserving response under `hf` is the time-dependent Hartree
+///   response, exact to the first order: it misses the exact part as
+///   `U^2`.
+///
+/// Measured on the grid of `50` steps on `[0, 1.25]` with the probe step
+/// `25` and the window `4`: `2.03` and `2.02` under `hf`, `1.20` and
+/// `1.33` for the
+/// bubble, frozen within `0.5` of `2` and of `1`; the Lehmann kernel at
+/// `U = 0` is the bubble file of the free dimer to `1.6e-10`.
+///
+/// The conserving response under `2b` is exact through the second order.
+/// Its third order is not resolved by the exponent on this grid: the part
+/// of the discretization error of the kernel that is linear in `U`
+/// (`2.4e-5 U` on `h = 0.025`) covers `U^3` below `U = 0.3`, where the
+/// higher orders take over (measured exponents `0.90`, `0.42`, `2.00` and
+/// `4.26` from `U = 1/16` to `1/2`). The exactness through the second
+/// order is checked by the second difference in `U` instead,
+/// `[K (U) - 2 K (0) + K (- U)] / U^2`, in which the part of the error
+/// that is linear in `U` cancels: the conserving `2b` reproduces the
+/// second-order coefficient of the exact kernel, where the conserving `hf`
+/// misses it. Measured: the coefficient `1.1e-2` at the worst; the
+/// conserving `hf` misses it by `1.1e-2`, the conserving `2b` by `4.8e-6`
+/// (`4.3e-4` of it); frozen: the conserving `2b` within `2` per cent of
+/// the miss of `hf`.
+#[test]
+fn s14_12_weak_coupling_order_against_the_exact_kernel() {
+    const BETA: f64 = 5.0;
+    let (t, window) = (25, 4);
+    let grid = "[solver]\nnt = 50\nntau = 64\ntmax = 1.25\nbeta = 5.0\norder = 4\nthreads = 2\n";
+    let h = 1.25 / 50.0;
+    let started = std::time::Instant::now();
+    let exact = |u: f64| {
+        let kernel = exact_dimer(u, BETA);
+        kernel_rows(&|x, s| kernel.sigma((x - s) as f64 * h), t, window, h)
+    };
+    // the levels: the approximation, whether the response is conserving,
+    // and the couplings of the runs
+    let levels: [(&str, bool, Vec<f64>); 3] = [
+        ("hf", true, vec![-0.0625, 0.0, 0.03125, 0.0625, 0.125]),
+        ("2b", true, vec![-0.0625, 0.0, 0.0625]),
+        ("hf", false, vec![0.0, 0.03125, 0.0625, 0.125]),
+    ];
+    let names = [
+        "the conserving response under hf",
+        "the conserving response under 2b",
+        "the bubble of the hf run",
+    ];
+    let mut tables = Vec::new();
+    for (name, probed, couplings) in &levels {
+        let mut rows = Vec::new();
+        for (i, &u) in couplings.iter().enumerate() {
+            let dir = scratch(&format!("s14-12-{name}-{probed}-{i}"));
+            let optics = if *probed {
+                conserving(t, window, None)
+            } else {
+                optics("[0]", t, window, false, None)
+            };
+            cluster_run(&format!("{}{}", hubbard_dimer(name, u, grid), optics), &dir);
+            rows.push(plain(&dir));
+            let _ = fs::remove_dir_all(&dir);
+        }
+        tables.push((couplings, rows));
+    }
+    // the rows of the level at the coupling `u`
+    let at = |level: usize, u: f64| -> Vec<Vec<f64>> {
+        let (couplings, rows) = &tables[level];
+        rows[couplings.iter().position(|&x| x == u).unwrap()].clone()
+    };
+    // the exponent of the conserving response under hf and of the bubble
+    for level in [0, 2] {
+        let distance = |u: f64| {
+            gap(
+                &combine(
+                    1.0,
+                    &at(level, u),
+                    -1.0,
+                    &at(level, 0.0),
+                    0.0,
+                    &at(level, 0.0),
+                ),
+                &combine(1.0, &exact(u), -1.0, &exact(0.0), 0.0, &exact(0.0)),
+            )
+        };
+        let (a, b, c) = (distance(0.03125), distance(0.0625), distance(0.125));
+        let exponents = [(b / a).log2(), (c / b).log2()];
+        eprintln!(
+            "S14-12: {}: the distances at U = 1/32, 1/16, 1/8: {a:.3e} {b:.3e} {c:.3e}; the exponents log2 (d (U) / d (U / 2)) from U = 1/16 and 1/8: {:.3} {:.3}",
+            names[level], exponents[0], exponents[1]
+        );
+        let (low, high) = if level == 0 { (1.5, 2.5) } else { (0.5, 1.5) };
+        assert!(
+            exponents.iter().all(|e| (low..high).contains(e)),
+            "{exponents:?}"
+        );
+    }
+    // the second difference in U at U = 1/16: the second-order coefficient
+    let u = 0.0625;
+    let second = |level: usize| {
+        combine(
+            1.0 / (u * u),
+            &at(level, u),
+            -2.0 / (u * u),
+            &at(level, 0.0),
+            1.0 / (u * u),
+            &at(level, -u),
+        )
+    };
+    let reference = combine(
+        1.0 / (u * u),
+        &exact(u),
+        -2.0 / (u * u),
+        &exact(0.0),
+        1.0 / (u * u),
+        &exact(-u),
+    );
+    let size = reference
+        .iter()
+        .flatten()
+        .map(|x| x.abs())
+        .fold(0.0, f64::max);
+    let (hartree, born) = (gap(&second(0), &reference), gap(&second(1), &reference));
+    eprintln!(
+        "S14-12: the second-order coefficient [K (U) - 2 K (0) + K (- U)] / U^2 at U = 1/16, {size:.3e} at the worst: the conserving hf misses it by {hartree:.3e}, the conserving 2b by {born:.3e}"
+    );
+    assert!(hartree > 1e-3 * size, "{hartree:.3e} {size:.3e}");
+    assert!(born <= 0.02 * hartree, "{born:.3e} {hartree:.3e}");
+    // the Lehmann kernel at U = 0 is the bubble file of the free dimer
+    let free = gap(&exact(0.0), &at(2, 0.0));
+    eprintln!(
+        "S14-12: the Lehmann kernel at U = 0 against the bubble file of the free dimer {free:.3e}, against its conserving file {:.3e}",
+        gap(&exact(0.0), &at(0, 0.0))
+    );
+    assert!(free <= 1e-8, "{free:.3e}");
+    eprintln!("S14-12: {:.1} s", started.elapsed().as_secs_f64());
+}
+
+/// The golden standard of the conserving response of the free dimer
+/// cluster at the probe step `T = 25` with the window `12`: one file for
+/// both test profiles, whose runs agree byte for byte.
+fn conserving_golden() -> PathBuf {
+    Path::new(GOLDEN_DIR).join("v4-optical-conserving-dimer.txt")
+}
+
+/// Writes the golden standard of the conserving optical conductivity of
+/// the free dimer cluster (ignored; the grid of the case S14-13).
+#[test]
+#[ignore]
+fn write_golden_optical_conserving() {
+    let dir = scratch("golden-optical-conserving");
+    cluster_run(
+        &format!("{}{}", dimer("[1]", 50), conserving(25, 12, None)),
+        &dir,
+    );
+    fs::copy(dir.join("optical_conductivity.txt"), conserving_golden()).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case S14-13 (V14, section 12.4, item 3): the conserving response of a
+/// cluster is the response of the lattice of its Gamma point: the free
+/// dimer cluster, whose hopping carries the key vector `1`, and the
+/// reference cell of one cell give the same rows, and the cluster
+/// reproduces its golden standard. Measured `0`, bit for bit, on the `64`
+/// rows with `26` probe solves, and the golden standard reproduced to `0`;
+/// frozen at `1e-14`.
+#[test]
+fn s14_13_the_conserving_cluster_is_the_lattice_of_its_gamma_point() {
+    let (cluster, lattice) = (scratch("s14-13-cluster"), scratch("s14-13-lattice"));
+    let report = report_as(
+        Model::Cluster,
+        &format!("{}{}", dimer("[1]", 50), conserving(25, 12, None)),
+        &cluster,
+    );
+    run(
+        &format!("{}{}", cell(50), conserving(25, 12, None)),
+        &lattice,
+        None,
+    );
+    let (a, b) = (along(&cluster, 0), &along(&lattice, 0));
+    let worst = difference(&a, b);
+    let drift = gap(&a, &read_table(&conserving_golden()));
+    eprintln!(
+        "S14-13: the conserving cluster against the lattice of its Gamma point {worst:.3e} on {} rows with {} probe solves; the golden standard v4-optical-conserving-dimer reproduced to {drift:.3e}",
+        a.len(),
+        report.probe_solves
+    );
+    assert_eq!(report.probe_solves, 26);
+    assert_eq!(a.len(), 64);
+    assert!(worst <= 1e-14, "{worst:.3e}");
+    assert!(drift <= 1e-12, "{drift:.3e}");
+    for dir in [cluster, lattice] {
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// Case S14-14 (V14, section 12.4, item 4): thread equivalence: one thread
+/// and two threads give the same conserving file, byte for byte.
+#[test]
+fn s14_14_conserving_thread_equivalence() {
+    let (one, two) = (scratch("s14-14-1"), scratch("s14-14-2"));
+    let text = format!("{}{}", dimer("[1]", 50), conserving(25, 12, None));
+    for (dir, threads) in [(&one, 1), (&two, 2)] {
+        execute(
+            &config_of(Model::Cluster, &text, dir, Some(threads)).unwrap(),
+            &mut |_| {},
+        )
+        .unwrap();
+    }
+    let a = fs::read(one.join("optical_conductivity.txt")).unwrap();
+    let b = fs::read(two.join("optical_conductivity.txt")).unwrap();
+    assert_eq!(a, b);
+    for dir in [one, two] {
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// The Kanamori table takes the conserving response: a dimer of one
+/// orbital with the Kanamori interaction under the second Born
+/// approximation writes finite rows at the probe step `T = 25` with the
+/// window `8`, from `18` probe solves.
+#[test]
+fn the_kanamori_table_takes_the_conserving_response() {
+    let dir = scratch("v14-kanamori");
+    let text = format!(
+        "[kanamori]\napproximation = \"2b\"\nsites = 2\norbitals = 1\nonsite = [0.0, 0.0]\n\
+         hopping = [{{ i = 0, j = 1, r = [1], t = -1.0 }}]\nu = [1.0, 1.0]\n\
+         up = [0.8, 0.8]\nj = [0.1, 0.1]\nmu = 1.0\n{}{}",
+        solver(50),
+        conserving(25, 8, None)
+    );
+    let report = report_as(Model::Kanamori, &text, &dir);
+    let rows = along(&dir, 0);
+    assert_eq!(report.probe_solves, 18);
+    assert_eq!(rows.len(), 64);
+    assert!(rows.iter().all(|r| r[3].is_finite() && r[4].is_finite()));
     let _ = fs::remove_dir_all(&dir);
 }

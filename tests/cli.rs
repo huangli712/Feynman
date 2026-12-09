@@ -2336,3 +2336,123 @@ fn tph_full_key() {
         ],
     );
 }
+
+/// V14 of the v4 plan: the level of the optical response against the
+/// solver. The conserving response is refused in the one-shot mode and
+/// together with `drude = true`, its amplitude `eps` is refused at the
+/// bubble level, and a probe step keeps its sources out of the start-up
+/// block (`t >= window + order + 1`); every case is a configuration error
+/// that names its key. The same probe step is accepted at the bubble
+/// level.
+#[test]
+fn optical_response_diagnostics() {
+    let optics = |solver: &str, tail: &str| {
+        format!(
+            "[cluster]\nsites = 2\nhopping = [{{ i = 0, j = 1, r = [1], t = -0.6 }}]{solver}\
+             \n[observables]\nlist = [\"optical_conductivity\"]\
+             \n[observables.optical_conductivity]\nt = [10]\nwindow = 8\nnfft = 256\n\
+             axis = [0]\n{tail}"
+        )
+    };
+    // the one-shot mode
+    let path = scratch(
+        "optical-response-oneshot",
+        &optics(
+            &format!("{SOLVER}mode = \"one-shot\"\n"),
+            "response = \"conserving\"\n",
+        ),
+    );
+    let out = dry(&["cluster", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "observables.optical_conductivity.response",
+            "the conserving response is defined in the self-consistent mode alone (solver.mode = \"self-consistent\")",
+        ],
+    );
+    // the Drude estimate
+    let path = scratch(
+        "optical-response-drude",
+        &optics(SOLVER, "response = \"conserving\"\ndrude = true\n"),
+    );
+    let out = dry(&["cluster", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "observables.optical_conductivity.drude",
+            "the Drude estimate needs the response over the whole history and is not defined at the conserving level",
+        ],
+    );
+    // the amplitude at the bubble level
+    let path = scratch("optical-response-eps", &optics(SOLVER, "eps = 0.5\n"));
+    let out = dry(&["cluster", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "observables.optical_conductivity.eps",
+            "the key is defined for `response = \"conserving\"` alone",
+        ],
+    );
+    // a probe step whose sources would enter the start-up block: the step
+    // 10 is below `window + order + 1 = 14` at the conserving level
+    let path = scratch(
+        "optical-response-step",
+        &optics(SOLVER, "response = \"conserving\"\n"),
+    );
+    let out = dry(&["cluster", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "observables.optical_conductivity.t.0",
+            "expected an integer in 14..=192, found 10",
+        ],
+    );
+    // the same step at the bubble level
+    let path = scratch("optical-response-bubble", &optics(SOLVER, ""));
+    let out = dry(&["cluster", path.as_str()]);
+    assert_eq!(exit_code(&out), 0, "{}", text(&out));
+}
+
+/// V14 of the v4 plan: a run at the conserving level. The summary echoes
+/// the level and its amplitude, the report counts the probe solves (two
+/// per source step of the plan: the probe step `20` and the window `8`
+/// give the sources `12..=20`), and the optical file is written after
+/// every other file.
+#[test]
+fn conserving_response_is_reported() {
+    let dir = env::temp_dir().join(format!("feynman-cli-{}-conserving", id()));
+    let _ = fs::remove_dir_all(&dir);
+    let path = scratch(
+        "conserving",
+        &format!(
+            "[cluster]\nsites = 2\nhopping = [{{ i = 0, j = 1, r = [1], t = -0.6 }}]\n\
+             \n[solver]\nnt = 40\nntau = 64\ntmax = 2.0\nbeta = 5.0\norder = 4\n\
+             \n[observables]\nlist = [\"optical_conductivity\"]\
+             \n[observables.optical_conductivity]\nt = [20]\nwindow = 8\nnfft = 128\n\
+             axis = [0]\nresponse = \"conserving\"\neps = 0.5\n\
+             \n[output]\ndir = \"{}\"\n",
+            dir.display()
+        ),
+    );
+    let out = run(&["cluster", path.as_str(), "--threads", "1"]);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(exit_code(&out), 0, "{}", text(&out));
+    let report = stdout(&out);
+    for line in [
+        "observables.optical_conductivity.response = conserving".to_string(),
+        format!("observables.optical_conductivity.eps = {}", fmt_g17(0.5)),
+        "run.optical_probe_solves = 18".to_string(),
+    ] {
+        assert!(report.contains(&format!("{line}\n")), "{report}");
+    }
+    assert_eq!(
+        file_lines(&report),
+        [
+            "summary.txt",
+            "density.txt",
+            "energy.txt",
+            "current.txt",
+            "optical_conductivity.txt",
+        ]
+    );
+}
