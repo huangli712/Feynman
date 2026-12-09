@@ -31,6 +31,11 @@
 //! goes to `inputs/out/` (KadanoffBaym resolves `dir` relative to the
 //! input file).
 
+// the shared helpers of `util` are used in full by the other scripts
+#![allow(dead_code, unused_imports)]
+
+// the helpers of the integration tests, shared by the five scripts
+#[path = "../../../tests/util/mod.rs"]
 mod util;
 
 use std::env;

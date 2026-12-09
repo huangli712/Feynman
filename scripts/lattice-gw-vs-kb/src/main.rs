@@ -36,6 +36,8 @@
 // the shared helpers of `util` are used in full by the other scripts
 #![allow(dead_code, unused_imports)]
 
+// the helpers of the integration tests, shared by the five scripts
+#[path = "../../../tests/util/mod.rs"]
 mod util;
 
 use std::env;
@@ -84,6 +86,8 @@ const PULSE: Pulse = Pulse {
     omega: 6.0,
     t0: 0.5,
     width: 0.25,
+    axis: Vec::new(),
+    table: None,
 };
 
 fn main() {

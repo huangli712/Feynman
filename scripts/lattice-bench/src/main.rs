@@ -21,6 +21,8 @@
 // the shared helpers of `util` are used in full by the other scripts
 #![allow(dead_code, unused_imports)]
 
+// the helpers of the integration tests, shared by the five scripts
+#[path = "../../../tests/util/mod.rs"]
 mod util;
 
 use std::time::Instant;
@@ -129,7 +131,7 @@ fn main() {
         Holstein::new(
             lattice.clone(),
             vec![Coupling::constant(0.3); n],
-            vec![1.0; n],
+            vec![Coupling::constant(1.0); n],
         )
         .unwrap()
     };

@@ -25,3 +25,8 @@ codegen-units = 1
 
 [lints.clippy]
 all = "warn"
+
+# the development scripts under `scripts/` form a workspace of their own
+# (`scripts/Cargo.toml`) and build against this package by path
+[workspace]
+exclude = ["scripts"]

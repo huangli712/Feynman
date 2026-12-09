@@ -1,0 +1,19 @@
+# The workspace of the development scripts: the four comparisons with the
+# examples of KadanoffBaym and the momentum-space benchmark
+# (`docs/acceptance/kb-comparison.md`). The scripts build against the
+# `feynman` package of the repository root by path and share the helpers of
+# `tests/util` through a `#[path]` module. The workspace stays outside the
+# package of the root (`exclude = ["scripts"]` there). `ed-vs-nqist` depends
+# on the external package nQIST and stays outside the workspace: it is
+# built in its own directory.
+
+[workspace]
+resolver = "3"
+members = [
+    "chain-2b-vs-kb",
+    "chain-gw-vs-kb",
+    "chain-tpp-vs-kb",
+    "lattice-bench",
+    "lattice-gw-vs-kb",
+]
+exclude = ["ed-vs-nqist"]
