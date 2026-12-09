@@ -539,6 +539,14 @@ accessor `Lattice::curvature(k, a, at)` built next to `velocity` from
 the hopping terms (the second derivative of `2 t cos(k. r)` is
 `- 2 t r^2 cos(k. r)`), the only new model accessor of v2.
 
+**Amendment of V11 (2026-12-09; `docs/acceptance/v4-contracts.md`,
+section 10).** The operators take the observed axis `x`:
+`Lattice::velocity(k, a, at, x)` and `Lattice::curvature(k, a, at, x)`,
+the component `x` of the displacement of a term; several orbitals per
+site are included since W3; a cluster and a Kanamori table take the
+observable with the real-space kernel of `docs/theory/optical.md`,
+section 10 (the hoppings carry their key vector `r`).
+
 ### 9.2 Response kernel
 
 The Kubo bubble for `t > t'`, with `G^A(t', t) = [ G^R(t, t') ]^dag`:
@@ -578,6 +586,12 @@ limit only (section 9.4). `ReSigma` is even and `ImSigma` odd in
 tagged RPA level in the README and in the acceptance document: no
 vertex correction.
 
+**Amendment of V11.** The column set is `# t axis omega ReSigma ImSigma`:
+one block of rows per axis of the key `axis` (an integer or an array;
+the first axis alone when absent on a lattice-type model, a required key
+on a cluster or a Kanamori table). The golden standard
+`v2-optical-conductivity-lattice` carries the column since V11.
+
 ### 9.4 Stationary limit and the Drude weight
 
 For a stationary state (no drive, constant couplings) the kernel
@@ -615,6 +629,17 @@ When accepted, `D` is written into the `omega = 0` row
 to `sigma(t - s) - D`, which yields the `omega > 0` rows. Without a
 converged `D`, and under a drive, the file has the `omega > 0` rows of
 the windowed two-time kernel only.
+
+**Amendment of V11.** The stationary free reference is narrower: no
+on-site interaction, no bond, no pulse and no drive, in a run without
+phonons, and every hopping joins a site-orbital to itself
+(`Lattice::has_decoupled_bands`). Before V11 the run subtracted `K` from
+every stationary free lattice, the two-site reference cell included,
+whose Drude weight is zero (finding G44). For any run without a Drude
+row `drude = true` puts an unverified estimate of the time grid into
+the report (`run.drude_estimate`, at `eta = 1 / (T h)` and at its
+half); no Drude weight is asserted from it (`docs/theory/optical.md`,
+section 6).
 
 ### 9.5 Free limit and f-sum
 

@@ -72,7 +72,7 @@ are merged, with the key path and the line of the diagnostic.
 | `phonon_occupation` | `phonon_occupation.txt` | `t q n_ph`: the fluctuating part of the phonon number of the mode | Holstein, Hubbard-Holstein |
 | `phonon_spectrum` | `phonon_spectrum.txt` | `t q omega A`: the spectral function of the phonon propagator `D_q` at every probe step (W4: the probe steps are an array and the time is a column) | Holstein, Hubbard-Holstein |
 | `phonon_fluctuation` | `phonon_fluctuation.txt` | `t q x2 p2`: the second moments of every mode, whose `phonon_number` is `n_ph (q)` (W4) | Holstein, Hubbard-Holstein |
-| `optical_conductivity` | `optical_conductivity.txt` | `t omega ReSigma ImSigma` | the lattice-type models, several orbitals per site included since W3 (`docs/acceptance/v2-optical.md`) |
+| `optical_conductivity` | `optical_conductivity.txt` | `t axis omega ReSigma ImSigma` (`t omega ReSigma ImSigma` before V11) | the lattice-type models, several orbitals per site included since W3; a cluster or a Kanamori table since V11 (`docs/acceptance/v2-optical.md`, section 5) |
 | `energy_terms` | `kinetic_site.txt`, `kinetic_k.txt`, `energy_split.txt` | `t site e_kin` (a cluster), `t k e_kin` (a lattice-type model), `t e_h e_corr`: the kinetic energy per site or per k point and the split of the potential energy (`docs/acceptance/v2-contracts.md`, section 4.3; W4) | every model but Holstein |
 
 Every file is written by the table writer of `feynman::output` (`#`

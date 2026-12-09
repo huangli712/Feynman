@@ -2,8 +2,8 @@
 
 | 项目 | 内容 |
 |---|---|
-| 状态 | 第 16 版（2026-12-08）：第 10 节登记 V10b 的执行记录。第 15 版（2026-12-08）：第 10 节登记 V10a 的执行记录。第 14 版（2026-12-08）：第 10 节登记 V9 的执行记录。第 13 版（2026-12-08）：第 10 节登记 V7 与 V8 的执行记录。第 12 版（2026-12-08）：第 10 节登记 V6 的执行记录。第 11 版（2026-12-08）：第 10 节登记 V5 的执行记录。第 10 版（2026-12-07）：第 10 节登记 V4 的执行记录。第 9 版（2026-12-07）：第 10 节登记 v4 能力补全的摘要、方案文件指针与 V1–V3 的执行记录；2.1 的自旋块布局一句按 V2 修订。第 7 版（2026-12-07）：新增第 10 节，登记 v4 能力补全的摘要与方案文件指针；第 1–9 节与附录未改。第 6 版（2026-12-03）：P0–P15 全部完成；按实际交付修订了文档漂移处（k 网格约定、6.4 汇总），并补全 P15 审计出的交付物缺口（见第 9 节） |
-| 日期 | 2026-12-07（第 10 节），2026-12-08（第 10 节的 V5–V10 记录）；第 1–9 节为 2026-12-03 |
+| 状态 | 第 19 版（2026-12-09）：第 2 节与附录 C 按 v2–v4 的实际交付修订，第 10 节登记 V13 的执行记录，v4 至此完成。第 18 版（2026-12-09）：第 10 节登记 V12 的执行记录。第 17 版（2026-12-09）：第 10 节登记 V11 的执行记录。第 16 版（2026-12-08）：第 10 节登记 V10b 的执行记录。第 15 版（2026-12-08）：第 10 节登记 V10a 的执行记录。第 14 版（2026-12-08）：第 10 节登记 V9 的执行记录。第 13 版（2026-12-08）：第 10 节登记 V7 与 V8 的执行记录。第 12 版（2026-12-08）：第 10 节登记 V6 的执行记录。第 11 版（2026-12-08）：第 10 节登记 V5 的执行记录。第 10 版（2026-12-07）：第 10 节登记 V4 的执行记录。第 9 版（2026-12-07）：第 10 节登记 v4 能力补全的摘要、方案文件指针与 V1–V3 的执行记录；2.1 的自旋块布局一句按 V2 修订。第 7 版（2026-12-07）：新增第 10 节，登记 v4 能力补全的摘要与方案文件指针；第 1–9 节与附录未改。第 6 版（2026-12-03）：P0–P15 全部完成；按实际交付修订了文档漂移处（k 网格约定、6.4 汇总），并补全 P15 审计出的交付物缺口（见第 9 节） |
+| 日期 | 2026-12-07（第 10 节），2026-12-08（第 10 节的 V5–V10 记录），2026-12-09（第 2 节与附录 C 的修订，第 10 节的 V11–V13 记录）；第 2 节于 2026-12-09 修订，第 1、3–9 节为 2026-12-03 |
 | KadanoffBaym 起始基线 | `c9155a1`（path 依赖，跟随最新 main）；技术审查时 HEAD 为 `6f529c8` |
 | 适用范围 | v1，共 16 个阶段（P0–P15） |
 
@@ -27,23 +27,22 @@ Feynman 是一个独立的 Rust 库，做非平衡多体微扰论计算：在 Ka
 | 晶格结构 | 任意维度、任意 Bravais 格子加基矢、均匀 k 网格 |
 | 多带 | 轨道与自旋并入同一个方阵指标，含 k 分辨的多能带 `h_k(t)`；不做 SU(2) 约化，两个自旋通道都显式求解。k 空间的存储按自旋块结构选择：哈密顿量、驱动与顶角都没有自旋翻转项时，每个 k 点按自旋通道各存一套块（单带是标量块，多轨道是每个通道一个 `n_orb × n_orb` 块），上下自旋不等但仍对角时也走这条路；出现自旋翻转项时才用稠密自旋块。自旋块布局按表示固定：团簇稠密、晶格按自旋分块；自旋翻转项不在范围内（v4 的 V2f，2026-12-07） |
 | 团簇规模 | 实空间团簇总轨道数（含自旋）不超过 24，边界测试在 P2（接受 24，拒绝 26）。这只是模型输入的上限；每种近似另有可跑上限，由 P5–P12 逐阶段实测后列在 6.4 节 |
-| 相互作用 | 在位 `U`；非局域密度-密度 `V_ij`；标准 Kanamori（`U`、`J`，`U' = U − 2J`） |
-| 近似 | Hartree-Fock、二阶 Born、GW、T 矩阵 pp、T 矩阵 ph、Migdal |
-| 求解模式 | 自洽与 one-shot。one-shot 以无相互作用 `G0` 为基点，Matsubara 部分也一次性 |
-| Holstein | k/q 分辨的晶格自洽 Migdal；Hubbard-Holstein（2B 加 Migdal 相加，不含交叉图）；`g(q)` 与声子色散 `Ω_q` |
-| 驱动 | `h(t)`、`U(t)`、`g(t)` 的淬火与斜坡；电场（Peierls 代入）；`μ(t)` |
+| 相互作用 | 在位 `U`；非局域密度-密度 `V_ij`；标准 Kanamori（`U`、`J`，`U' = U − 2J`）。v4 的 V8d 起，同一 site 的一对轨道可由 `[kanamori]` 的 `up_pair`、`j_pair` 指定专属的 `U'` 与 `J`，未列出的对取两个轨道的平均 |
+| 近似 | Hartree-Fock、二阶 Born、GW、T 矩阵 pp、T 矩阵 ph、Migdal；FLEX 与三阶近似 TOA（v2 起团簇，v3 起晶格与 Kanamori 顶点）；Kanamori 的 `tph-full`（v4 的 V10a）；多轨道的 FLEX 与 TOA，只含轨道内的 `U`（v4 的 V10b） |
+| 求解模式 | 自洽与 one-shot。one-shot 以无相互作用 `G0` 为基点，Matsubara 部分也一次性；v4 的 V7 起基点可以取模型表里另一个近似的自洽解（`[solver] base`） |
+| Holstein | k/q 分辨的晶格自洽 Migdal；Hubbard-Holstein（2B 加 Migdal 相加；v3 起另有 `2b+migdal+cross`，加上 `U g^2` 阶的交叉图）；`g(q)` 与声子色散 `Ω_q`；声子频率可驱动（v4 的 V8a） |
+| 驱动 | `h(t)`、`U(t)`、`g(t)` 的淬火与斜坡；电场（Peierls 代入）；`μ(t)`。v3 起有 `pulse` 与 `periodic` 两种包络，v4 的 V8b 起有按时间表采样的 `table`；v4 的 V8a 起声子频率 `Ω_q(t)` 可驱动；v4 的 V8c 起光场可指定笛卡尔方向与采样表，带键矢量的团簇跃迁同样有 Peierls 相位；v4 的 V9 起 Zeeman 场（键 `zeeman`，可驱动）进入单粒子哈密顿量，各近似自旋分辨 |
 | 电场约定 | `A(t)` 只进色散，相互作用顶角按动量守恒近似 |
 | 初态 | 热平衡（Matsubara 轴） |
 | 时间网格 | 均匀步长，积分阶数 1–5 |
-| 观测量 | 密度、动量分布、双占据数、自旋分辨密度；动能、势能、总能量及守恒诊断；k 空间总电流与实空间键电流；含非对角分量的谱函数；声子数、声子位移、声子能量、声子谱 |
-| 并行 | k 空间按 k 点多线程（`std::thread`）；实空间团簇单线程 |
-| 示例程序 | 团簇淬火（HF/2B/GW/TPP/TPH）；k 空间 GW 加激光脉冲；晶格 Holstein Migdal；Hubbard-Holstein；多轨道 Kanamori 团簇 |
+| 观测量 | 密度、动量分布、双占据数、自旋分辨密度；动能、势能、总能量及守恒诊断；k 空间总电流与实空间键电流；含非对角分量的谱函数；声子数、声子位移、声子能量、声子谱。v2–v4 经 `[observables]` 表另加：局域与时间分辨的谱（`ldos`、`dos`、`dos_t`、`tr_arpes`）、准粒子权重、自能谱、FDT 有效温度、光电子谱强度 `tr_pes`、RPA 水平的光学电导（v4 的 V11 起任意笛卡尔轴、团簇形式与未验证的 Drude 估计）、Matsubara 分量的 Padé 平衡谱、近似保留的两粒子辅助量（χ 与动态屏蔽部分）、能量项拆分、总双占据数、连续性方程残差与声子涨落 |
+| 并行 | k 空间按 k 点多线程（`std::thread`）；实空间团簇单线程。v4 的 V5 实测后记为已知限制：每个并行区重新起线程并按块静态分块，4 线程下起线程占运行的 12–14 %、分块不均衡另占 12–19 %，不做常驻线程池；运行的 97.4 % 在 KadanoffBaym 的代码里，不做块内并行 |
+| 示例程序 | 团簇淬火（HF/2B/GW/TPP/TPH；v2 起 FLEX 与 TOA）；k 空间 GW 加激光脉冲；晶格 Holstein Migdal；Hubbard-Holstein（v3 起含交叉图）；多轨道 Kanamori 团簇（v3 起 TOA，v4 起 `tph-full`）；晶格的 FLEX、TOA 与谱观测量示例（v2、v3） |
 
 ### 2.2 范围外
 
-- FLEX。
 - QTT/TCI 路线。
-- parquet、顶角修正、三阶以上微扰。
+- parquet；光学电导的顶角修正（v4 的 V11b 只交付了理论结论，`docs/theory/optical.md` 第 11 节：输出停在 RPA 水平，是否实现、走哪条路线待负责人裁定，见 `docs/acceptance/v4-index.md` 1.6 的 D12）；高于三阶的微扰展开（三阶的 FLEX 与 TOA 已在范围内）。
 - DMFT 与杂质求解器。
 - 开放体系：电极、热库、输运。
 - 第一性原理接口。
@@ -51,6 +50,7 @@ Feynman 是一个独立的 Rust 库，做非平衡多体微扰论计算：在 Ka
 - 自动费曼图生成。
 - checkpoint 与断点续算；后处理或绘图脚本。
 - 矩形（非方阵）分量。
+- v4 确认维持范围外的条目见第 10 节：杂质/库模型、复跳跃/SOC、多轨道晶格的 `U'/J`、Hubbard-Holstein 扩展、声子顶角修正、声子与 GW/梯子组合、ED 扩展、带 `V` 的 k 空间 2B 交换项降阶、Kanamori FLEX 的独立密度道。
 
 ### 2.3 目标规模
 
@@ -469,8 +469,11 @@ P15 收尾后的只读审计发现 5 处交付物缺口、文档漂移和 2 组�
 - 执行记录（2026-12-08）：V9 完成——(a)–(i) 的文件、用例、实测值、门禁与和方案的出入见 `docs/acceptance/v4-index.md` 第 9 节与方案文件第 10 节；键、语义与诊断见 `docs/acceptance/v4-contracts.md` 第 8 节。先审计自旋对称（9.1）：唯一假设两自旋等价的近似是动量空间 GW；负责人决策 D6 = A（显式自旋的 χ，`2s×2s` 块上一次 VIE2）、D7 = C（团簇 `matsubara_spectrum` 加 `spin` 列）、D8 = A（裸靶 `zeeman` 同 `g`、`omega` 的规则）。模型：`Cluster::with_zeeman`、`Lattice::with_zeeman`，`eps + (2s−1) h`，三个 ED 模型同号。顺带改正 V6d 的缺陷：团簇 `matsubara_spectrum` 的行读的是稠密块的 `(m, m)` 元（两个自旋的前一半 site-orbital）却标成了格点。阶段结束时负责人又定两项：D9 = 补做一轮 Oracle 评审（V9 没有按原则 4 先文档后实现，属流程出入；补做的评审在文字里查出四处错误——极化块写成同一个 `P_q`、纯 `U` 递推的自旋块引错、`x = P/(1 − U²P∗P)` 只对常数 `U` 成立、与库 `gw` 示例“`U²` 阶一致”缺条件——已逐条对文本与库源码核实并修订，代码路径无误、数值结果不变）；D10 = A（团簇 `quasiparticle.txt`、晶格 `self_energy.txt` 按自旋分行，Z11 自旋翻转 4.4e-16 / 2.2e-16）。`tests/zeeman.rs` Z1–Z11；`tests/lattice_bonds.rs` B10；W3-10。四门禁在 HEAD `5346ce7` 加未提交的 V7–V9 改动上通过（fmt、clippy、`cargo doc --no-deps` 干净，快速档 761 / 0 / 28，release 档 761 / 0 / 28），对照 KadanoffBaym `9ba596d`；未重新生成 golden。负责人指示：开 V10 前不提交，直接在当前工作树上继续；V10b、V11b 严格按原则 4 执行。无待决决策。
 - 执行记录（2026-12-08）：V10a 完成——`[kanamori]` 的新键 `tph-full`（全反对称核的粒洞梯子单独可选：`KANAMORI_APPROXIMATIONS`、`auxiliary_channels` 的通道 `ph`、`ClusterApproximation::KanamoriTPHFull`）、示例 `configs/kanamori-tph-full.toml`、用例 K2 / C / G / `tph_full_key`、golden `v4-kanamori-tph-full-atom-quench`（每个 profile 一个文件）。方案要求的核对得出结论：`tph-full` 在 U′ = J = 0 时**不归约**为 Hubbard TPH，而是“Hubbard TPH 加二阶 Born”（反对称核把二阶骨架数两遍，`tph.rs` 的密度梯级数一遍）；K2 的比值在 Hubbard 二聚体上为 −0.0043 / +1.0022 / +1.0065，在二轨道原子上为 +0.0133 / +1.0345 / +1.0212（l0 = 1）。理论文档 `kanamori-third-order.md` 第 2 节 Limits 一条的原说法有错，已按实测改写；另更正第 3 节二阶公式的标签，并写明 Kanamori FLEX 不需要独立的密度道。示例参数取 kanamori-toa 的弱耦合原子与缩减 release 网格（U = 2 的第一版在 release 预设上要 310 s）。四门禁在 HEAD `5346ce7` 加未提交的 V7–V10a 改动上通过（fmt、clippy、`cargo doc --no-deps` 干净，快速档 764 / 0 / 29，release 档 764 / 0 / 29），对照 KadanoffBaym `9ba596d`。详见 `docs/acceptance/v4-index.md` 第 10 节与方案文件第 10 节。V10b 按原则 4 先写理论文档、再做一轮 Oracle 评审。
 - 执行记录（2026-12-08）：V10b 完成——团簇与晶格的 `flex`、`toa` 接受“每 site 多轨道、只有轨道内 `U`”的模型（去掉四个构造函数的 `n_orb() == 1` 断言与两处配置诊断；带 `V` 或 Kanamori 耦合的仍拒绝）。按设计原则 4：`flex.md` 与 `toa.md` 先加第 12 节，Oracle 一轮报出四条阻塞项（梯子方程缺中间指标的求和、能量守恒的条件、需一并改写的拒绝测试、保持轨道指标的傅里叶变换），逐条核实后全部采纳。用例 `tests/multi_orbital.rs` M1–M5：一个 site 两个轨道对两个单轨道 site 逐位相同（G、Σ 均为 0.000e0）；环 N = 2, 3, 4 上动量空间对团簇 G ≤ 2.5e-15、Σ ≤ 5.6e-15；淬火后守恒（快速档 FLEX 8.1e-4 / 1.5e-3、TOA 1.0e-3 / 1.4e-3）；弱耦合误差的标度：二阶 Born 3.08，FLEX 3.89，TOA 3.76（二阶 Born 缺三阶，FLEX 与 TOA 不缺，四阶尚未完全孤立）；golden `v4-multi-orbital-flex-quench`（每个 profile 一个文件）。门禁（HEAD `5346ce7` 加未提交改动，对照 KadanoffBaym `9ba596d`）：fmt、clippy、`cargo doc --no-deps` 干净；快速档 770 / 0 / 30；release 档 770 / 0 / 30。与方案的出入（弱耦合检查取误差标度而非三阶系数，登记为 D11 待裁定；M3 与 M5 用两元胞环；`check_electronic` 去掉闲置参数；两处 todo 规则的失误）与实测值见 `docs/acceptance/v4-index.md` 第 10 节与方案文件第 10 节；键与语义见 `docs/acceptance/v4-contracts.md` 第 9.2 节。
-后续阶段完成时在此追加。
-- 本文件的现状：2.1 的近似、驱动、观测量各行与 2.2 的“FLEX”一条自 v2/v3 起已过时，附录 C 没有登记 v2/v3 的配置键（`[observables]`、`pulse` 与 `periodic` 驱动形状等）；统一由 V13 按 v2–v4 的实际交付修订。
+- 执行记录（2026-12-09）：V11 完成（(b) 只交付理论）——按设计原则 4：先调研；`docs/theory/optical.md` 先改写第 1、3、6、8 节并新增第 9–11 节（第二笛卡尔轴、团簇、守恒响应与顶角修正）；Oracle 一轮报出六条阻塞项（“各带互不耦合”只是充分条件、输出永远是 `σ_xx`、重复跃迁对的覆盖规则、方案要的梯子图缺 `O(U)` 的 Hartree 核、有限差分路线在 one-shot 下不守恒、`U = 0` 对照是网格收敛检验），逐条对代码核实后全部采纳。交付：(a) `axis`（整数或数组；团簇与 Kanamori 必填并要求键矢量）——`Lattice::velocity` / `curvature` 取轴，`Cluster::current_factor` / `curvature_factor`，团簇的实空间 Kubo 泡，列集 `# t axis omega ReSigma ImSigma`，重生成 `v2-optical-conductivity-lattice`；(c) Drude 行只对“定态自由且各带互不耦合”的晶格写出（修正 G44：参考元胞不再被减去 `K`），`drude_reference` / `abel_integral` / `abel_bounds` 把解析参考与两个界写成库层函数，`drude = true` 给出报告行 `run.drude_estimate`（η = 1/(T·h) 与 η/2，标注未验证）。用例：方格第二轴 1.9e-17；团簇对 Γ 点晶格 5.6e-17；键矢量沿 `y` 与沿 `x` 逐位相同；参考元胞的估计与解析阻尼 Abel 积分相差 4.9e-9；淬火环不写 Drude 行、带一条估计行。门禁（HEAD `23141f0` 加未提交的 V11 改动，对照 KadanoffBaym `9ba596d`）：fmt、clippy、`cargo doc --no-deps` 干净；快速档 788 / 0 / 30；release 档 788 / 0 / 30。待裁定：D12（顶角修正：留在 RPA / 自洽模式下用有限差分做守恒响应 / 方案字面的梯子图 / 补全 Hartree 插入），裁定前输出停在 RPA 水平。与方案的出入与实测值见 `docs/acceptance/v4-index.md` 第 11 节与方案文件第 10 节；键、列集与诊断见 `docs/acceptance/v4-contracts.md` 第 10 节。
+- 执行记录（2026-12-09）：V12 完成——`scripts/` 整理（G38）。五个脚本（`chain-2b-vs-kb`、`chain-gw-vs-kb`、`chain-tpp-vs-kb`、`lattice-bench`、`lattice-gw-vs-kb`）组成独立的虚拟 workspace（`scripts/Cargo.toml`，`resolver = "3"`，一个锁文件），根清单只加 `[workspace] exclude = ["scripts"]`；五个 `main.rs` 用 `#[path]` 直接引入 `tests/util/mod.rs`，删掉五份共 22 个文件的旧拷贝和五个成员锁文件，调用点无需改写；`ed-vs-nqist` 留在 workspace 外，绝对路径改为相对路径。自 V3 起脚本不能编译的四处 API 变更（`Solver` 的三个新字段、`hamiltonian` / `one_particle` 的自旋参数、`Holstein::new` 的频率耦合、`Pulse` 的 `axis` 与 `table`）按最小修改补齐。验证：四个对照脚本在 quick 与 release 归档输入上的八份 stdout 整理前后逐字节相同；`lattice-bench` 在固定参数 `4 20 24 4 <近似> 1` 的七种近似上除计时字段外相同；今天的数字在打印精度内重现 `docs/acceptance/kb-comparison.md` 的全部条目。门禁（HEAD `23141f0` 加未提交的 V11、V12 改动，对照 KadanoffBaym `9ba596d`）：fmt、clippy、`cargo doc --no-deps` 干净；快速档 788 / 0 / 30；release 档 788 / 0 / 30；`cd scripts && cargo check --workspace` 通过、无警告。与方案的出入（“整理前”取补齐 API 后的松散 crate；`resolver = "3"` 与删除成员锁文件是方案未提的；成员的 `feynman` 路径本就是相对的，绝对路径在 `ed-vs-nqist`；第一次 release 门禁因工作目录设错跑在 `scripts/` 里，作废后在根目录重跑）见 `docs/acceptance/v4-index.md` 第 12 节与方案文件第 10 节。
+- 执行记录（2026-12-09）：V13 完成，v4 的十三个阶段至此全部关闭。README 对照方案的清单补三处（Scale limits 里 V4 的实测数字、Documentation 的 v4 与 `docs/assessment/`、Tests 的 v4 套件）；本文件第 2 节按 v2–v4 的实际交付修订（2.1 的相互作用、近似、求解模式、Holstein、驱动、观测量、并行、示例程序各行，初态一行不变；2.2 删去 “FLEX”，写明光学顶角修正的范围——只有理论结论，输出停在 RPA 水平，D12 待裁定——并指向第 10 节的范围外条目），附录 C 登记 v2–v4 的配置键（`[solver]` 的 `residual_stride`、`step_anderson`、`base`，`[output]` 的 `sigma_blocks`、`sigma_elements`，各模型表的近似名、`zeeman`、`r`、`[cluster.field]`、驱动目标与形状，`[kanamori]` 的 `up_pair`、`j_pair`，`[lattice.field]` 的 `axis`、`table`，声子频率的驱动，新增的 `[observables]` 一节，默认值、命令行、退出码与摘要）；`docs/acceptance/v4-index.md` 第 13 节汇总 v4。验收：按 README 的步骤复现 v4 新增的示例 `kanamori-tph-full`（快速预设 `N^M = 2.0237663821`，漂移 9.95e-9 / 5.33e-8；release 预设 1.95e-8 / 8.67e-9，与 README 一致）；`cargo doc --no-deps` 无警告。门禁（HEAD `23141f0` 加未提交的 V11–V13 改动，对照 KadanoffBaym `9ba596d`）：fmt、clippy、`cargo doc --no-deps` 干净；快速档 788 / 0 / 30；release 档 788 / 0 / 30。与方案的出入与过程失误见 `docs/acceptance/v4-index.md` 第 13 节与方案文件第 10 节。
+- 完成记录（2026-12-09）：v4 的十三个阶段至此全部完成，每阶段四门禁全绿；全部改动未提交，等待负责人验收。未决事项：`docs/acceptance/v4-index.md` 1.6 的 D11（V10b 弱耦合检查的形式）与 D12（光学电导的顶角修正）。
+- 本文件的现状（V13 之后）：2.1 与 2.2 已按 v2–v4 的实际交付修订，附录 C 已登记 v2–v4 的配置键；第 1、3–9 节与附录 A、B 是 v1 的记录，没有改动。
 
 ## 附录 A：HODLR 与 QTT 调研结论
 
@@ -498,7 +501,7 @@ P15 收尾后的只读审计发现 5 处交付物缺口、文档漂移和 2 组�
 
 ## 附录 C：P0 最小 TOML 契约（草案，待用户审）
 
-本契约是 P0 的开工条件，只规定 P0 要实现的部分：语法子集、配置的信封结构、预设与覆盖顺序、命令行用法、错误行为和 P0 的验收层次。各子命令模型表里的数值字段由负责阶段补齐，补齐时沿用同样的规则。
+本契约是 P0 的开工条件，只规定 P0 要实现的部分：语法子集、配置的信封结构、预设与覆盖顺序、命令行用法、错误行为和 P0 的验收层次。各子命令模型表里的数值字段由负责阶段补齐，补齐时沿用同样的规则。v2–v4 新增的键按同一规则登记在下面各表里，并注明来源的阶段（2026-12-09，v4 的 V13）。
 
 ### C.1 语法子集
 
@@ -532,52 +535,64 @@ step_tol = 1e-10         # 可选，> 0；缺省 1e-10
 step_max_iter = 100      # 可选，整数 >= 1；缺省 100
 step_mix = 1.0           # 可选，(0, 1]；缺省 1.0，即不混合
 residual_tol = 1e-8      # 可选，> 0；缺省 1e-8
+residual_stride = 1      # 可选，整数 >= 0；缺省 1：传播段残差检查的步幅，每 n 步查一次，0 为不查（v4 的 V4a）
+step_anderson = 0        # 可选，整数 >= 0；缺省 0：传播段校正迭代的 Anderson 记忆长度（v4 的 V4c）
+base = "free"            # 可选，字符串：free 或模型表里的一个近似名；缺省 free，只用于 one-shot 模式（v4 的 V7）
 
 [output]          # 可选
 dir = "out"       # 字符串，缺省 "out"
 blocks = [0]      # 可选，k 点索引数组（P15）：按库的文本格式写出该 k 点的格林函数块 g_k{k}.txt
 elements = [{ k = 0, spin = 0, i = 0, j = 0 }]  # 可选，内联表数组（P15）：写出该元素的四个分量表；索引越界报错
+sigma_blocks = [0]      # 可选，k 点索引数组（v4 的 V3）：按库的文本格式写出该 k 点的自能块 sigma_k{k}_s{spin}.txt
+sigma_elements = [{ k = 0, spin = 0, i = 0, j = 0 }]  # 可选，内联表数组（v4 的 V3）：写出该元素的自能的四个分量表
 ```
 
 `[cluster]` 表（P7 登记；每个键都可选，空表等价于 `mu = 0` 的单个自由格点，所以 C.5 的最小输入仍有效）：
 
 ```toml
 [cluster]
-approximation = "hf"                     # 可选：hf | 2b | gw | tpp | tph；缺省 hf（P15）；带 v 键时五个近似都可用，梯子走对基（P7 补全）
+approximation = "hf"                     # 可选：hf | 2b | gw | tpp | tph | flex | toa；缺省 hf（P15）；带 v 键时前五个都可用，梯子走对基（P7 补全）；flex 与 toa 只取在位 U（v2），v4 的 V10b 起也接受每个 site 多个轨道
 sites = 2                              # 可选，整数 >= 1；缺省 1
 orbitals = 1                           # 可选，整数 >= 1；缺省 1
 onsite = [0.0, 0.0]                    # 可选，每个 site-orbital 一个浮点；缺省全 0
-hopping = [{ i = 0, j = 1, t = 1.0 }]  # 可选，行内表数组 { i, j, t }，i < j
+hopping = [{ i = 0, j = 1, t = 1.0, r = [1] }]  # 可选，行内表数组 { i, j, t, r }，i < j；r 是 Peierls 相位的键矢量，可省略（v4 的 V8c）
 u = [2.0, 2.0]                         # 可选，每个 site-orbital 一个浮点；缺省全 0
+zeeman = [0.0, 0.0]                    # 可选，每个 site-orbital 一个浮点的 Zeeman 场；缺省全 0（v4 的 V9）
 v = [{ i = 0, j = 1, v = 0.5 }]        # 可选，行内表数组 { i, j, v }，i < j
 mu = 1.0                               # 可选，浮点；缺省 0
 
+[cluster.field]                        # 可选，Peierls 脉冲，键同 [lattice.field]（v4 的 V8c）；只作用于带 r 的跃迁，[kanamori] 不接受
+
 [[cluster.drive]]                      # 可选，表数组，每个驱动一个表
-target = "u.0"                         # 必填：onsite.i | hopping.k | u.i | v.k | mu
+target = "u.0"                         # 必填：onsite.i | hopping.k | u.i | v.k | zeeman.i | mu（zeeman.i 为 v4 的 V9）
 v1 = 0.0                                # 必填，浮点，驱动后的值
 t0 = 0.0                                # 必填，浮点，驱动起点
 t1 = 0.5                                # 斜坡必填；step 不允许
-shape = "linear"                        # 可选：step（缺省）| linear | sin2
+shape = "linear"                        # 可选：step（缺省）| linear | sin2 | pulse | periodic（v3）| table（v4 的 V8b）
+table = [0.0, 0.5, 1.0]                # shape = "table" 必填：包络 s(t) 在 [t0, t1] 上的等距采样（至少两个有限值），线性插值，t0 之前为 0、t1 之后取末样本；耦合为 v0 + (v1 - v0) s(t)
 ```
 
-site-orbital 指标为 `site * orbitals + orbital`；`hopping.k`、`v.k` 按文件顺序计数。`onsite`、`u` 的长度与键的指标范围在同一张表内对照 `sites * orbitals` 校验；行内表里不允许混入其它键。其余子命令的模型表仍由负责阶段补齐。
+site-orbital 指标为 `site * orbitals + orbital`；`hopping.k`、`v.k` 按文件顺序计数。`onsite`、`u`、`zeeman` 的长度与键的指标范围在同一张表内对照 `sites * orbitals` 校验；行内表里不允许混入其它键。各子命令的模型表已由 P7、P8、P9、P12 与 v2–v4 补齐，键登记在各自的表里。
 
-`[kanamori]` 表（P8 登记；`kanamori` 子命令的模型表，键与 `[cluster]` 相同，另加下面两个列表；`[cluster]` 不接受这两个列表和 `up.i`、`j.i` 两个驱动目标）：
+`[kanamori]` 表（P8 登记；`kanamori` 子命令的模型表，键与 `[cluster]` 相同，另加下面的列表与两个表数组；`[cluster]` 不接受它们和 `up.i`、`j.i` 两个驱动目标；`[kanamori]` 的 Zeeman 驱动目标是 `zeeman.i`，没有 `field`）：
 
 ```toml
 [kanamori]
-approximation = "hf"                     # 可选：hf | 2b | gw | tpp | tph；缺省 hf（P15；gw、tpp、tph 为 P8 补全）
+approximation = "hf"                     # 可选：hf | 2b | gw | tpp | tph | tph-full | flex | toa；缺省 hf（P15；gw、tpp、tph 为 P8 补全；flex 与 toa 为 v3；tph-full 为 v4 的 V10a）
 up = [1.2, 1.2]                          # 可选，每个 site-orbital 一个浮点；缺省全 0
 j = [0.3, 0.3]                           # 可选，每个 site-orbital 一个浮点；缺省全 0
+zeeman = [0.0, 0.0]                      # 可选，每个 site-orbital 一个浮点的 Zeeman 场；缺省全 0（v4 的 V9）
+up_pair = [{ a = 0, b = 1, up = 1.0 }]   # 可选，表数组 { a, b, up }：同一 site 的一对 site-orbital a < b 专属的 U'，每个对只列一次，不随时间变（v4 的 V8d）
+j_pair = [{ a = 0, b = 1, j = 0.25 }]    # 可选，表数组 { a, b, j }：同一对专属的 J
 ```
 
-同一格点的一对轨道 `(m, m')` 取两个轨道 `U'`、`J` 的平均值；标准关系 `U' = U − 2J` 不强制，三者都是输入。`up`、`j` 的长度与 `onsite`、`u` 一样对照 `sites * orbitals` 校验；空表等价于没有 Kanamori 项的单个自由格点，所以 C.5 的最小输入仍有效。
+同一格点的一对轨道 `(m, m')` 取两个轨道 `U'`、`J` 的平均值，除非 `up_pair`、`j_pair` 列出了这个对（v4 的 V8d）；标准关系 `U' = U − 2J` 不强制，三者都是输入。`up`、`j`、`zeeman` 的长度与 `onsite`、`u` 一样对照 `sites * orbitals` 校验；空表等价于没有 Kanamori 项的单个自由格点，所以 C.5 的最小输入仍有效。
 
 `[lattice]` 表（P9 登记；`lattice` 子命令的模型表，平移不变的晶格在动量空间描述，约定见 `docs/theory/lattice.md`；每个键都可选，空表等价于 `mu = 0` 的单个自由格点（一个 k 点、一个基矢、一个轨道），所以 C.5 的最小输入仍有效）：
 
 ```toml
 [lattice]
-approximation = "hf"                          # 可选：hf | 2b | gw | tpp | tph；缺省 hf（P15）
+approximation = "hf"                          # 可选：hf | 2b | gw | tpp | tph | toa | flex；缺省 hf（P15）；toa 与 flex 只取在位 U（v3），v4 的 V10b 起也接受每个 site 多个轨道
 nk = [4]                                    # 可选，整数数组，每个轴一个 >= 1 的 k 点数；缺省 [1]
 lattice = [[1.0]]                           # 可选，方阵，每行一个格矢；缺省单位阵
 basis = [[0.0], [0.5]]                      # 可选，每行一个基矢位置；缺省一个位于原点的格点
@@ -587,65 +602,109 @@ hopping = [{ oi = 0, oj = 1, r = [0], t = -1.0 }]  # 可选，行内表数组 { 
 u = [2.0, 2.0]                              # 可选，每个 site-orbital 一个浮点；缺省全 0
 v = [{ oi = 0, oj = 0, r = [1], v = 0.5 }]  # 可选，行内表数组 { oi, oj, r, v }
 mu = 0.0                                    # 可选，浮点；缺省 0
+zeeman = 0.0                                # 可选，一个常数或每个 site-orbital 一个浮点的 Zeeman 场；缺省 0（v4 的 V9）
 
 [lattice.field]                             # 可选，Peierls 脉冲 E(t) = e0 exp(-((t - t0)/width)^2) sin(omega (t - t0))，A(t) = -inf E
 e0 = 1.0                                    # 必填，浮点
 omega = 6.0                                 # 必填，浮点
 t0 = 0.5                                    # 必填，浮点
 width = 0.25                                # 必填，浮点
+axis = [0.0, 1.0]                           # 可选，场的笛卡尔方向，由模型归一化；缺省第一轴（v4 的 V8c）
+table = [{ t = 0.0, e = 0.0 }, { t = 0.5, e = 1.0 }]  # 可选，E(t) 的采样 (t, e)，时间严格递增，线性插值、区间外为 0；给出时上面四个键不需要（v4 的 V8c）
 
 [[lattice.drive]]                           # 可选，表数组，每个驱动一个表
-target = "u.0"                              # 必填：onsite.i | hopping.k | u.i | v.k | mu
+target = "u.0"                              # 必填：onsite.i | hopping.k | u.i | v.k | zeeman | zeeman.i | mu（zeeman 作用于每个 site-orbital，zeeman.i 需要列表；v4 的 V9）
 v1 = 2.0                                    # 必填，浮点，驱动后的值
 t0 = 0.0                                    # 必填，浮点，驱动起点
 t1 = 0.5                                    # 斜坡必填；step 不允许
-shape = "linear"                            # 可选：step（缺省）| linear | sin2
+shape = "linear"                            # 可选：step（缺省）| linear | sin2 | pulse | periodic（v3）| table（v4 的 V8b，另给 table = [s0, s1, ...]）
 ```
 
-k 网格是均匀网格，`k = Σ_i m_i b_i / N_i`（`m_i = 0..N_i − 1`，Γ 在索引 0，`m_i ≥ N_i / 2` 的点代表负动量），每个轴 `nk` 个点，权重 `1 / N_k`（`N_k` 为 k 点总数），`k ± q` 的多指标按 `N_i` 取模折叠回网格；`nk` 的维数决定 `lattice`、`basis`、`r` 的维数，`lattice` 必须非奇异。site-orbital 指标为 `site * orbitals + orbital`；`hopping.k`、`v.k` 按文件顺序计数；反向跃迁与反向键是厄米共轭，不列出；`(oi, oj, r = 0)` 的自相互作用不允许，在位相互作用写在 `u`。`onsite`、`u` 的长度与键的指标范围在同一张表内对照 `sites * orbitals` 校验；行内表里不允许混入其它键。k 空间的二阶 Born 只取在位 `U`，带 `v` 的晶格由该近似拒绝。
+k 网格是均匀网格，`k = Σ_i m_i b_i / N_i`（`m_i = 0..N_i − 1`，Γ 在索引 0，`m_i ≥ N_i / 2` 的点代表负动量），每个轴 `nk` 个点，权重 `1 / N_k`（`N_k` 为 k 点总数），`k ± q` 的多指标按 `N_i` 取模折叠回网格；`nk` 的维数决定 `lattice`、`basis`、`r` 的维数，`lattice` 必须非奇异。site-orbital 指标为 `site * orbitals + orbital`；`hopping.k`、`v.k` 按文件顺序计数；反向跃迁与反向键是厄米共轭，不列出；`(oi, oj, r = 0)` 的自相互作用不允许，在位相互作用写在 `u`。`onsite`、`u`、`zeeman` 的长度与键的指标范围在同一张表内对照 `sites * orbitals` 校验；行内表里不允许混入其它键。k 空间的二阶 Born 只取在位 `U`，带 `v` 的晶格由该近似拒绝；`flex` 与 `toa` 同样只取在位 `U`（v3）。
 
-`[holstein]` 与 `[hubbard-holstein]` 表（P12 登记；`holstein`、`hubbard-holstein` 两个子命令的模型表，键相同：`[lattice]` 的全部键另加下面两个声子键，驱动目标另加 `g` 与 `g.i`；`[lattice]` 不接受这两个键和这两个驱动目标。约定见 `docs/theory/migdal.md`；每个键都可选，空表等价于 `g = 0`、`omega = 1` 的单个自由格点，所以 C.5 的最小输入仍有效）：
+`[holstein]` 与 `[hubbard-holstein]` 表（P12 登记；`holstein`、`hubbard-holstein` 两个子命令的模型表，键相同：`[lattice]` 的全部键另加下面两个声子键，驱动目标另加 `g`、`g.i`、`omega`、`omega.i`（频率的驱动为 v4 的 V8a）；`[lattice]` 不接受这两个声子键和这四个驱动目标。约定见 `docs/theory/migdal.md`；每个键都可选，空表等价于 `g = 0`、`omega = 1` 的单个自由格点，所以 C.5 的最小输入仍有效）：
 
 ```toml
 [holstein]
-approximation = "migdal"                       # 可选，唯一取值 migdal；缺省 migdal（P15）；[hubbard-holstein] 表的唯一取值为 2b+migdal
+approximation = "migdal"                       # 可选，唯一取值 migdal；缺省 migdal（P15）；[hubbard-holstein] 表的取值为 2b+migdal | 2b+migdal+cross（交叉图为 v3）
 nk = [4]                                    # 可选，同 [lattice]
 hopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]
 u = [1.0]                                   # 可选，同 [lattice]；hubbard-holstein 的在位 Hubbard 相互作用
 mu = 1.0
 g = 0.3                                     # 可选，浮点或每个 q 点一个浮点；缺省 0
 omega = 1.0                                 # 可选，浮点 > 0 或每个 q 点一个 > 0 的浮点；缺省 1
+zeeman = 0.0                                # 可选，同 [lattice]（v4 的 V9）
 
 [[holstein.drive]]
-# 可选，驱动目标同 [lattice]，另加下面两个
-target = "g"                                # 必填：g（常数耦合）| g.i（列表的第 i 个 q 点）
+# 可选，驱动目标同 [lattice]，另加下面四个（频率的驱动为 v4 的 V8a）
+target = "g"                                # 必填：g（常数耦合）| g.i（列表的第 i 个 q 点）| omega（每个 q 点的频率）| omega.i
 v1 = 0.6                                    # 必填，浮点，驱动后的值
 t0 = 0.0                                    # 必填，浮点，驱动起点
 t1 = 0.5                                    # 斜坡必填；step 不允许
-shape = "linear"                            # 可选：step（缺省）| linear | sin2
+shape = "linear"                            # 可选：step（缺省）| linear | sin2 | pulse | periodic（v3）| table（v4 的 V8b）
 ```
 
-`g`、`omega` 的列表长度是 1 或 q 点总数 `N_k`，否则报错；`g`、`omega` 不可驱动，只有 `g` 的耦合可驱动。
+`g`、`omega` 的列表长度是 1 或 q 点总数 `N_k`，否则报错；`g` 与 `omega` 都可以驱动，`omega` 的驱动自 v4 的 V8a 起：每一步都要求 `Ω_q(t) = Ω_{−q}(t) > 0`，初态也在内，所以驱动 `omega.i` 时 q 点 `-q` 的 `omega.j` 要一起驱动，除非该 q 点自逆（否则是配置错误）。
+
+`[observables]` 表（v2、v4 登记；可选，不写时只有模型文件。需要探针步的观测量取谱学参数 `t`、`window`、`nfft`、`omega_max`、`window_shape`，其中 `t` 是一个值或数组，满足 `window <= t <= nt - window`；各文件的列集见 README 的 Observables 一节与 `docs/acceptance/v4-contracts.md`）：
+
+```toml
+[observables]
+list = ["spin_density", "ldos", "tr_arpes", "optical_conductivity", "matsubara_spectrum", "two_particle"]
+
+[observables.ldos]               # ldos、dos、quasiparticle 的 t 可以是一个值；其余需要探针步的观测量取数组
+t = [10, 20]
+window = 8                       # 窗的半长
+nfft = 64                        # 补零后的偶数长度
+omega_max = 8.0                  # 可选，输出的截断
+window_shape = "hann"            # 可选：hann（缺省）| blackman | rect（v4 的 V6c；tr_pes 例外，它的窗是探针包络）
+
+[observables.tr_arpes]           # tr_arpes、self_energy、tr_pes 与 matsubara_spectrum 另有 k 与 orbs 两个选择键
+t = [5, 10]
+window = 4
+nfft = 64
+k = [0, 5]                       # 可选，k 点数组，缺省全部
+orbs = [0]                       # 可选，site-orbital 数组，缺省全部（quasiparticle 也取）
+
+[observables.matsubara_spectrum] # Matsubara 分量的 Padé 谱（v4 的 V6d）：没有探针步与窗，只用于平衡态
+omega_max = 8.0                  # 必填
+n_omega = 400                    # 可选，缺省 400
+
+[observables.optical_conductivity] # 光学电导（v4 的 V11）：谱学参数之外另有下面两个键
+axis = [0, 1]                    # 观察的笛卡尔轴：整数或数组；lattice 类缺省只有第一轴；团簇与 Kanamori 表必填，且跃迁要带 r
+# drude = true                   # 可选，缺省 false：报告里给出未验证的 Drude 估计 run.drude_estimate
+
+[observables.two_particle]       # 近似保留的辅助两时块的 Wigner 谱（v4 的 V6e）
+t = [10]
+window = 8
+nfft = 64
+quantity = ["chi", "screened"]   # 可选：chi | screened，缺省只有 chi
+channel = ["pp", "ph"]           # 电子表必填：gw | pp | ph | charge | spin，取该近似保留的道；声子极化不写
+# q = [0, 1]                     # 可选，lattice 的 q 点，缺省全部
+# elements = [{ i = 0, j = 1 }]  # 可选，块的元素，缺省全部对角元
+```
+
+`list` 的名字：`spin_density`、`double_occupancy`、`double_occupancy_total`、`momentum_density`、`continuity`、`ldos`、`dos`、`quasiparticle`、`fdt_temperature`、`tr_arpes`、`dos_t`、`self_energy`、`tr_pes`、`phonon_occupation`、`phonon_spectrum`、`phonon_fluctuation`、`energy_terms`、`optical_conductivity`、`matsubara_spectrum`、`two_particle`；各模型支持哪些见 README 的表。一个算不出的观测量使运行以 3 退出并说明原因；FDT 拟合无解的探针步是例外，它没有 `fdt.txt` 的行，列在报告的 `run.fdt_failed` 里（v4 的 V2d）。
 
 - 每个子命令必须带自己的模型表，不允许出现别的子命令的模型表：`cluster` 用 `[cluster]`，`lattice` 用 `[lattice]`，`holstein` 用 `[holstein]`，`hubbard-holstein` 用 `[hubbard-holstein]`，`kanamori` 用 `[kanamori]`。P0 阶段模型表可以为空。
 - 联合校验（P1，在合并后的有效配置上做）：`nt >= order`（启动块需要 `order` 个实时间步）；`ntau` 为偶数且 `ntau >= max(4, order)`（Matsubara 种子、启动块、时间步进与三种 Matsubara 求解方法共同的下界）。诊断指向合并后取值所在的行。
-- 求解默认值由 P1 定稿并登记在上面的 `[solver]` 中：三个收敛阈值 `mats_tol`、`start_tol`、`step_tol` 缺省 1e-10；最大迭代次数 `mats_max_iter` 缺省 200，`start_max_iter` 与 `step_max_iter` 缺省 100；Matsubara 求解方法 `method` 缺省 `fixpoint`；混合参数 `mix`（Matsubara 段）缺省 0.5，`step_mix`（传播段的校正迭代）缺省 1.0，即不混合；Anderson 加速的记忆长度 `anderson`（Matsubara 段）缺省 5，`0` 即只用线性混合；残差阈值 `residual_tol` 缺省 1e-8。求解阶数没有缺省值，必须显式填写。
+- 求解默认值由 P1 定稿并登记在上面的 `[solver]` 中：三个收敛阈值 `mats_tol`、`start_tol`、`step_tol` 缺省 1e-10；最大迭代次数 `mats_max_iter` 缺省 200，`start_max_iter` 与 `step_max_iter` 缺省 100；Matsubara 求解方法 `method` 缺省 `fixpoint`；混合参数 `mix`（Matsubara 段）缺省 0.5，`step_mix`（传播段的校正迭代）缺省 1.0，即不混合；Anderson 加速的记忆长度 `anderson`（Matsubara 段）缺省 5，`0` 即只用线性混合；残差阈值 `residual_tol` 缺省 1e-8；v4 起另有三个键：`residual_stride` 缺省 1（每个传播步都做残差检查），`step_anderson` 缺省 0（传播段不用 Anderson 加速），`base` 缺省 `"free"`（one-shot 的基点，v4 的 V7）。求解阶数没有缺省值，必须显式填写。
 - 混合的定义：`g_new = mix * g_solved + (1 - mix) * g_old`，对 Matsubara 分量用 `mix`、对传播行用 `step_mix`；`mix = 1` 回新迭代，`mix = 0` 留旧迭代。
 - Anderson 加速（P8，只作用于 Matsubara 段）：`anderson > 0` 时每次迭代在线性步 `g_old + mix * (g_solved - g_old)` 之上，用最近 `anderson` 次迭代的残差差分做最小二乘修正（Walker–Ni 第二型，`src/driver/anderson.rs`）；收敛判据不变，仍是被接受迭代（线性步的残差），所以被接受的解不依赖加速；`anderson = 0` 即纯线性混合。
 - 必填项（含 `order`）必须写在基础配置文件里；预设只能覆盖已有的键，或提供 schema 声明的可选键。
-- 其余表与键由负责阶段补齐，补齐前一律视为未知键。
+- 其余键由 P7–P15 与 v2–v4 补齐，已登记在上面；未登记的键一律视为未知键。
 
 ### C.3 配置预设与覆盖顺序
 
 - `[profile.quick]`、`[profile.release]` 是数值参数预设，键的结构与顶层相同。预设里只能出现 schema 声明的键（可以是基础配置里没写的可选键，如 `solver.threads`）；未知键在每一层都拒绝。文件里出现的每个预设表都按当前子命令的 schema 作为局部实例校验，不论是否被选中。
-- 生效顺序：基础配置，然后是选中的预设，最后是命令行的 `--threads`、`--output-dir`（分别对应 `[solver].threads`、`[output].dir`）。后者覆盖前者。
+- 生效顺序：基础配置，然后是选中的预设，最后是命令行的 `--threads`、`--output-dir`（分别对应 `[solver].threads`、`[output].dir`）。后者覆盖前者。v4 的 V3 起命令行选项也接受 `--opt=value` 的写法。
 - 预设与基础配置按表递归合并；数组整体替换，不做拼接。
 - 不写 `--profile` 时选 `quick`；`[profile.quick]` 不存在就按空覆盖处理（只用基础配置），摘要里预设名记为 `base`。显式用 `--profile` 要求一个不存在的预设时报错。
 - 校验顺序：先校验基础配置（必填项齐全）和文件里出现的每个预设（作为局部实例，必填项可以缺省），再应用命令行覆盖和缺省值，得到有效配置；被预设或命令行覆盖的值也先做范围校验；与求解有关的联合校验在 P1 加入。
 
 ### C.4 错误行为
 
-- 二进制层的配置与命令行错误给出带键路径和位置的诊断，非零退出（见第 3 节）。库 API 的参数校验失败仍用断言 panic。
+- 二进制层的配置与命令行错误给出带键路径和位置的诊断，非零退出（见第 3 节）。库 API 的参数校验失败仍用断言 panic。退出码：0 成功，1 配置错误，2 用法错误；v4 的 V3 起 3 为失败的运行（驱动不收敛、残差超过 `residual_tol`、输出写不出），失败时在输出目录留下 `failure.txt`（见 README）。
 - 文件里已有的键出错时报完整键路径和源行号；缺键报完整键路径和所在的表；命令行参数错误报选项名。
 - 以下情况都报错：重复定义同一个键；标量与表冲突，行内表被再次扩展；未知键、未知表，或出现别的子命令的模型表；预设里有 schema 未声明的键；基础配置缺必填项，类型不符，数值超出规定的范围。
 
@@ -666,9 +725,9 @@ order = 5
 
 ### C.6 命令行用法与摘要
 
-- 用法：`feynman <子命令> <配置文件> [--profile quick|release] [--threads N] [--output-dir DIR]`。
+- 用法：`feynman <子命令> <配置文件> [--profile quick|release] [--threads N] [--output-dir DIR] [--dry-run] [--diagnostics]`。v4 的 V3 起 `--opt=value` 与 `--opt value` 等价；`--help`（`-h`）打印用法，`--version`（`-V`）打印版本，退出码都是 0。
 - 五份最小输入分别把模型表换成与命令同名的表。它们不写预设，按 C.3 生效的是基础配置，摘要里的预设名为 `base`。
-- 子命令解析后打印的摘要包括：模型表名、预设名、近似名（`approximation`，P15）、覆盖和缺省值生效后的 `nt`、`ntau`、`tmax`、`beta`、`order`、`threads`、`mode`、`output.dir`。P15 起二进制在摘要之后执行运行并把输出写到 `output.dir`（见 README）。
+- 子命令解析后打印的摘要包括：模型表名、预设名、近似名（`approximation`，P15）、覆盖和缺省值生效后的 `[solver]` 的全部键（`solver.nt`、`ntau`、`tmax`、`beta`、`order`、`threads`、`mode`、`base`、`method`、三个阈值、三个最大迭代次数、`mix`、`anderson`、`step_mix`、`residual_tol`、`residual_stride`、`step_anderson`；v4 的 V3 起）和 `output.dir`；摘要在运行之前打印并刷新，同时作为第一个文件 `summary.txt` 写进 `output.dir`。P15 起二进制在摘要之后执行运行并把输出写到 `output.dir`（见 README）。
 
 ### C.7 P0 的验收层次
 

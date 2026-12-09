@@ -333,6 +333,11 @@ j_plain(t) = sum_{k sigma} w_k Re Tr[v_k|_{A = 0} rho_{k sigma}],  j_peierls(t) 
 occupation. The total double occupancy follows the rule of P3
 (`E_U / U` for a uniform on-site `U` without `V`, unavailable otherwise).
 
+The current tables stay on the first axis; the optical conductivity
+observes any Cartesian component `x` of `D` (`Lattice::velocity` and
+`Lattice::curvature` take the index of the axis,
+`docs/theory/optical.md`, section 9).
+
 ## 8. Correspondence with the real-space cluster
 
 A periodic ring of `N` single-orbital sites with the hopping `t` is the

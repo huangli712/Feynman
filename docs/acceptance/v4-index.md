@@ -210,6 +210,7 @@ the three ignored ones run with
 | D9 | V9 did not follow design principle 4 of the plan, which names V9 (the theory document first, one Oracle round on blocking problems, then the implementation): the order was the audit, the decisions D6 to D8, the implementation, the tests and the documents last, with no Oracle round; the deviation was not in 9.4 either. The evidence in place of the round: B10 (the momentum-space GW of the two-site cell in the field against the cluster GW, `G` `1.4e-15..4.8e-15`, `Sigma` `1.2e-15..4.1e-15`) and the goldens at `h = 0`. | nothing; the documents exist since V9f | **补做一轮** (2026-12-08): one post-hoc Oracle round, blocking problems only, on `docs/theory/lattice.md` section 6 and the spin-structure paragraph of `docs/theory/flex.md`, against `src/sigma/kpoint_gw.rs`; a blocking item is fixed and the gates rerun before the records of V9 close; the deviation is recorded in 9.4; V10b and V11b follow principle 4 as written |
 | D10 | The cluster rows of `quasiparticle` and the lattice rows of `self_energy` average over the two spins (9.1 F): with a Zeeman field they describe neither spin alone. The stage kept the average and stated it (the contract 8.2) without asking. Routes: (A) a `spin` column in both files, one row per spin; (B) keep the average; (C) refuse the two observables on a model with a Zeeman field (a configuration error). | the two writers | **A** (2026-12-08): a `spin` column in `quasiparticle.txt` (the cluster rows) and `self_energy.txt` (the lattice rows), the goldens regenerated; a supplement of V9 (V9h) before V10 |
 | D11 | The plan words the weak-coupling check of V10b as the third-order coefficient against the exact diagonalization; the stage delivers the scaling of the error instead (M4 of `tests/multi_orbital.rs`: the exponent of the distance between the couplings `1 / 16` and `1 / 32` is `3.08` for the second Born, `3.89` for FLEX and `3.76` for TOA on the two-orbital atom; the fourth order of FLEX and TOA is not yet isolated, the fifth order still contributes). Routes: (A) keep M4 as delivered, since M1 (the isomorphism, identical to the last bit) and M2 (the rings) carry the single-orbital third-order checks over to the multi-orbital cluster and lattice; (B) add a case that extracts the third-order coefficient of the Matsubara elements by finite differences on both sides (the way of the K series of `tests/kanamori_third.rs`) and bounds its distance; (C) both. | M4 as delivered | open (2026-12-08, V10b) |
+| D12 | The vertex corrections of the optical conductivity (V11b, gap G24). The plan asks for the ladder diagrams (the T matrix and two current vertices) under a key `vertex`, legal for `tpp`, `tph`, `flex` and `toa`. The theory of `docs/theory/optical.md`, section 11, shows that the conserving response is the Bethe-Salpeter equation whose kernel is the functional derivative of the self-energy of the run (`K = d Sigma / d G`), defined for every approximation, and that the diagrams asked for are a non-conserving subset of its series: the Hartree kernel of the order `U` is left out, whose two insertions contribute at the order `U^2` like the diagrams, so their error is of the order `U`. Routes: (A) stay at the RPA level (the delivered V11a and V11c), no `vertex` key; (B) the conserving response by finite differences of the solve in the self-consistent mode, for every approximation (two more solves per step of the window of a probe step, `O (eps^2)`; not conserving in the one-shot mode; needs a Hamiltonian along a direction other than that of the field); (C1) the diagrams as the plan words them, key `vertex` (the form `1 (a)`: of the order `U^2`, a non-conserving subset); (C2) the term of order `K` complete (the form `1 (b)`: the Hartree insertion and the diagrams, the error of the order `K^2`). | no `vertex` key; the output stays at the RPA level | open (2026-12-09, V11) |
 
 ## 2. Robustness and documentation drift (V2)
 
@@ -1768,3 +1769,542 @@ before the gates: `flex` 6 / 0 / 1, `lattice` 16 / 0 / 2,
 2. The decision D11 is open (10.5, item 1). Reported to the owner
 for overruling: 10.5, item 2, the two older "under any drive"
 sentences, and the two process slips.
+
+## 11. The optical conductivity (V11)
+
+### 11.1 The survey and the theory
+
+V11 follows design principle 4: the survey, the theory document first,
+one Oracle round on blocking problems, then the implementation. The
+stage was opened on `23141f0` (the owner committed V7 to V10b on
+2026-12-09; the tree was clean).
+
+The survey (read only): `docs/theory/optical.md` (231 lines),
+`src/observables/optical.rs` (611 lines), `tests/optical.rs` (290
+lines), the optical writer of `src/run/observables.rs`, the optical
+keys of `src/config/observables.rs`, `src/model/lattice.rs`
+(`velocity`, `curvature`, `is_stationary_free`, the Peierls block),
+`src/model/cluster.rs` (the Peierls Hamiltonian and the bond vectors)
+and `src/observables/bond.rs`. Findings: the current vertex and the
+curvature were hard-coded to the first Cartesian component; the
+observable was open to the lattice-type models alone; the fast path of
+the Drude row subtracted `K` from every stationary free lattice
+(`free = phonons.is_none() && lattice.is_stationary_free()`), the
+two-site reference cell included, whose Drude weight is zero (G44).
+The conventions: the lattice velocity is `i D_1 t` times the Peierls
+phase, the cluster Peierls phase is `h_ij = t exp(- i A alpha . D_ij)`,
+so the flow operator along `x` is `J_x = i D_x odot h` and the second
+derivative `C_x = - D_x^2 odot h`, the signs consistent, and the
+cluster bubble is the real-space form of the single-k-point lattice
+bubble.
+
+The theory: `docs/theory/optical.md` was rewritten in its sections 1,
+3, 6 and 8 and extended by the sections 9 (the second Cartesian axis),
+10 (the cluster) and 11 (the conserving response and the vertex
+corrections: the response as a functional derivative, the
+Bethe-Salpeter equation, the kernel of the ladders, the cost and the
+decision): 594 lines. The judgement of section 11: the ladder-type
+vertex correction is not one set of diagrams but the solution of a
+Bethe-Salpeter equation whose kernel is the functional derivative of
+the self-energy of the run; it is defined for every approximation, GW
+included, and the diagrams of the plan are a non-conserving subset of
+its series. Three ways to implement, of very different cost; the
+choice is the decision D12.
+
+### 11.2 The Oracle round (blocking problems only)
+
+One round (3 min 24 s) on sections 6, 9, 10 and 11. Six findings, each
+verified against the code before the text was changed; all six stand
+and are taken into the document (no re-review, by principle 4):
+
+1. *Decoupled bands are a sufficient condition, not the criterion.* In
+   the band basis the bubble is the sum of the interband transitions
+   `2 abs (J_x, mn)^2 (f_m - f_n) sin (...)`, so it vanishes exactly
+   when `J_x` has no element between two bands of different
+   occupation. The run certifies one sufficient case
+   (`is_stationary_free` and `has_decoupled_bands`); a lattice whose
+   orbitals are coupled by a hopping without displacement has `D = K`
+   while the condition declares it coupled, and has no Drude row
+   (section 6).
+2. *The output is always the `xx` component.* Both current vertices
+   are `J_x`: the key `axis` observes the longitudinal conductivity of
+   that component, not the off-diagonal `sigma_{x alpha}` in a field
+   along `alpha` (section 9).
+3. *The cluster rule of a pair listed twice.* `bond_array` checks
+   `i < j` and the range alone and `Cluster::new` does not reject a
+   repeated pair, so a repeated pair is a legal configuration;
+   `fill_block_with` assigns (the last hopping wins) where the lattice
+   `block` accumulates. The factor matrices follow the overwrite rule,
+   and the equivalence "a cluster is the lattice of its Gamma point"
+   holds for a term-by-term matched model alone (section 10).
+4. *The ladder diagrams lack the Hartree kernel.* The kernel of the
+   run has a term of the order `U` that the diagrams of the plan leave
+   out, and two insertions of it contribute at the order `U^2` like
+   the diagrams. Way 1 was split into (a) the diagrams alone, a
+   non-conserving subset with an error of the order `U`, and (b) the
+   term of order `K` complete, with an error of the order `K^2`
+   (section 11.4).
+5. *The one-shot mode of way 3.* The approximation reads the base
+   propagator alone (`src/driver/oneshot.rs`), so the derivative by
+   finite differences is not the Bethe-Salpeter equation closed on the
+   output `G`: way 3 is the conserving response in the
+   self-consistent mode alone (section 11.4).
+6. *The checks of ways 1 and 3 are not exact.* The comparison at
+   `U = 0` is a convergence check on the time grid (the start-up of
+   the solver couples several real times; the bubble integrates its
+   segments by the Gregory weights), and the free reference keeps its
+   Drude row in that limit alone (section 11.4).
+
+### 11.3 The stage
+
+*The model layer (IMPL-1).* `Lattice::velocity(k, a, at, x)` and
+`Lattice::curvature(k, a, at, x)` take the index `x` of the observed
+axis; `Lattice::has_decoupled_bands()` tells the lattices whose every
+hopping joins a site-orbital to itself; `Cluster::current_factor(x)`
+and `Cluster::curvature_factor(x)` build the matrices `E_x` and
+`D_x^2` with the rule of the Hamiltonian (the last hopping of a pair
+wins). `src/observables/lattice.rs` passes the first axis to the
+kinetic energies and the currents, which stay on the first axis.
+
+*The optical module (IMPL-2).* `src/observables/optical.rs`:
+`diamagnetic`, `bubble` and `response` take the axis of a lattice;
+`cluster_diamagnetic` and `cluster_bubble` are the real-space forms on
+the dense contour of a cluster (`Kernel::Cluster` next to
+`Kernel::Lattice`); the Drude functions of section 6:
+`drude_reference` (`K_d + sum c_j / Omega_j`), `abel_integral`
+(`I (eta, H)`), `abel_bounds` (the tail and the bias) and
+`drude_estimate` (the Gregory sum of the time grid). Re-exported from
+`observables/mod.rs`.
+
+*The configuration (IMPL-3).* `OpticalSpec { axes, drude }` on
+`ObservableSpec`, read by `read_optical`: `axis` an integer or an
+array (the first axis alone when absent on a lattice-type model; a
+required key on a cluster or a Kanamori table), `drude` a boolean
+(`false` by default); `supports` open to the cluster and the Kanamori
+table; `check_optical` in `src/config/typed.rs` (the axes below the
+dimension of the lattice or below the number of the Cartesian
+components of the key vectors; the key vector `r` on every hopping of
+a cluster); the summary lines
+`observables.optical_conductivity.axis` and `.drude`.
+
+*The run layer (IMPL-4).* `DrudeEstimate` and
+`RunReport::drude_estimates` (the lines `run.drude_estimate = T axis
+eta value half (unverified)`); `ObservableInput::cluster` (the cluster
+next to its `h_phys`); the writer takes the lattice or the cluster
+through the `Kernel` enum, writes the rows of every axis of the key
+and the Drude row for the stationary free lattice with decoupled bands
+alone; the three run layers wired (`src/run/cluster.rs`, `lattice.rs`,
+`holstein.rs`, `execute.rs`).
+
+*The acceptance cases (IMPL-5).* `tests/optical.rs`: S14-2 extended
+(the quenched ring: no Drude row, and with `drude = true` the estimate
+`0.4503386360` at `eta = 0.4` and `0.4338442564` at its half); S14-6
+(the free `4 x 4` square lattice with the axes `0` and `1`:
+`sigma_yy - sigma_xx` `1.9e-17`, `1.9e-16` under the exchange of the
+hoppings, against `3.1e-1` between the two responses of the
+anisotropic lattice; frozen at `1e-15`); S14-7 (the reference cell: no
+Drude row; the estimate `0.3503983969` at `eta = 0.8` and
+`0.1392395676` at its half, the analytic damped Abel integral
+`I (eta, T h)` of the cell to `4.908e-9`, the quadrature error, which
+the halving of the step reduces to `1.8e-10`; the halving moves the
+estimate by `4.7e-9` and `5.0e-10`; frozen at `1.5e-8`, `1.5e-8` and
+`1.5e-9`); S14-8 (the free dimer cluster against the reference cell
+of one k point: `5.6e-17` on the `64` rows; frozen at `1e-14`); S14-9
+(the key vector along `y` observed on the axis `1` against the key
+vector along `x` on the axis `0`: `0`, bit for bit); S14-10 (the f-sum
+of the file in the Hartree ring at `U = 1`: the one-sided integral
+`0.4950` against `K = 0.5369`, recorded). W3-1 of
+`tests/observables.rs` keeps its Drude row with the column of the
+axis. The golden `v2-optical-conductivity-lattice` was regenerated by
+its named writer for the column of the axis (257 lines; one file for
+both profiles, reproduced to `0`).
+
+The unit tests: `model::lattice::tests`
+(`velocity_and_curvature_take_the_axis`,
+`curvature_is_the_second_derivative`, `an_axis_out_of_range_panics`,
+`decoupled_bands`), `model::cluster::tests`
+(`current_factors_are_the_derivatives_of_the_hamiltonian`,
+`the_factors_follow_the_last_hopping`),
+`observables::optical::tests` (`abel_integral_stays_within_the_bounds`,
+`the_grid_sum_misses_a_mode`,
+`cluster_kernel_is_the_lattice_of_the_gamma_point`,
+`the_second_axis_of_the_square_lattice`),
+`run::observables::tests` (`the_reference_cell_has_no_drude_row`,
+`a_cluster_gives_the_rows_of_the_lattice_of_its_gamma_point`),
+`config::observables::tests::optical_keys_are_read`,
+`config::typed::tests::optical_axes_against_the_model` and
+`tests/cli.rs::optical_axis_diagnostics`.
+
+*The documents (IMPL-6).* README (the keys block, the report line, the
+row of the observable, the sentence on the first axis);
+`docs/theory/optical.md` (the checks aligned with the tests as built);
+`docs/theory/lattice.md`; `docs/acceptance/v4-contracts.md` section
+10; `docs/acceptance/v2-contracts.md` (three amendments in 9.1, 9.3
+and 9.4); `docs/acceptance/v2-optical.md` section 5;
+`docs/acceptance/v2-observables.md` (the row).
+
+*A finding on the way.* The estimate of `drude = true` is the damped
+Abel integral of the finite history. For the reference cell the hand
+value `I (eta, T h)` (`K = 0.9723793659867590`, `amp = -
+1.3508725878467762`, `Delta = 1.3892443989449805`) is
+`0.3503984017647612` at `eta = 0.8` and `0.1392395671650625` at its
+half, against the grid estimates `0.3503983968568026` and
+`0.1392395676353461`. The gap to the exact weight (`0` for the cell)
+is the truncation of the history and the finite damping, not the
+quadrature: the tail bound `0.62` and the bias bound `0.24` against
+the diamagnetic term `0.97`. That is why the estimate is labelled
+unverified and why no Drude weight is read from the time grid. The
+assertion against the analytic integral is part of S14-7.
+
+### 11.4 Deviations from the plan
+
+1. The vertex corrections (V11b) are delivered as the theory alone:
+   no `vertex` key and no golden `v4-optical-vertex-*`. The plan
+   allows "the theory conclusion and the Drude weight" when the
+   derivation shows the conserving vertex correction undefined for the
+   approximation; the derivation shows something else, that the
+   diagrams asked for are a non-conserving subset and that the
+   conserving response is a two-particle problem of the size of the
+   run. The choice is the decision D12.
+2. `axis` takes an integer or an array on every model (the plan: an
+   integer on a lattice, an array on a cluster). The key stays
+   required on a cluster and a Kanamori table.
+3. The checks of the cluster are S14-8 and S14-9, not the Lehmann peak
+   and weight of the dimer file the plan words: the file of the
+   cluster is the file of the reference cell to `5.6e-17`, and the
+   kernel of the cell is the two-level formula in the unit test
+   (`two_band_dimer_against_the_closed_form`), so the peak and the
+   weight are checked through it, on the whole file rather than on two
+   numbers.
+4. The f-sum under Hartree-Fock is recorded for the Hartree ring on
+   the lattice (S14-10), not for a cluster run.
+5. The report line carries the estimate at `eta / 2` (`half`), not the
+   change under the halving of the damping the plan words; the change
+   is their difference.
+6. The checks with the switch `vertex` of the plan (the same Drude row
+   with and without it; the response kernels compared as `U -> 0`) do
+   not exist: there is no `vertex` key (D12).
+7. Process: one slip of the todo rule in IMPL-1 (a read issued in the
+   same message as the two edits that fixed the test typos, before
+   the todo update). The order of principle 4 itself was kept. The
+   first version of the new unit tests had one compile error (a test
+   took `DenseMat::scale` for a function returning a matrix; it scales
+   in place) and three typos in their assertions (the element `(2, 3)`
+   taken for a hopping element, a basis of two components given to a
+   one-dimensional lattice, the sign of `v_y` on the square lattice);
+   the implementation passed from the first run.
+
+### 11.5 Gates of V11
+
+On `23141f0` plus the uncommitted changes of V11 (25 entries), against
+KadanoffBaym `9ba596d` (clean tree), on 2026-12-09: `cargo fmt
+--check` pass; `cargo clippy --all-targets -- -D warnings` pass;
+`cargo doc --no-deps` without warnings; quick profile 788 passed, 0
+failed, 30 ignored (02:50 to 03:00); release profile 788 passed, 0
+failed, 30 ignored (03:00 to 03:18); over 35 test targets. 770 + 18 =
+788: eight unit cases of the model and optical modules, two of the
+configuration, two of the run layer, five integration cases of
+`tests/optical.rs` and one case of `tests/cli.rs`. A first pass of the
+gates (02:04 to 02:45) gave the same figures before the extension of
+S14-2, which adds no case; the figures above are those of the final
+tree. During the first pass the machine was loaded by the other
+sessions of the owner (load average 31: a `cargo test --lib` of
+another repository at 842 % CPU), so that the gates took 13.5 and 25.8
+minutes there and 10.1 and 18.0 minutes on the final tree (load
+average 11); no stray process of Feynman. One golden file was
+regenerated (`v2-optical-conductivity-lattice`, one file for both
+profiles); no other golden was touched. The decision D12 is open
+(11.4, item 1).
+
+## 12. The scripts (V12)
+
+### 12.1 The survey
+
+`scripts/` held six loose crates, none in a workspace (G38). Five of
+them (`chain-2b-vs-kb`, `chain-gw-vs-kb`, `chain-tpp-vs-kb`,
+`lattice-bench`, `lattice-gw-vs-kb`) carried an identical, older copy
+of the helpers of the tests under `src/util/` (22 files: `cluster.rs`
+of 256 lines, `sigma.rs` of 417, `mod.rs`, and `lattice.rs` of 377 in
+the two lattice scripts; `input.rs` was the one file equal to
+`tests/util/input.rs`) while `tests/util` had grown to 483, 496, 851
+and 56 lines; `ed-vs-nqist` named `feynman` and nQIST by absolute
+paths. None of the five had compiled since V3 (`cargo check --locked`):
+the `Solver` literal of the copies missed `base`, `residual_stride`
+and `step_anderson` (the three chain scripts); `lattice.rs` called
+`hamiltonian` and `one_particle` without the spin (V9); `lattice-bench`
+passed the phonon frequency as a number where `Holstein::new` takes the
+couplings (V8); `lattice-gw-vs-kb` built `Pulse` without `axis` and
+`table` (V8). `ed-vs-nqist` compiled.
+
+The interface of `tests/util` that the scripts use (`Run::with_grid`,
+`solve`, `Solved::new`, `K`, `ZeroSelfEnergy`, `LatticeRun::with_grid`,
+`a_field`, `integ`, `ctx`, `greens`, `solver`) is unchanged, and its
+solver settings are those of the copies plus the three defaults;
+`Run::with_grid` takes the Peierls phase of the cluster, zero without a
+pulse.
+
+### 12.2 The baseline
+
+The scripts had not compiled since V3, so the outputs "before the
+reorganization" are those of the loose crates with the minimal fixes
+that make them compile (the `Solver` literal in the copies, the spin
+argument, the couplings of the frequency, the two fields of `Pulse`).
+With `--locked`, the four comparison scripts on `quick` and on
+`release` and `lattice-bench` on the fixed arguments `4 20 24 4 <hf,
+2b, tpp, tph, migdal, hh, gw> 1` (the `4 x 4` square lattice, 16 k
+points, one thread): 15 runs, all exit 0, 1 min 56 s; the stdout is
+kept under `/tmp/opencode/v12-before`.
+
+Today's numbers reproduce the table of
+`docs/acceptance/kb-comparison.md` in every entry, at the printed
+precision: the second Born `2.331e-15` / `2.420e-14` (quick) and
+`4.330e-15` / `1.599e-14` (release); the particle-particle ladder at
+`U = 2` `2.165e-15` / `2.612e-11` and `5.329e-15` / `1.424e-12`; the
+cluster GW at `U = 1` `1.988e-7` / `4.059e-2` and `3.327e-7` /
+`4.054e-2`, at `U = 2` `1.586e-6` / `2.408e-1` and `7.252e-6` /
+`2.405e-1`; the lattice GW at `U = V = 0` `4.713e-14`, `4.624e-14`,
+`1.527e-15` / `4.129e-15` and `5.029e-14`, `4.924e-14`, `2.054e-15` /
+`3.726e-15`; at `U = 1`, `V = 0.25` `2.037e-3`, `1.330e-3`, `6.605e-2`,
+`3.913e-4` / `3.720e-4` and `2.033e-3`, `1.330e-3`, `6.605e-2`,
+`9.903e-4` / `9.906e-4`; at `U = 2`, `V = 0.25` `2.731e-3`,
+`7.153e-3`, `9.884e-2`, `1.743e-3` / `1.656e-3` and `2.711e-3`,
+`7.185e-3`, `9.888e-2`, `2.415e-3` / `2.416e-3`. The changes of V3 to
+V11 did not move the comparisons at that precision; the table is
+unchanged.
+
+`lattice-bench` on the fixed arguments: `N (t_max)` `0.729162638814`
+(HF), `0.741804960017` (2B), `0.739074888251` (TPP), `0.746376738075`
+(TPH), `1.168368636603` (Migdal), `0.815709188527` (Hubbard-Holstein)
+and `0.742834467903` (GW); the solve took 0.991, 0.534, 1.646, 2.295,
+0.780, 1.715 and 2.261 s.
+
+### 12.3 The reorganization
+
+- `scripts/Cargo.toml`: the virtual workspace of the five scripts,
+  `resolver = "3"` (the edition 2024 of the members) and
+  `exclude = ["ed-vs-nqist"]`, with `scripts/Cargo.lock` (one lock
+  file for the five) and `scripts/.gitignore` (`/target`).
+- `Cargo.toml` of the root: `[workspace] exclude = ["scripts"]`, the
+  only change of the root manifest; the lock of the root is unchanged
+  and the root workspace keeps the single member `feynman`.
+- The five `src/main.rs` declare
+  `#[path = "../../../tests/util/mod.rs"] mod util;`; the 22 files of
+  the five copies and the five member `Cargo.lock` files are deleted.
+  The call sites needed no change. `chain-2b-vs-kb` takes the
+  crate-level `#![allow(dead_code, unused_imports)]` the other scripts
+  already had (its copy carried the allow inside the module).
+- `scripts/ed-vs-nqist/Cargo.toml` names `feynman` by `../..` and nQIST
+  by `../../../nQIST`; the crate stays outside the workspace and
+  compiles with `--locked` (its ten warnings are those of the external
+  package nQIST).
+- The two permanent fixes of the scripts: `lattice-bench` passes the
+  frequency as couplings, `lattice-gw-vs-kb` builds `Pulse` with
+  `axis: Vec::new()` and `table: None`.
+- README names the workspace; `docs/acceptance/kb-comparison.md` notes
+  it below its commands, its table unchanged.
+
+Measured: `cd scripts && cargo check --workspace` pass, 0 errors and 0
+warnings (66 warnings before the allow, all in `chain-2b-vs-kb`);
+`cargo fmt --all --check` in `scripts/` pass. The commands of the
+comparison table (`cd scripts/<script> && cargo run --release --
+<quick|release>`) are unchanged. The build directories `target/` of
+the six crates, ignored by git, are left in place; the workspace builds
+into `scripts/target/`.
+
+### 12.4 The verification
+
+The same 15 runs from the workspace (`--locked`, release): all exit 0,
+1 min 02 s. The stdout of the eight runs of the four comparison scripts
+is byte for byte that of the baseline (41, 43, 53, 55, 53, 55, 104 and
+106 lines, the output of the examples of KadanoffBaym included).
+`lattice-bench` gives the same output but the seconds: the iterations
+and `N (t_max)` are those of 12.2 in all seven cases; the solve took
+0.515, 0.774, 1.226, 1.763, 0.978, 1.307 and 1.701 s (the machine is
+shared; the times are recorded, not compared).
+
+### 12.5 Deviations from the plan
+
+1. "Before the reorganization" means the loose crates with the minimal
+   fixes of 12.2: the scripts did not compile on `23141f0`, so there
+   was no output to compare before the fixes. The fixes are limited to
+   what the API of the library asks; the deduplication itself changed
+   no digit.
+2. The plan asks to rewrite the call sites to the interface of
+   `tests/util`; none needed it.
+3. `scripts/Cargo.toml` sets `resolver = "3"`, which the plan does not
+   name (a virtual workspace defaults to the resolver 1 and warns for
+   members of the edition 2024).
+4. The five member `Cargo.lock` files are deleted, which the plan does
+   not mention: a workspace keeps one lock file, at its root.
+5. "The path of `feynman` becomes the relative `../../`": the five
+   members already had it; the absolute path was that of
+   `ed-vs-nqist`, which now has `../..` (and `../../../nQIST` for its
+   other dependency).
+6. Process: the first release gate of the stage was run by mistake
+   inside `scripts/` (the working directory of the command), so it
+   tested the workspace of the scripts (5 binaries, 0 tests) and not
+   the suite. The figures showed it; the run was discarded and the
+   gate was taken again at the root before any record was written. No
+   slip of the todo rule in the stage.
+
+### 12.6 Gates of V12
+
+On `23141f0` plus the uncommitted changes of V11 and V12 (65 entries),
+against KadanoffBaym `9ba596d` (clean tree), on 2026-12-09: `cargo fmt
+--check` pass; `cargo clippy --all-targets -- -D warnings` pass;
+`cargo doc --no-deps` without warnings; quick profile 788 passed, 0
+failed, 30 ignored (03:45 to 03:55); release profile 788 passed, 0
+failed, 30 ignored (03:57 to 04:18); over 35 test targets, the count
+of V11: the stage touches no test and no source of the library. In
+`scripts/`: `cargo check --workspace` pass without warnings and
+`cargo fmt --all --check` pass; the check of the scripts is the
+evidence of the stage and is not added to the four gates, as the plan
+says. No golden was touched. The decisions D11 and D12 remain open.
+
+## 13. Summary of v4 (V13)
+
+The thirteen stages of the plan closed on 2026-12-09. The record of
+each stage is its section above and section 10 of the plan file. The
+decisions for the owner are the table of 1.6: D11 and D12 are open, the
+ten others are taken.
+
+### 13.1 The stages
+
+| stage | delivered | gates, quick and release |
+|---|---|---|
+| V1 | 14 release golden standards, the error tables asserted, the three Matsubara solvers, `tests/scale.rs`, the slow test split | 657 / 0 / 27 |
+| V2 | the auxiliary VIE2 solved to convergence, the drift against `N^M`, the drives validated, the FDT failure reported, `spin_layout` removed | 665 / 0 / 27 |
+| V3 | `summary.txt` first, the diagnostics (the equation residual and the statistics), the `Sigma` outputs, `failure.txt`, the options of the command line | 675 / 0 / 27 |
+| V4 | `residual_stride`, three GreenSets instead of four, `step_anderson`, the momentum index table, the element-selective spectral transforms | 679 / 0 / 27 |
+| V5 | the measurements alone: the cost of re-spawning the threads, the imbalance of the static chunks, the profile of a run; the thread pool and the in-block parallelism not built (D5, D4) | 679 / 0 / 27 |
+| V6 | several probe steps, the orbital-resolved momentum spectra, `window_shape`, the Pade spectrum, the two-particle output | 705 / 0 / 28 |
+| V7 | the base point of the one-shot mode; the defect of the Migdal start-up fixed | 714 / 0 / 28 |
+| V8 | the driven phonon frequency, the table drive, the custom light field, the pair-specific `U'` and `J` | 739 / 0 / 28 |
+| V9 | the Zeeman field, every approximation spin-resolved, the rows per spin | 761 / 0 / 28 |
+| V10 | `tph-full` selectable (V10a); the multi-orbital FLEX and TOA (V10b) | 764 / 0 / 29, then 770 / 0 / 30 |
+| V11 | the optical conductivity on every axis and on a cluster, the Drude rule (G44), the unverified estimate; the theory of the vertex corrections alone (D12) | 788 / 0 / 30 |
+| V12 | the scripts in a workspace of their own, the helpers of `tests/util` shared | 788 / 0 / 30 |
+| V13 | README, `PLAN.md` section 2 and appendix C revised by the deliveries of v2 to v4, this summary | 788 / 0 / 30 |
+
+### 13.2 The files
+
+Against the baseline `e1daf09`, 196 tracked files changed, the goldens
+included and the three new untracked files of `scripts/` apart. New:
+the modules `src/driver/diagnostics.rs` (V3), `src/run/statistics.rs`
+(V3), `src/observables/pade.rs` (V6d) and `src/sigma/auxiliary.rs`
+(V6e); the suites `tests/scale.rs` (V1), `tests/two_particle.rs` (V6e),
+`tests/zeeman.rs` (V9) and `tests/multi_orbital.rs` (V10b); the example
+`configs/kanamori-tph-full.toml` (V10a); the error table
+`docs/acceptance/approximation-error/v4/zeeman/weak-coupling.txt` (V9);
+`docs/acceptance/v4-index.md`, `docs/acceptance/v4-contracts.md` and
+`docs/assessment/2026-12-07-capability-matrix-and-decisions.md`; with
+V12, uncommitted, `scripts/Cargo.toml`, `scripts/Cargo.lock` and
+`scripts/.gitignore`.
+
+Changed, by directory: `src/sigma` (26 files: the spin-resolved forms
+of V9, the Zeeman term, the base point of V7, the auxiliary blocks of
+V6e, the multi-orbital forms of V10b), the 31 files of `tests/`, the 15
+documents of `docs/theory/`, `src/run` (10), `src/observables` (9),
+`src/driver` (7), `src/config` (6), `src/model` (6), `tests/util` (4),
+`src/ed` (3), `src/app` and `src/greens.rs`; the scripts (the five
+`main.rs`; the 22 files of the copies and the five lock files removed);
+README, `PLAN.md` and `Cargo.toml`.
+
+### 13.3 The headline values
+
+One measurement per stage; the sections above hold the tables.
+
+- V2: the auxiliary solve of the Kanamori TPH, `4.2e-6` after the `12`
+  corrections of the library, is repeated until it meets `residual_tol`
+  (D2, D3).
+- V3: the equation residual of the second Born dimer at `nt = 24` is
+  `5.9e-13`, `1.0e-12` and `2.3e-14` at the steps 10, 20 and 24.
+- V4: the peak resident set size of lattice GW `8 x 8` falls from
+  381,776 kB to 340,108 kB; the propagation of Migdal from 4.33-4.69 s
+  to 3.60-4.17 s.
+- V5: re-spawning the threads costs 12-14 % of a lattice run with 4
+  threads and the static chunks 12-19 % more; 97.4 % of a run is
+  KadanoffBaym code.
+- V6: the Pade weights `1 - 6.4e-7` (the free dimer) and `1 - 5.5e-8`
+  (the Hubbard atom against the exact diagonalization); the zeroth
+  moment of a `chi` spectrum against its equal-time value `1.6e-15`.
+- V7: with `base = "hf"` the one-shot second Born differs from the
+  self-consistent solution from the third order in `G` (`3.007`) and
+  the fourth in `Sigma` (`4.001`).
+- V8: a driven phonon frequency reproduces the constant path to
+  `2.1e-15` in `G` (H21).
+- V9: the spin flip of the Hubbard model maps the rows of one spin onto
+  those of the other to `4.4e-16` on a cluster and `2.2e-16` on a
+  lattice (Z11).
+- V10: `tph-full` is the particle-hole T matrix of the cluster table
+  plus the second Born (the ratios `-0.0043` and `+1.0022`); the
+  multi-orbital cluster is its single-orbital image bit for bit (M1).
+- V11: the second axis of the square lattice `1.9e-17`; the Drude
+  estimate of the reference cell against its analytic integral
+  `4.908e-9`; the cluster against the lattice of its Gamma point
+  `5.6e-17`.
+- V12: the outputs of the scripts byte for byte those before the
+  reorganization; the table of `kb-comparison.md` reproduced.
+- V13: the example `kanamori-tph-full` by the steps of README, its
+  output under `/tmp`: `N^M = 2.0237663821`, the drifts `9.95e-9` and
+  `5.33e-8` on the quick preset and `1.95e-8` and `8.67e-9` on the
+  release preset, as the table of README says.
+
+### 13.4 The golden standards
+
+`tests/golden/` holds 48 files. Added in v4: the 14 release files of
+V1a (`p3-2b-chain-quench`, `p5-gw-chain-quench`, `p6-tpp-chain-quench`,
+`p6-tph-chain-quench`, `p7-2v-chain-quench`, `p8-kanamori-atom-quench`,
+`p9-2b-ring-quench`, `p11-tpp-ring-quench`, `p12-migdal-ring-quench`,
+`p13-oneshot-2b-ring-quench`, `v2-flex-dimer-quench`,
+`v2-toa-dimer-quench`, `v3-lattice-flex-ring-quench` and
+`v3-lattice-toa-ring-quench`, each `-release.txt`);
+`v4-two-particle-gw-dimer.txt` (V6e);
+`v4-kanamori-tph-full-atom-quench.txt` with its `-release.txt` (V10a);
+`v4-multi-orbital-flex-quench.txt` with its `-release.txt` (V10b).
+Regenerated for a changed column set: `v2-dos-ring`, `v2-ldos-ring`,
+`v2-tr-arpes-ring` and `v2-quasiparticle-ring` (V6), and
+`v2-optical-conductivity-lattice` (V11a). The others are unchanged.
+
+### 13.5 The acceptance of V13
+
+`cargo doc --no-deps` without warnings. The example added by v4,
+`configs/kanamori-tph-full.toml`, runs by the steps of README
+(`cargo build --release`; `./target/release/feynman kanamori
+configs/kanamori-tph-full.toml --threads 4`, then with `--profile
+release`; the output under `/tmp/opencode/v13-example`, outside the
+repository): exit code 0, the files of README and the numbers of 13.3;
+the release preset took 95 s against the 37.5 s of README (the machine
+was loaded, a load average of 12 to 17). The cleanup leaves no scratch
+file; the untracked files are the three of the scripts workspace.
+
+### 13.6 Deviations from the plan (V13)
+
+1. The row of the initial state in `PLAN.md` 2.1 is unchanged: v2 to
+   v4 did not change the initial state, and the sentence is still
+   accurate.
+2. README gained two items the list of the plan does not name: the v4
+   documents in its Documentation section and the v4 suites in its
+   Tests paragraph.
+3. The title of appendix C of `PLAN.md` (the minimal contract of P0, a
+   draft awaiting the owner) is left as it is; the introduction of the
+   appendix says how the keys of v2 to v4 are registered.
+4. Process: two slips of mine, both caught by the read-backs and
+   corrected. The new text of five rows of `PLAN.md` section 2 carried
+   the escape sequences as literal text (I had written the characters
+   that are not ASCII as escapes with a doubled backslash); the first
+   batch on README was rolled back as a unit because an anchor had a
+   space where the file has a line break. No slip of the todo rule.
+
+### 13.7 The gates of V13 and the state of the tree
+
+On `23141f0` plus the uncommitted changes of V11 to V13 (65 entries),
+against KadanoffBaym `9ba596d` (clean tree), on 2026-12-09, all at the
+repository root: `cargo fmt --check` pass; `cargo clippy --all-targets
+-- -D warnings` pass; `cargo doc --no-deps` without warnings; quick
+profile 788 passed, 0 failed, 30 ignored (04:44 to 04:56); release
+profile 788 passed, 0 failed, 30 ignored (04:57 to 05:16); over 35 test
+targets, the count of V11: V13 touches documents alone. In `scripts/`:
+`cargo check --workspace` pass without warnings and `cargo fmt --all
+--check` pass. The lock of the root is unchanged and no golden was
+touched in V13. Open for the owner: D11 and D12.

@@ -41,6 +41,16 @@ argument, `quick` or `release`):
 (cd scripts/lattice-gw-vs-kb && cargo run --release -- release)
 ```
 
+Since V12 of the v4 plan (2026-12-09) the four comparison scripts and
+`scripts/lattice-bench` form a workspace of their own
+(`scripts/Cargo.toml`, excluded from the package of the root) and take
+the helpers of `tests/util` through a `#[path]` module instead of a copy
+each. The commands above are unchanged, and the stdout of the eight runs
+was byte for byte that of the loose crates on the archived inputs
+(`docs/acceptance/v4-index.md`, section 12). The scripts had not
+compiled since V3; on that occasion the eight runs were taken again and
+reproduce the numbers of this table at the printed precision.
+
 Outcome: the equations, the discretization and the observables of the
 second Born and of the particle-particle ladder agree pointwise with the
 library on both parameter sets; the GW comparisons are documented

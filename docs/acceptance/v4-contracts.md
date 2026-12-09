@@ -333,8 +333,8 @@ Every diagnostic names `solver.base` and the line of the key:
   <= tmax`).
 - The Peierls phase uses the full dot product `A (t) r . axis` for a
   hopping with the key vector `r`; `A (t)` is the Gregory integral of the
-  pulse or of the samples. The current tables and the optical conductivity
-  keep the first Cartesian axis.
+  pulse or of the samples. The current tables keep the first Cartesian
+  axis (the optical conductivity takes every axis since V11, section 10).
 - A driven frequency obeys `Omega_q (t) = Omega_{-q} (t) > 0` at every
   time, the initial state included, and takes the phase-space path
   (`docs/theory/migdal.md`, section 3.1): the free phonon propagator is
@@ -523,3 +523,104 @@ described neither spin alone. Since V9h both files carry one row per spin:
 * The diagnostic `approximation "flex" is defined for single-orbital sites alone` is gone. The summary prints `approximation = flex` or `toa` for such a table; the keys are read as before (`u` and `onsite` with `sites * orbitals` entries on the cluster; on the lattice `orbitals` with the lists per site-orbital of the cell and the hopping terms `{ oi, oj, r, t }` between the site-orbitals of the cell, a basis of several single-orbital sites still taken and combinable with the orbitals).
 * The constructor of each approximation keeps its panic on a `V` bond or a Kanamori vertex (the library API); the configuration layer reports the bond first.
 * The acceptance: `tests/multi_orbital.rs`, M1 to M5 (`docs/acceptance/v4-index.md`, section 10, and the Status of the two theory sections): the isomorphism on the cluster, the rings of `N = 2, 3, 4` cells with two orbitals against the cluster, the conservation after a quench, the weak-coupling error against the exact diagonalization, and the golden standard `v4-multi-orbital-flex-quench`.
+
+## 10. The optical conductivity (V11)
+
+### 10.1 The keys
+
+* `[observables.optical_conductivity]` takes the Wigner parameters
+  (`t`, `window`, `nfft`, `omega_max`, `window_shape`: sections 1 and 3)
+  and two keys of its own.
+* `axis`: an integer or an array of integers, the observed Cartesian
+  components of the current. A lattice-type model takes the first axis
+  alone when the key is absent; on a cluster or a Kanamori table the key
+  is required and every hopping carries its key vector `r` (an atom
+  without hoppings has no current and takes any index).
+* `drude`: a boolean, `false` by default; `true` asks for the unverified
+  Drude estimates of the report (section 10.3).
+* The summary prints `observables.optical_conductivity.axis = <indices>`
+  when the key is not the first axis alone, and
+  `observables.optical_conductivity.drude = true` when the key is set.
+
+### 10.2 The columns
+
+`optical_conductivity.txt` is `# t axis omega ReSigma ImSigma`: one
+block of rows per axis of the key, in the order of the key, each the
+rows `omega > 0` within the cutoff of every probe step (the column set
+`t omega ReSigma ImSigma` with the axis inserted after `t`). The kernel
+is the `xx` component for every axis `x`, the response of the current
+along `x` to a vector potential along `x`
+(`docs/theory/optical.md`, section 9). The golden standard
+`v2-optical-conductivity-lattice` was regenerated for the column (257
+lines; `docs/acceptance/v2-optical.md`, section 5).
+
+### 10.3 The Drude row and the estimates
+
+* The Drude row (`omega = 0`, `ReSigma = 0`, `ImSigma = D = K`) is
+  written for the stationary free lattice whose bands are mutually
+  decoupled (`Lattice::is_stationary_free` and
+  `Lattice::has_decoupled_bands`): no on-site interaction, no bond, no
+  pulse and no drive, in a run without phonons, and every hopping joins a
+  site-orbital to itself. Every other run has the rows `omega > 0` of the
+  windowed kernel and asserts no Drude weight, the two-site reference
+  cell included (before V11 the run subtracted `K` from every stationary
+  free lattice: the finding G44).
+* With `drude = true` a run without a Drude row, a lattice or a cluster,
+  carries one report line per probe step `T` and axis,
+  `run.drude_estimate = T axis eta value half (unverified)`, with
+  `eta = 1 / (T h)`, `value = K (T) + Re sum_n g_n e^{ - eta tau_n }
+  chi^R (T, T - n)` and `half` the same at `eta / 2`
+  (`RunReport::drude_estimates`, `DrudeEstimate`). It is an estimate of
+  the time grid: no Drude weight is asserted from it and no row is
+  written (`docs/theory/optical.md`, section 6).
+
+### 10.4 The cluster
+
+The observable is open to a cluster and to a Kanamori table: the
+real-space kernel of `docs/theory/optical.md`, section 10, the total
+current of the cluster (no k sum, no weight), `J_x = E_x odot h` and
+`C_x = - D_x^2 odot h` on the physical one-particle Hamiltonian of the
+step, the Peierls phase included. The observable is the conductivity of
+the cluster as a whole.
+
+### 10.5 The diagnostics (the exit code 1)
+
+* `observables.optical_conductivity.axis: missing required key` on a
+  cluster or a Kanamori table.
+* `<model>.hopping.k: the observable `optical_conductivity` needs the
+  key vector `r` of the hopping` for a hopping of a cluster without `r`.
+* `observables.optical_conductivity.axis (line N): expected an integer
+  in 0..=d - 1, found x: the lattice has d dimension(s)`, or `the key
+  vectors of the hoppings have d Cartesian component(s)` on a cluster;
+  `axis.i` in the path when the key is an array.
+* `observables.optical_conductivity.axis (line N): expected at least
+  one axis` for an empty array; `drude (line N): expected boolean,
+  found <type>`; the key of another table is `unknown key`.
+
+### 10.6 The checks
+
+* The unit tests: `src/observables/optical.rs` (the Abel integral within
+  its bounds, the grid sum missing a mode, the cluster kernel against
+  the lattice of the Gamma point, the second axis of the square
+  lattice), `src/model/lattice.rs`
+  (`velocity_and_curvature_take_the_axis`,
+  `curvature_is_the_second_derivative`, `an_axis_out_of_range_panics`,
+  `decoupled_bands`), `src/model/cluster.rs`
+  (`current_factors_are_the_derivatives_of_the_hamiltonian`,
+  `the_factors_follow_the_last_hopping`), `src/run/observables.rs`
+  (`the_reference_cell_has_no_drude_row`,
+  `a_cluster_gives_the_rows_of_the_lattice_of_its_gamma_point`),
+  `src/config/observables.rs` (`optical_keys_are_read`),
+  `src/config/typed.rs` (`optical_axes_against_the_model`),
+  `tests/cli.rs` (`optical_axis_diagnostics`).
+* The integration cases `tests/optical.rs` S14-2 and S14-6 to S14-10 and
+  W3-1 of `tests/observables.rs` (`docs/acceptance/v2-optical.md`,
+  section 5): the quenched ring without a Drude row and with its
+  estimate (`0.450` and `0.434`), the second axis of the square lattice
+  (`1.9e-17`, `1.9e-16`), the reference cell without a Drude row and its
+  estimate (`0.350` and `0.139` against the exact `0`, the analytic
+  damped Abel integral to `4.9e-9`), the cluster against the lattice of
+  its Gamma point (`5.6e-17`), the key vector along `y` (`0`), the f-sum
+  of the Hartree ring (recorded).
+* The vertex corrections of `docs/theory/optical.md`, section 11, are
+  not delivered: the decision D12 of `docs/acceptance/v4-index.md`.
