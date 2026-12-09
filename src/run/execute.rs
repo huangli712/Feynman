@@ -90,6 +90,12 @@ pub struct RunReport {
     /// `run.drude_estimate` per estimate.
     pub drude_estimates: Vec<DrudeEstimate>,
 
+    /// The probe solves of the conserving optical response
+    /// (`response = "conserving"`): two per source step and axis; `0`
+    /// otherwise and for the stationary free reference, whose kernel is
+    /// the analytic constant.
+    pub probe_solves: usize,
+
     /// The rows of `double_occupancy_total.txt` when that observable is
     /// enabled: the steps with a uniform, non-zero `U`; `0` when `U = 0`
     /// at every step and no file is written (`None` otherwise).
@@ -125,6 +131,9 @@ impl Display for RunReport {
                 fmt_g17(e.value),
                 fmt_g17(e.half)
             )?;
+        }
+        if self.probe_solves > 0 {
+            writeln!(f, "run.optical_probe_solves = {}", self.probe_solves)?;
         }
         if let Some(s) = &self.statistics {
             writeln!(f, "run.time_matsubara = {:.3}", s.time_matsubara)?;

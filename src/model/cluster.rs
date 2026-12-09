@@ -59,6 +59,8 @@ use crate::model::lattice::Pulse;
 
 use crate::model::Coupling;
 use crate::model::lattice::{pulse_field, pulse_potential};
+use crate::model::potential_at;
+use crate::model::{Potential, Probe};
 
 use crate::greens::{SPIN, cluster_index};
 
@@ -618,13 +620,29 @@ impl Cluster {
     /// phase. This is the Hamiltonian of the kinetic-energy observable
     /// and of the bond currents.
     pub fn one_particle_in_field(&self, contour: &Contour, a_field: &[f64]) -> TimeFunction {
+        self.one_particle_in(contour, a_field, None)
+    }
+
+    /// [`Self::one_particle_in_field`] with the probe `probe`: its vector
+    /// potential adds the Peierls phase along its Cartesian axis
+    /// (`docs/theory/optical.md`, section 12.3); `None` is the phase of
+    /// the field alone.
+    pub fn one_particle_in(
+        &self,
+        contour: &Contour,
+        a_field: &[f64],
+        probe: Option<&Probe>,
+    ) -> TimeFunction {
         self.require_field_steps(contour, a_field);
+        self.require_probe_steps("one_particle_in", contour, probe);
         let d = self.n_spin_orbitals();
         let mut h = TimeFunction::zeros(contour.nt as usize, d, d);
         let dt = contour.tmax() / contour.nt as f64;
         for tstp in 0..=contour.nt {
-            let a = a_field.first().map_or(0.0, |_| a_field[tstp as usize + 1]);
-            self.fill_block(h.block_mut(tstp), tstp as f64 * dt, 0.0, a);
+            let potential = potential_at(a_field, tstp, probe);
+            self.fill_block_in(h.block_mut(tstp), 0.0, potential, |c| {
+                c.value(tstp as f64 * dt)
+            });
         }
         self.fill_block_initial(h.block_mut(MATSUBARA));
         h
@@ -649,11 +667,25 @@ impl Cluster {
         mu0: f64,
         a_field: &[f64],
     ) -> TimeFunction {
+        self.hamiltonian_in(contour, mu0, a_field, None)
+    }
+
+    /// [`Self::hamiltonian_in_field`] with the probe `probe`: the
+    /// one-particle Hamiltonian as the solvers receive it under the
+    /// Peierls phase of the field and of the probe
+    /// (`docs/theory/optical.md`, section 12.3).
+    pub fn hamiltonian_in(
+        &self,
+        contour: &Contour,
+        mu0: f64,
+        a_field: &[f64],
+        probe: Option<&Probe>,
+    ) -> TimeFunction {
         assert_eq!(
             self.mu.v0, mu0,
-            "Cluster::hamiltonian_in_field: mu(t) must start at the solver mu {mu0}"
+            "Cluster::hamiltonian_in: mu(t) must start at the solver mu {mu0}"
         );
-        let mut h = self.one_particle_in_field(contour, a_field);
+        let mut h = self.one_particle_in(contour, a_field, probe);
         let d = self.n_spin_orbitals();
         let dt = contour.tmax() / contour.nt as f64;
         for tstp in 0..=contour.nt {
@@ -663,6 +695,19 @@ impl Cluster {
             }
         }
         h
+    }
+
+    /// One block of the physical one-particle Hamiltonian at time `t`
+    /// under the potential `potential`, without a shift: the block of
+    /// [`Self::one_particle_in`] at the step `t / h`. The current matrix
+    /// of a probe solve is the factor of [`Self::current_factor`] times
+    /// this block element by element
+    /// (`observables::optical::cluster_current`).
+    pub fn block_in(&self, t: f64, potential: Potential) -> DenseMat {
+        let d = self.n_spin_orbitals();
+        let mut blk = vec![Complex::ZERO; d * d];
+        self.fill_block_in(&mut blk, 0.0, potential, |c| c.value(t));
+        DenseMat::from_slice(d, d, &blk)
     }
 
     /// Refuses a cluster with a Peierls pulse for the builder `name`.
@@ -681,28 +726,35 @@ impl Cluster {
         );
     }
 
-    /// One block of `hamiltonian_in_field` at time `t` with the diagonal
-    /// shift `-shift` and the vector potential `a`.
-    fn fill_block(&self, blk: &mut [Complex], t: f64, shift: f64, a: f64) {
-        self.fill_block_with(blk, shift, a, |c| c.value(t))
+    /// The history of the probe needs the KB steps `0..=nt + 1`.
+    fn require_probe_steps(&self, name: &str, contour: &Contour, probe: Option<&Probe>) {
+        if let Some(probe) = probe {
+            assert!(
+                probe.values.len() as i64 >= contour.nt + 2,
+                "Cluster::{name}: the probe needs the KB steps 0..=nt + 1"
+            );
+        }
     }
 
     /// One block of the initial Hamiltonian, every coupling at its initial
     /// value, no shift and no phase.
     fn fill_block_initial(&self, blk: &mut [Complex]) {
-        self.fill_block_with(blk, 0.0, 0.0, Coupling::initial)
+        self.fill_block_in(blk, 0.0, Potential::field(0.0), Coupling::initial)
     }
 
     /// One block from the values `at` takes of the couplings, with the
-    /// diagonal shift `-shift` and the Peierls phase of the vector
-    /// potential `a`: the element `h_ij` of the hopping whose key vector
-    /// `D_ij` points from `i` to `j` carries `exp(-i A . D_ij)`, `h_ji` the
-    /// conjugate.
-    fn fill_block_with(
+    /// diagonal shift `-shift` and the Peierls phase of the potential
+    /// `potential` (`model::Probe`): the element `h_ij` of the hopping
+    /// whose key vector `D_ij` points from `i` to `j` carries
+    /// `exp(-i [ a (axis_f . D_ij) + b D_ij,x ])`, `h_ji` the conjugate;
+    /// `a` is the vector potential along the direction `axis_f` of the
+    /// field and `b` the probe along the Cartesian axis `x`
+    /// (`docs/theory/optical.md`, section 12.3).
+    fn fill_block_in(
         &self,
         blk: &mut [Complex],
         shift: f64,
-        a: f64,
+        potential: Potential,
         at: impl Fn(&Coupling) -> f64,
     ) {
         let n = self.n_site_orbitals();
@@ -730,9 +782,16 @@ impl Cluster {
                         .filter(|(x, _)| **x != 0.0)
                         .map(|(x, d)| x * d)
                         .sum::<f64>();
-                    -a * along
+                    -potential.a * along
                 }
-                None => -a * key.first().copied().unwrap_or(0.0),
+                None => -potential.a * key.first().copied().unwrap_or(0.0),
+            };
+            // the probe is a second direction of the phase; without one
+            // the phase is the one of the model, bit for bit
+            let theta = if potential.b != 0.0 {
+                theta - potential.b * key.get(potential.axis).copied().unwrap_or(0.0)
+            } else {
+                theta
             };
             // the phase exp(-i A . D_ij) of h_ij, its conjugate on h_ji;
             // without a phase the block is the field-free one, bit for bit
@@ -1407,5 +1466,64 @@ mod tests {
         let contour = Contour::new(2, 8, 2, 2, 0.2, 5.0);
         let driven = dimer_with_key().with_field(Pulse::new(0.8, 0.0, 0.5, 0.3));
         let _ = driven.one_particle(&contour);
+    }
+
+    /// Case V14 (the model): the probe of the conserving response is a
+    /// second direction of the Peierls phase of a cluster. With the key
+    /// vector `D = (1, 2)` the element `h_ij` carries
+    /// `t exp(-i [ a D_x + b D_y ])`, `h_ji` the conjugate, on both spins;
+    /// without a probe the blocks and the histories are those of the field
+    /// alone, bit for bit, and with one the history carries it step by
+    /// step.
+    #[test]
+    fn the_probe_is_a_second_direction_of_the_phase() {
+        let cluster = Cluster::new(
+            2,
+            1,
+            vec![Coupling::constant(0.0); 2],
+            vec![(0, 1, Coupling::constant(1.0))],
+            vec![Coupling::constant(0.0); 2],
+            vec![],
+            Coupling::constant(0.0),
+        )
+        .unwrap()
+        .with_bond_vectors(vec![vec![1.0, 2.0]])
+        .unwrap();
+        let (a, b) = (0.11, 0.23);
+        let phase = |theta: f64| Complex::new(theta.cos(), theta.sin());
+        let field = cluster.block_in(0.3, Potential::field(a));
+        let probe = cluster.block_in(0.3, Potential { a, b, axis: 1 });
+        let expected = phase(-(a * 1.0 + b * 2.0));
+        for s in 0..2 {
+            assert_eq!(field.get(s, 2 + s), phase(-a));
+            assert_eq!(probe.get(s, 2 + s), expected);
+            assert_eq!(probe.get(2 + s, s), expected.conj());
+        }
+        let none = cluster.block_in(0.3, Potential { a, b: 0.0, axis: 1 });
+        for i in 0..4 {
+            for j in 0..4 {
+                assert_eq!(none.get(i, j), field.get(i, j));
+            }
+        }
+        // the histories on the grid
+        let contour = Contour::new(2, 8, 2, 2, 0.2, 5.0);
+        let a_field: Vec<f64> = vec![0.0, 0.05, 0.1, 0.15];
+        let history = Probe::step(1, 1, b, 2);
+        let bare = cluster.hamiltonian_in_field(&contour, 0.0, &a_field);
+        let alone = cluster.hamiltonian_in(&contour, 0.0, &a_field, None);
+        let driven = cluster.hamiltonian_in(&contour, 0.0, &a_field, Some(&history));
+        let free = cluster.one_particle_in(&contour, &[], Some(&history));
+        for tstp in 0..=2 {
+            assert_eq!(alone.block(tstp), bare.block(tstp));
+            let expected = cluster.block_in(
+                tstp as f64 * 0.1,
+                potential_at(&a_field, tstp, Some(&history)),
+            );
+            assert_eq!(driven.block(tstp), expected.raw());
+            let expected =
+                cluster.block_in(tstp as f64 * 0.1, potential_at(&[], tstp, Some(&history)));
+            assert_eq!(free.block(tstp), expected.raw());
+        }
+        assert_eq!(driven.block(MATSUBARA), bare.block(MATSUBARA));
     }
 }

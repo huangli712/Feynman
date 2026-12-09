@@ -27,8 +27,9 @@ use crate::observables::{occupation, potential_energy, total_kinetic_energy};
 use crate::run::approximation::LatticeApproximation;
 use crate::run::execute::{base, drive, one_shot, solve_base};
 use crate::run::grid::LatticeGrid;
-use crate::run::observables::write_all;
+use crate::run::observables::{write_all, write_probed};
 use crate::run::output::{components, failure, prepare_dir, summary, table};
+use crate::run::probe;
 
 /// The equilibrium particle number per cell of the Matsubara slot.
 fn matsubara_number(lattice: &Lattice, g: &GreenSet) -> f64 {
@@ -208,6 +209,35 @@ pub(super) fn run(
         dt,
         dtau,
     )?);
+    // the conserving optical response: its probe solves come after every
+    // other output, with the base point, the self-energy, its series and
+    // the approximation of the run released (`docs/theory/optical.md`,
+    // section 12.2)
+    let mut probe_solves = 0;
+    if probe::conserving(&config.observables).is_some() {
+        drop(g0);
+        drop(sigma);
+        drop(approx);
+        drop(sigma_h_series);
+        let (kernels, solves) = probe::lattice(
+            &config.observables,
+            &grid,
+            &config.solver,
+            &g,
+            &spec.approximation,
+        )?;
+        probe_solves = solves;
+        // the stationary free reference with decoupled bands takes the
+        // analytic kernel and keeps its Drude row
+        let certified = lattice.is_stationary_free() && lattice.has_decoupled_bands();
+        files.extend(write_probed(
+            &dir,
+            &config.observables,
+            &kernels,
+            dt,
+            certified,
+        )?);
+    }
     Ok(RunReport {
         files,
         n_matsubara: n_m,
@@ -216,6 +246,7 @@ pub(super) fn run(
         drift_e: drift(&etot, 0, norm),
         fdt_failed,
         drude_estimates,
+        probe_solves,
         double_occupancy_total_rows,
         statistics: diagnostics.on.then_some(statistics),
     })

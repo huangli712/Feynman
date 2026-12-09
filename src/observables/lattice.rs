@@ -32,7 +32,7 @@ use kadanoffbaym::types::MATSUBARA;
 use kadanoffbaym::observables::{correlation_energy, density_matrix};
 
 use crate::greens::{GreenSet, KPointIdx};
-use crate::model::{Coupling, Lattice};
+use crate::model::{Coupling, Lattice, Potential};
 
 use crate::greens::SPIN;
 
@@ -229,14 +229,28 @@ pub fn potential_energy(
 /// `j = sum_{k sigma} w_k Re Tr[v_k rho_{k sigma}]`, with the velocity
 /// block at the vector potential `a` and the hopping of the step.
 pub fn current(tstp: i64, lattice: &Lattice, g: &GreenSet, a: f64, h: f64) -> f64 {
+    current_along(tstp, lattice, g, Potential::field(a), h)
+}
+
+/// [`current`] under the potential `potential`, along its axis: the
+/// velocity block at `k - a e_alpha - b e_x` with the hopping of the
+/// step, the current of a probe solve of the conserving response
+/// (`docs/theory/optical.md`, section 12.3).
+pub fn current_along(
+    tstp: i64,
+    lattice: &Lattice,
+    g: &GreenSet,
+    potential: Potential,
+    h: f64,
+) -> f64 {
     let mut j = 0.0;
     for k in 0..lattice.nk() {
         let kv = lattice.k_point(KPointIdx(k));
         let v = if tstp == MATSUBARA {
-            lattice.velocity(&kv, a, 0, Coupling::initial)
+            lattice.velocity_in(&kv, potential, Coupling::initial)
         } else {
             let t = tstp as f64 * h;
-            lattice.velocity(&kv, a, 0, |c| c.value(t))
+            lattice.velocity_in(&kv, potential, |c| c.value(t))
         };
         for spin in 0..SPIN {
             let rho = density_matrix(g.get(KPointIdx(k), spin), tstp);

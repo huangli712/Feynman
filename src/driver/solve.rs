@@ -235,27 +235,53 @@ pub fn solve_with_sigma_diagnostics(
     diagnostics: Diagnostics,
     log: &mut impl FnMut(&LogEvent),
 ) -> Result<(), DriverError> {
+    let (layout, nk) = (g.layout(), g.n_points());
+    let mut h_eff = HamiltonianSet::new(ctx.contour, layout, nk, Complex::ZERO);
+    matsubara_stage(approx, ctx, g, sigma, &mut h_eff, log)?;
+    real_time_stage(
+        approx,
+        ctx,
+        g,
+        sigma,
+        &mut h_eff,
+        diagnostics,
+        ctx.contour.nt,
+        log,
+    )
+}
+
+/// Stage 1, the Matsubara loop: the linear mixing, accelerated by the
+/// memory of the solver, closed by the nonlinear residual of the accepted
+/// iterate. On exit `sigma` holds the Matsubara self-energy of the
+/// accepted iterate, the Matsubara slot of `h_eff` the one-particle
+/// Hamiltonian with the term the approximation adds there, and the
+/// approximation is reset: the state [`real_time_stage`] starts from.
+pub fn matsubara_stage(
+    approx: &mut dyn SelfEnergy,
+    ctx: &SolverContext,
+    g: &mut GreenSet,
+    sigma: &mut GreenSet,
+    h_eff: &mut HamiltonianSet,
+    log: &mut impl FnMut(&LogEvent),
+) -> Result<(), DriverError> {
     let s = ctx.solver;
     let k = s.order;
-    let (nt, beta, mu, hstep) = (ctx.contour.nt, ctx.contour.beta, ctx.mu, ctx.hstep());
-    let (layout, nk) = (g.layout(), g.n_points());
+    let (beta, mu) = (ctx.contour.beta, ctx.mu);
     // the buffer of the previous iterate doubles as the copy of the
-    // residual checks once a stage has converged
+    // residual checks once the stage has converged
     let mut g_old = sigma.clone();
-    let mut h_eff = HamiltonianSet::new(ctx.contour, layout, nk, Complex::ZERO);
     let method = ctx.method();
-    let (threads, n_blocks) = (s.threads, g.as_slice().len());
+    let threads = s.threads;
     let mut err = f64::NAN;
-    let mut residual;
     let mut converged;
 
-    // --- 1. the Matsubara loop: the linear mixing, accelerated ---
+    // the linear mixing, accelerated
     let mut accelerator = Anderson::new(s.anderson.max(0) as usize);
     converged = false;
     for iter in 0..s.mats_max_iter {
-        copy_hamiltonian_at(&mut h_eff, ctx.h, MATSUBARA..=MATSUBARA);
+        copy_hamiltonian_at(h_eff, ctx.h, MATSUBARA..=MATSUBARA);
         approx
-            .matsubara(ctx, g, sigma, &mut h_eff)
+            .matsubara(ctx, g, sigma, h_eff)
             .map_err(inner(Stage::Matsubara, KB_MATSUBARA))?;
         let (ss, hs) = (sigma.as_slice(), h_eff.as_slice());
         for_chunks(threads, g.as_mut_slice(), |start, chunk| {
@@ -311,9 +337,9 @@ pub fn solve_with_sigma_diagnostics(
         });
     }
     // the nonlinear residual of the accepted iterate
-    copy_hamiltonian_at(&mut h_eff, ctx.h, MATSUBARA..=MATSUBARA);
+    copy_hamiltonian_at(h_eff, ctx.h, MATSUBARA..=MATSUBARA);
     approx
-        .matsubara(ctx, g, sigma, &mut h_eff)
+        .matsubara(ctx, g, sigma, h_eff)
         .map_err(inner(Stage::Matsubara, KB_MATSUBARA))?;
     let (gs, ss, hs) = (g.as_slice(), sigma.as_slice(), h_eff.as_slice());
     for_chunks(threads, g_old.as_mut_slice(), |start, chunk| {
@@ -333,7 +359,7 @@ pub fn solve_with_sigma_diagnostics(
             );
         }
     });
-    residual = distance_at(&g_old, g, MATSUBARA);
+    let residual = distance_at(&g_old, g, MATSUBARA);
     log(&residual_event(
         Stage::Matsubara,
         KB_MATSUBARA,
@@ -350,11 +376,43 @@ pub fn solve_with_sigma_diagnostics(
         });
     }
     approx.reset();
+    Ok(())
+}
+
+/// Stages 2 and 3, the real-time stages: the start-up block, initialized
+/// from the Matsubara component of `g`, and the propagation, up to the
+/// library step `t_end` (`ctx.contour.nt` for the whole grid). Every
+/// iteration and every residual is reported through `log`, and under the
+/// diagnostics also the equation residual of every tenth propagation
+/// step and of the last one. The stages start from the state
+/// [`matsubara_stage`] leaves, or from [`prime_matsubara`].
+#[allow(clippy::too_many_arguments)]
+pub fn real_time_stage(
+    approx: &mut dyn SelfEnergy,
+    ctx: &SolverContext,
+    g: &mut GreenSet,
+    sigma: &mut GreenSet,
+    h_eff: &mut HamiltonianSet,
+    diagnostics: Diagnostics,
+    t_end: i64,
+    log: &mut impl FnMut(&LogEvent),
+) -> Result<(), DriverError> {
+    let s = ctx.solver;
+    let k = s.order;
+    let (beta, mu, hstep) = (ctx.contour.beta, ctx.mu, ctx.hstep());
+    let n_blocks = g.as_slice().len();
+    let threads = s.threads;
+    let mut err = f64::NAN;
+    let mut residual;
+    let mut converged;
+    // the buffer of the previous iterate doubles as the copy of the
+    // residual checks once a stage has converged
+    let mut g_old = sigma.clone();
 
     // --- 2. the start-up block: initialized from the Matsubara result ---
     let kb_start = k + 1;
     // from_mat_k needs nt larger than its argument
-    let initialized = if nt > k { k } else { k - 1 };
+    let initialized = if ctx.contour.nt > k { k } else { k - 1 };
     for_chunks(threads, g.as_mut_slice(), |_, chunk| {
         for gb in chunk {
             from_mat_k(gb, initialized);
@@ -365,9 +423,9 @@ pub fn solve_with_sigma_diagnostics(
         for n in 0..=k {
             copy_at(&mut g_old, g, n);
         }
-        copy_hamiltonian_at(&mut h_eff, ctx.h, 0..=k);
+        copy_hamiltonian_at(h_eff, ctx.h, 0..=k);
         approx
-            .start(ctx, g, sigma, &mut h_eff)
+            .start(ctx, g, sigma, h_eff)
             .map_err(inner(Stage::Start, kb_start))?;
         let (ss, hs) = (sigma.as_slice(), h_eff.as_slice());
         for_chunks(threads, g.as_mut_slice(), |start, chunk| {
@@ -397,9 +455,9 @@ pub fn solve_with_sigma_diagnostics(
             err,
         });
     }
-    copy_hamiltonian_at(&mut h_eff, ctx.h, 0..=k);
+    copy_hamiltonian_at(h_eff, ctx.h, 0..=k);
     approx
-        .start(ctx, g, sigma, &mut h_eff)
+        .start(ctx, g, sigma, h_eff)
         .map_err(inner(Stage::Start, kb_start))?;
     let (gs, ss, hs) = (g.as_slice(), sigma.as_slice(), h_eff.as_slice());
     for_chunks(threads, g_old.as_mut_slice(), |start, chunk| {
@@ -430,7 +488,7 @@ pub fn solve_with_sigma_diagnostics(
     let mut workspaces: Vec<DysonWorkspace> = (0..n_blocks)
         .map(|_| DysonWorkspace::new(k, first.size1, first.ntau))
         .collect();
-    for kb in (k + 2)..=(nt + 1) {
+    for kb in (k + 2)..=(t_end + 1) {
         let tstp = library_step(kb);
         let t = ctx.contour.time(tstp);
         for_chunks(threads, g.as_mut_slice(), |_, chunk| {
@@ -453,9 +511,9 @@ pub fn solve_with_sigma_diagnostics(
         converged = false;
         for iter in 0..s.step_max_iter {
             copy_at(&mut g_old, g, tstp);
-            copy_hamiltonian_at(&mut h_eff, ctx.h, tstp..=tstp);
+            copy_hamiltonian_at(h_eff, ctx.h, tstp..=tstp);
             approx
-                .step(ctx, tstp, g, sigma, &mut h_eff)
+                .step(ctx, tstp, g, sigma, h_eff)
                 .map_err(inner(Stage::Propagate, kb))?;
             let (ss, hs) = (sigma.as_slice(), h_eff.as_slice());
             for_chunks_zip(
@@ -511,11 +569,11 @@ pub fn solve_with_sigma_diagnostics(
         // self-energy of the step is evaluated for the equation residual
         // of the diagnostics as well
         let checked = s.residual_stride > 0 && (tstp - (k + 1)) % s.residual_stride == 0;
-        let probed = diagnostics.on && (tstp % RESIDUAL_STEP == 0 || tstp == nt);
+        let probed = diagnostics.on && (tstp % RESIDUAL_STEP == 0 || tstp == t_end);
         if checked || probed {
-            copy_hamiltonian_at(&mut h_eff, ctx.h, tstp..=tstp);
+            copy_hamiltonian_at(h_eff, ctx.h, tstp..=tstp);
             approx
-                .step(ctx, tstp, g, sigma, &mut h_eff)
+                .step(ctx, tstp, g, sigma, h_eff)
                 .map_err(inner(Stage::Propagate, kb))?;
         }
         if checked {
@@ -559,9 +617,34 @@ pub fn solve_with_sigma_diagnostics(
                 kb,
                 tstp,
                 t,
-                equation_residual(ctx, Rows::Step(tstp), g, sigma, &h_eff),
+                equation_residual(ctx, Rows::Step(tstp), g, sigma, h_eff),
             ));
         }
     }
     Ok(())
+}
+
+/// Primes a fresh approximation for the real-time stages started from a
+/// solved Matsubara component: the state [`matsubara_stage`] leaves on
+/// its accepted iterate, namely one evaluation of the Matsubara
+/// self-energy of `g` into `sigma` and of the term the approximation
+/// adds to the Matsubara slot of the one-particle Hamiltonian of `ctx`,
+/// followed by the reset the driver performs after the stage. Returns
+/// that Hamiltonian set, the `h_eff` the real-time stages take. The
+/// real-time parts of `g` and `sigma` are those of a fresh set, as after
+/// stage 1 (`docs/theory/optical.md`, section 12.2).
+pub fn prime_matsubara(
+    approx: &mut dyn SelfEnergy,
+    ctx: &SolverContext,
+    g: &mut GreenSet,
+    sigma: &mut GreenSet,
+) -> Result<HamiltonianSet, DriverError> {
+    let (layout, nk) = (g.layout(), g.n_points());
+    let mut h_eff = HamiltonianSet::new(ctx.contour, layout, nk, Complex::ZERO);
+    copy_hamiltonian_at(&mut h_eff, ctx.h, MATSUBARA..=MATSUBARA);
+    approx
+        .matsubara(ctx, g, sigma, &mut h_eff)
+        .map_err(inner(Stage::Matsubara, KB_MATSUBARA))?;
+    approx.reset();
+    Ok(h_eff)
 }

@@ -36,7 +36,8 @@ use kadanoffbaym::weights::Integrator;
 use kadanoffbaym::types::MATSUBARA;
 
 use crate::greens::{KPointIdx, MomentumGrid};
-use crate::model::Coupling;
+use crate::model::potential_at;
+use crate::model::{Coupling, Potential, Probe};
 
 /// One hopping term or one non-local density-density bond: the
 /// site-orbital `a` of the cell `0`, the site-orbital `b` of the cell
@@ -681,6 +682,21 @@ impl Lattice {
         shift: f64,
         at: impl Fn(&Coupling) -> f64,
     ) -> DenseMat {
+        self.block_in(k, spin, Potential::field(a), shift, at)
+    }
+
+    /// [`Self::block`] under the potential `potential`: the vector
+    /// potential `a` along the direction of the field and `b` along the
+    /// Cartesian axis of the probe (`docs/theory/optical.md`, section
+    /// 12.3).
+    pub fn block_in(
+        &self,
+        k: &[f64],
+        spin: usize,
+        potential: Potential,
+        shift: f64,
+        at: impl Fn(&Coupling) -> f64,
+    ) -> DenseMat {
         let s = self.n_site_orbitals();
         let sign = 2.0 * spin as f64 - 1.0;
         let mut h = DenseMat::zeros(s);
@@ -690,7 +706,7 @@ impl Lattice {
         }
         for term in &self.hopping {
             let x = self
-                .phase(k, a, &self.displacement(term))
+                .phase_in(k, potential, &self.displacement(term))
                 .scale(at(&term.c));
             h.set(term.a, term.b, h.get(term.a, term.b) + x);
             h.set(term.b, term.a, h.get(term.b, term.a) + x.conj());
@@ -711,15 +727,27 @@ impl Lattice {
         axis: usize,
         at: impl Fn(&Coupling) -> f64,
     ) -> DenseMat {
+        self.velocity_in(k, Potential { a, b: 0.0, axis }, at)
+    }
+
+    /// [`Self::velocity`] under the potential `potential`, along its axis:
+    /// the band velocity at `k - a e_alpha - b e_x`.
+    pub fn velocity_in(
+        &self,
+        k: &[f64],
+        potential: Potential,
+        at: impl Fn(&Coupling) -> f64,
+    ) -> DenseMat {
         let s = self.n_site_orbitals();
+        let axis = potential.axis;
         assert!(
             axis < self.dim(),
-            "Lattice::velocity: the axis {axis} is out of range"
+            "Lattice::velocity_in: the axis {axis} is out of range"
         );
         let mut v = DenseMat::zeros(s);
         for term in &self.hopping {
             let d = self.displacement(term);
-            let x = Complex::new(0.0, d[axis]) * self.phase(k, a, &d).scale(at(&term.c));
+            let x = Complex::new(0.0, d[axis]) * self.phase_in(k, potential, &d).scale(at(&term.c));
             v.set(term.a, term.b, v.get(term.a, term.b) + x);
             v.set(term.b, term.a, v.get(term.b, term.a) + x.conj());
         }
@@ -740,15 +768,27 @@ impl Lattice {
         axis: usize,
         at: impl Fn(&Coupling) -> f64,
     ) -> DenseMat {
+        self.curvature_in(k, Potential { a, b: 0.0, axis }, at)
+    }
+
+    /// [`Self::curvature`] under the potential `potential`, along its
+    /// axis: the band curvature at `k - a e_alpha - b e_x`.
+    pub fn curvature_in(
+        &self,
+        k: &[f64],
+        potential: Potential,
+        at: impl Fn(&Coupling) -> f64,
+    ) -> DenseMat {
         let s = self.n_site_orbitals();
+        let axis = potential.axis;
         assert!(
             axis < self.dim(),
-            "Lattice::curvature: the axis {axis} is out of range"
+            "Lattice::curvature_in: the axis {axis} is out of range"
         );
         let mut c = DenseMat::zeros(s);
         for term in &self.hopping {
             let d = self.displacement(term);
-            let x = (-d[axis] * d[axis]) * self.phase(k, a, &d).scale(at(&term.c));
+            let x = (-d[axis] * d[axis]) * self.phase_in(k, potential, &d).scale(at(&term.c));
             c.set(term.a, term.b, c.get(term.a, term.b) + x);
             c.set(term.b, term.a, c.get(term.b, term.a) + x.conj());
         }
@@ -784,6 +824,22 @@ impl Lattice {
         mu0: f64,
         a_field: &[f64],
     ) -> TimeFunction {
+        self.hamiltonian_in(k, spin, contour, mu0, a_field, None)
+    }
+
+    /// [`Self::hamiltonian`] with the probe `probe`: its vector potential
+    /// adds the Peierls phase along its Cartesian axis
+    /// (`docs/theory/optical.md`, section 12.3); `None` is the phase of
+    /// the field alone.
+    pub fn hamiltonian_in(
+        &self,
+        k: KPointIdx,
+        spin: usize,
+        contour: &Contour,
+        mu0: f64,
+        a_field: &[f64],
+        probe: Option<&Probe>,
+    ) -> TimeFunction {
         assert_eq!(
             self.mu.v0, mu0,
             "Lattice::hamiltonian: mu(t) must start at the solver mu {mu0}"
@@ -792,6 +848,12 @@ impl Lattice {
             a_field.len() as i64 >= contour.nt + 2,
             "Lattice::hamiltonian: a_field needs the KB steps 0..=nt + 1"
         );
+        if let Some(probe) = probe {
+            assert!(
+                probe.values.len() as i64 >= contour.nt + 2,
+                "Lattice::hamiltonian_in: the probe needs the KB steps 0..=nt + 1"
+            );
+        }
         let s = self.n_site_orbitals();
         let kv = self.k_point(k);
         let dt = contour.tmax() / contour.nt as f64;
@@ -799,7 +861,9 @@ impl Lattice {
         for tstp in 0..=contour.nt {
             let t = tstp as f64 * dt;
             let shift = self.mu.value(t) - mu0;
-            let b = self.block(&kv, spin, a_field[tstp as usize + 1], shift, |c| c.value(t));
+            let b = self.block_in(&kv, spin, potential_at(a_field, tstp, probe), shift, |c| {
+                c.value(t)
+            });
             h.block_mut(tstp).copy_from_slice(b.raw());
         }
         let b = self.block(&kv, spin, 0.0, 0.0, Coupling::initial);
@@ -831,10 +895,12 @@ impl Lattice {
         v
     }
 
-    /// The phase `exp(i (k - A axis) . d)` of a displacement: the vector
-    /// potential `a` along the direction `axis` of the field (the first
-    /// axis without a field).
-    fn phase(&self, k: &[f64], a: f64, d: &[f64]) -> Complex {
+    /// The phase `exp(i (k . d - a (axis_f . d) - b d_x))` of a displacement
+    /// under the potential `potential`: the vector potential `a` along
+    /// the direction `axis_f` of the field (the first axis without a
+    /// field) and `b` along the Cartesian axis of the probe
+    /// (`docs/theory/optical.md`, section 12.3).
+    fn phase_in(&self, k: &[f64], potential: Potential, d: &[f64]) -> Complex {
         // the zero components of the direction are skipped: the first
         // axis is the phase `a * d[0]` bit for bit
         let along = |axis: &[f64]| {
@@ -848,7 +914,12 @@ impl Lattice {
             Some(pulse) => along(&pulse.axis),
             None => d[0],
         };
-        let theta = k.iter().zip(d).map(|(ki, di)| ki * di).sum::<f64>() - a * shift;
+        let mut theta = k.iter().zip(d).map(|(ki, di)| ki * di).sum::<f64>() - potential.a * shift;
+        // the probe is a second direction of the phase; without one the
+        // phase is the one of the model, bit for bit
+        if potential.b != 0.0 {
+            theta -= potential.b * d[potential.axis];
+        }
         Complex::new(theta.cos(), theta.sin())
     }
 }
@@ -1449,5 +1520,132 @@ mod tests {
         let a = lattice.vector_potential(4, 40, 0.05);
         assert!(a.iter().any(|&x| x != 0.0));
         assert_eq!(a.len(), 42);
+    }
+
+    /// The square lattice of the hopping `t` along both axes, one orbital
+    /// per cell.
+    fn square(t: f64) -> Lattice {
+        Lattice::new(
+            vec![4, 4],
+            vec![vec![1.0, 0.0], vec![0.0, 1.0]],
+            vec![vec![0.0, 0.0]],
+            1,
+            vec![Coupling::constant(0.0)],
+            vec![
+                Term {
+                    a: 0,
+                    b: 0,
+                    r: vec![1, 0],
+                    c: Coupling::constant(t),
+                },
+                Term {
+                    a: 0,
+                    b: 0,
+                    r: vec![0, 1],
+                    c: Coupling::constant(t),
+                },
+            ],
+            vec![Coupling::constant(0.0)],
+            vec![],
+            Coupling::constant(0.0),
+        )
+        .unwrap()
+    }
+
+    /// Whether two square blocks are equal element by element.
+    fn same(a: &DenseMat, b: &DenseMat) -> bool {
+        (0..a.nrows()).all(|i| (0..a.nrows()).all(|j| a.get(i, j) == b.get(i, j)))
+    }
+
+    /// `c (a - b)` element by element.
+    fn difference(a: &DenseMat, b: &DenseMat, c: f64) -> DenseMat {
+        let mut out = DenseMat::zeros(a.nrows());
+        for i in 0..a.nrows() {
+            for j in 0..a.nrows() {
+                out.set(i, j, (a.get(i, j) - b.get(i, j)).scale(c));
+            }
+        }
+        out
+    }
+
+    /// The largest modulus of the entries of a square block.
+    fn largest(a: &DenseMat) -> f64 {
+        (0..a.nrows())
+            .flat_map(|i| (0..a.nrows()).map(move |j| (i, j)))
+            .map(|(i, j)| {
+                let z = a.get(i, j);
+                (z.re * z.re + z.im * z.im).sqrt()
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// Case V14 (the model): the probe of the conserving response is a
+    /// second direction of the Peierls phase. A probe `b` along the
+    /// Cartesian axis `x` shifts the momentum by `b` along `x`,
+    /// `h (k; a, b e_x) = h (k - b e_x; a)`; the velocity and the curvature
+    /// under the probe are the derivatives of the block with respect to
+    /// `k_x` there. Without a probe the block, the velocity, the curvature
+    /// and the history of the Hamiltonian are those of the field alone,
+    /// bit for bit; with one the history carries it step by step.
+    #[test]
+    fn the_probe_is_a_second_direction_of_the_phase() {
+        let lattice = square(-1.0);
+        let k = [0.3, 0.7];
+        let (a, b) = (0.11, 0.23);
+        let at = |c: &Coupling| c.value(0.4);
+        let field = Potential::field(a);
+        let probe = Potential { a, b, axis: 1 };
+        let plain = lattice.block_in(&k, 0, field, 0.0, at);
+        let shifted = [k[0], k[1] - b];
+        assert!(same(
+            &lattice.block_in(&k, 0, probe, 0.0, at),
+            &lattice.block_in(&shifted, 0, field, 0.0, at)
+        ));
+        assert!(!same(&lattice.block_in(&k, 0, probe, 0.0, at), &plain));
+        // the derivatives with respect to k_y at the potential of the probe
+        let d = 1e-4;
+        let at_k = |q: f64| lattice.block_in(&[k[0], q], 0, probe, 0.0, at);
+        let first = difference(&at_k(k[1] + d), &at_k(k[1] - d), 1.0 / (2.0 * d));
+        let second = difference(
+            &difference(&at_k(k[1] + d), &at_k(k[1]), 1.0),
+            &difference(&at_k(k[1]), &at_k(k[1] - d), 1.0),
+            1.0 / (d * d),
+        );
+        let v = lattice.velocity_in(&k, probe, at);
+        let c = lattice.curvature_in(&k, probe, at);
+        assert!(largest(&difference(&first, &v, 1.0)) < 1e-8 * largest(&v));
+        assert!(largest(&difference(&second, &c, 1.0)) < 1e-6 * largest(&c));
+        // without a probe: the functions of the field, bit for bit
+        let none = Potential { a, b: 0.0, axis: 1 };
+        assert!(same(&plain, &lattice.block(&k, 0, a, 0.0, at)));
+        assert!(same(
+            &lattice.velocity_in(&k, none, at),
+            &lattice.velocity(&k, a, 1, at)
+        ));
+        assert!(same(
+            &lattice.curvature_in(&k, none, at),
+            &lattice.curvature(&k, a, 1, at)
+        ));
+        // the histories on the grid
+        let contour = Contour::new(2, 8, 2, 2, 0.2, 5.0);
+        let a_field: Vec<f64> = vec![0.0, 0.05, 0.1, 0.15];
+        let history = Probe::step(1, 1, b, 2);
+        assert_eq!(history.values, vec![0.0, 0.0, b, b]);
+        let bare = lattice.hamiltonian(KPointIdx(0), 0, &contour, 0.0, &a_field);
+        let alone = lattice.hamiltonian_in(KPointIdx(0), 0, &contour, 0.0, &a_field, None);
+        let driven =
+            lattice.hamiltonian_in(KPointIdx(0), 0, &contour, 0.0, &a_field, Some(&history));
+        for tstp in 0..=2 {
+            assert_eq!(alone.block(tstp), bare.block(tstp));
+            let expected = lattice.block_in(
+                &lattice.k_point(KPointIdx(0)),
+                0,
+                potential_at(&a_field, tstp, Some(&history)),
+                0.0,
+                |c| c.value(tstp as f64 * 0.1),
+            );
+            assert_eq!(driven.block(tstp), expected.raw());
+        }
+        assert_eq!(driven.block(MATSUBARA), bare.block(MATSUBARA));
     }
 }

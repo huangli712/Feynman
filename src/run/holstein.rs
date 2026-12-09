@@ -461,6 +461,7 @@ pub(super) fn run(
         drift_e: drift(&etot, 0, norm),
         fdt_failed,
         drude_estimates,
+        probe_solves: 0,
         double_occupancy_total_rows,
         statistics: diagnostics.on.then_some(statistics),
     })

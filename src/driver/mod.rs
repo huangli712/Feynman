@@ -85,7 +85,10 @@ pub use oneshot::{
 pub use residual::{
     dyson_residual, equation_residual, solve_vie2_mat, vie2_mat_residual, vie2_residual,
 };
-pub use solve::{solve, solve_with_sigma, solve_with_sigma_diagnostics};
+pub use solve::{
+    matsubara_stage, prime_matsubara, real_time_stage, solve, solve_with_sigma,
+    solve_with_sigma_diagnostics,
+};
 pub use steps::{kb_step, library_step};
 pub use threading::{
     chunks, for_chunks, for_chunks_with, for_chunks_zip, n_chunks, try_for_chunks_with,

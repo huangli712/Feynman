@@ -12,7 +12,9 @@
 //! bubble of the paramagnetic current, the two-time response to a pulse
 //! of the electric field and its windowed Wigner transform, the optical
 //! conductivity, and the Drude weight of a reference whose complete term
-//! is known.
+//! is known; and the conserving response by finite differences of
+//! section 12 of the theory: the onset shift of the solver and the
+//! samples of the probed kernel the writer takes in place of the bubble.
 //!
 //! *Remarks* : *Conventions*
 //!
@@ -83,7 +85,7 @@ use kadanoffbaym::types::MATSUBARA;
 use kadanoffbaym::observables::density_matrix;
 
 use crate::greens::{GreenSet, KPointIdx};
-use crate::model::{Cluster, Coupling, Lattice};
+use crate::model::{Cluster, Coupling, Lattice, Potential};
 
 use crate::greens::SPIN;
 
@@ -393,6 +395,132 @@ pub fn conductivity_shaped(
     }
 }
 
+/// The onset shift of the implicit collocation of the library
+/// (`docs/theory/optical.md`, section 12.1): a step switched on at a grid
+/// point acts in the row of that point as if it had acted over the whole
+/// step. The step response of the free equation at the delay `j h`, in
+/// units of the step, is `w_j`, the solution of the backward
+/// differentiation of the order of `integ` for a unit forcing switched on
+/// at the step `0`: `w_0 = 1 / b_0` and
+/// `b_0 w_j + ... + b_{k + 1} w_{j - k - 1} = 1` afterwards. By the
+/// generating function of the sequence, `1 / ((1 - z) B (z))` with `B`
+/// the polynomial of the weights, `w_j - j` tends to
+/// `c = 1 - B'' (1) / 2` with `B'' (1) = sum_p p (p - 1) b_p`; for the
+/// backward differentiation `B'' (1) = 1` at every order and `c = 1 / 2`.
+/// The raw step response is the kernel of section 4 taken at a source
+/// `c h` earlier.
+pub fn onset_shift(integ: &Integrator) -> f64 {
+    let second: f64 = (2..=integ.k as usize + 1)
+        .map(|p| (p * (p - 1)) as f64 * integ.bdw.at(p))
+        .sum();
+    1.0 - second / 2.0
+}
+
+/// The samples of the conserving response by finite differences
+/// (`docs/theory/optical.md`, section 12) along one Cartesian axis: the
+/// raw step kernels of the sources `first..`, the diamagnetic term `K (t)`
+/// of the main run and the onset shift of the solver order. The kernel at
+/// `(t, s)` is `K (t)` at `t = s` and `(1 - c) raw_s (t) + c raw_{s + 1} (t)`
+/// otherwise: the combination of two raw kernels cancels the shift of the
+/// collocation ([`onset_shift`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProbedKernel {
+    /// The Cartesian axis `x` of the current.
+    pub axis: usize,
+
+    /// The onset shift `c`.
+    pub shift: f64,
+
+    /// The diamagnetic term `K (t)` of the main run on the steps of its
+    /// grid.
+    pub k_term: Vec<f64>,
+
+    /// The first source step of the table.
+    pub first: i64,
+
+    /// The raw kernels: `raw[s - first][t - s]` is `raw_s (t)`, the
+    /// source `s` on the steps from `s` on.
+    pub raw: Vec<Vec<f64>>,
+}
+
+impl ProbedKernel {
+    /// The table of the raw kernels `raw[s - first][t - s] = raw_s (t)`
+    /// of the sources `first..` along the axis, with the diamagnetic term
+    /// and the onset shift.
+    pub fn new(
+        axis: usize,
+        shift: f64,
+        k_term: Vec<f64>,
+        first: i64,
+        raw: Vec<Vec<f64>>,
+    ) -> ProbedKernel {
+        ProbedKernel {
+            axis,
+            shift,
+            k_term,
+            first,
+            raw,
+        }
+    }
+
+    /// The analytic kernel of the stationary free reference with
+    /// decoupled bands (`docs/theory/optical.md`, section 12.1): the
+    /// constant `K (t)` at every source `first..=last`, the diamagnetic
+    /// term alone; no probe solve stands behind it.
+    pub fn constant(axis: usize, k_term: Vec<f64>, first: i64, last: i64) -> ProbedKernel {
+        let raw = (first..=last)
+            .map(|s| k_term[s as usize..].to_vec())
+            .collect();
+        ProbedKernel {
+            axis,
+            shift: 0.0,
+            k_term,
+            first,
+            raw,
+        }
+    }
+
+    /// The kernel at `(t, s)` for `t >= s`: the diamagnetic term at zero
+    /// delay, the combination of the raw kernels of the sources `s` and
+    /// `s + 1` otherwise. A missing raw kernel is an internal error: the
+    /// probe plan of the run covers every sample the writer asks for.
+    pub fn sample(&self, t: i64, s: i64) -> f64 {
+        assert!(t >= s, "ProbedKernel::sample: t >= s, got {t} and {s}");
+        if t == s {
+            return self.k_term[t as usize];
+        }
+        let raw = |source: i64| {
+            let row = self.raw.get((source - self.first) as usize);
+            match row.and_then(|row| row.get((t - source) as usize)) {
+                Some(value) => *value,
+                None => panic!(
+                    "ProbedKernel::sample: no raw kernel of the source {source} at the step {t}"
+                ),
+            }
+        };
+        (1.0 - self.shift) * raw(s) + self.shift * raw(s + 1)
+    }
+}
+
+/// The current along the axis of `potential` of a cluster at the step
+/// `tstp` under the potential `potential`, the current of a probe solve
+/// of the conserving response (`docs/theory/optical.md`, section 12.3):
+/// `j_x = Re Tr[ rho J_x ]` with `J_x` the factor of
+/// [`Cluster::current_factor`] times the block of the physical
+/// one-particle Hamiltonian under the potential element by element, and
+/// `rho` the dense density matrix of the step.
+pub fn cluster_current(
+    tstp: i64,
+    cluster: &Cluster,
+    g: &GreenSet,
+    potential: Potential,
+    h: f64,
+) -> f64 {
+    let block = cluster.block_in(tstp as f64 * h, potential);
+    let j = product(&block, &cluster.current_factor(potential.axis));
+    let rho = density_matrix(g.get(KPointIdx(0), 0), tstp);
+    kinetic_energy(j.raw(), &rho)
+}
 /// The velocity block `v_k` of the k point at the step `tstp` along the
 /// axis: the band velocity at `k - A` with the couplings of the step;
 /// the initial values and `A = 0` in the Matsubara slot.
@@ -526,7 +654,7 @@ mod tests {
     use crate::greens::SpinLayout;
     use crate::model::Term;
 
-    use crate::observables::{current, one_particle_block};
+    use crate::observables::{current, current_along, one_particle_block};
 
     /// The real-time step and the probe step of the tests.
     const H: f64 = 0.05;
@@ -675,6 +803,89 @@ mod tests {
         );
     }
 
+    /// The onset shift of the collocation (`docs/theory/optical.md`,
+    /// section 12.1): one half for every solver order.
+    #[test]
+    fn the_onset_shift_is_one_half() {
+        for k in 1..=5 {
+            let c = onset_shift(&Integrator::new(k));
+            assert!((c - 0.5).abs() < 1e-9, "order {k}: {c:.12}");
+        }
+    }
+
+    /// The kernel of the probed samples (section 12.1 of the theory): the
+    /// raw step kernels are the kernel of section 4 at a source `c h`
+    /// earlier and the combination of two cancels the shift; the
+    /// zero-delay sample is the diamagnetic term, and a missing raw kernel
+    /// is an internal error.
+    #[test]
+    fn the_combination_cancels_the_onset_shift() {
+        let (c, h) = (0.51, 0.05);
+        // sigma (t, s) = K (t) + alpha (t - s) h, the raw kernels shifted
+        let k_term: Vec<f64> = (0..=12).map(|t| 2.0 + 0.3 * t as f64).collect();
+        let sigma = |t: i64, s: f64| k_term[t as usize] + 0.7 * (t as f64 - s) * h;
+        let first = 4;
+        let raw: Vec<Vec<f64>> = (first..=9)
+            .map(|s| (s..=12).map(|t| sigma(t, s as f64 - c)).collect())
+            .collect();
+        let kernel = ProbedKernel::new(0, c, k_term.clone(), first, raw);
+        let mut worst = 0.0_f64;
+        for s in first..=8 {
+            assert_eq!(kernel.sample(s, s), k_term[s as usize]);
+            for t in s + 1..=12 {
+                let got = kernel.sample(t, s);
+                worst = worst.max((got - sigma(t, s as f64)).abs());
+            }
+        }
+        assert!(worst < 1e-12, "{worst:.3e}");
+    }
+
+    #[test]
+    #[should_panic(expected = "no raw kernel of the source 1")]
+    fn a_missing_raw_kernel_is_an_internal_error() {
+        let kernel = ProbedKernel::constant(0, vec![1.0; 6], 2, 5);
+        let _ = kernel.sample(4, 1);
+    }
+
+    /// The current of a probe solve of a cluster is the current of the
+    /// lattice of the Gamma point matched term by term (section 12.3 of
+    /// the theory), under the potential of the field and under the probe
+    /// alike.
+    #[test]
+    fn the_cluster_current_is_the_lattice_current() {
+        let lattice = dimer();
+        let cluster = Cluster::new(
+            2,
+            1,
+            vec![Coupling::constant(-0.4), Coupling::constant(0.3)],
+            vec![(0, 1, Coupling::constant(-0.6))],
+            vec![Coupling::constant(0.0); 2],
+            vec![],
+            Coupling::constant(0.0),
+        )
+        .unwrap()
+        .with_bond_vectors(vec![vec![0.5]])
+        .unwrap();
+        let nt = 60;
+        let contour = Contour::new(nt, 128, 4, 4, nt as f64 * H, 5.0);
+        let mut g = GreenSet::zeros(&contour, SpinLayout::Dense { n_orb: 2 }, 1);
+        let h_phys = cluster.one_particle(&contour);
+        let hb = DenseMat::from_slice(4, 4, h_phys.block(MATSUBARA));
+        from_ham(g.get_mut(KPointIdx(0), 0), 0.0, &hb, 5.0, H);
+        let gl = free(&lattice, 0.0, nt);
+        for potential in [
+            Potential::field(0.07),
+            Potential {
+                a: 0.07,
+                b: 0.13,
+                axis: 0,
+            },
+        ] {
+            let a = cluster_current(T0, &cluster, &g, potential, H);
+            let b = current_along(T0, &lattice, &gl, potential, H);
+            assert!((a - b).abs() < 1e-12, "{a:.6e} {b:.6e}");
+        }
+    }
     /// The two-band lattice of one k point, a dimer cell with the
     /// displacement `1 / 2` between its sites, the site energies
     /// `( - 0.4, 0.3 )` and the hopping `- 0.6`.

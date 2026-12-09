@@ -45,15 +45,16 @@ pub use energy::{
     drift, drift_from, energy, hf_potential_energy, kinetic_energy, kinetic_energy_site,
 };
 pub use lattice::{cell_double_occupancy, cell_particle_number, local_density_matrix};
-pub use lattice::{current, current_peierls, current_plain};
+pub use lattice::{current, current_along, current_peierls, current_plain};
 pub use lattice::{hf_potential_energy_k, kinetic_energy_k};
 pub use lattice::{momentum_density_matrices, occupation, one_particle_block};
 pub use lattice::{potential_energy, total_kinetic_energy};
 pub use ldos::{dos_rows, ldos_rows_cluster, ldos_rows_lattice, within};
-pub use optical::{Conductivity, Mode};
+pub use optical::{Conductivity, Mode, ProbedKernel};
 pub use optical::{
-    abel_bounds, abel_integral, bubble, cluster_bubble, cluster_diamagnetic, conductivity,
-    conductivity_shaped, diamagnetic, drude_estimate, drude_reference, response, response_from,
+    abel_bounds, abel_integral, bubble, cluster_bubble, cluster_current, cluster_diamagnetic,
+    conductivity, conductivity_shaped, diamagnetic, drude_estimate, drude_reference, onset_shift,
+    response, response_from,
 };
 pub use pade::pade_diagonal;
 pub use phonon::{cell_occupation, mode_occupation, mode_occupation_matsubara};

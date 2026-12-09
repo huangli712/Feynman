@@ -403,8 +403,48 @@ pub struct TwoParticleSpec {
     pub elements: Vec<(usize, usize)>,
 }
 
-/// The parameters of `optical_conductivity` (V11 of the v4 plan).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The level of the optical response of `optical_conductivity` (V14 of
+/// the v4 plan).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Response {
+    /// `bubble`: the RPA level, the bubble of the solved propagator
+    /// with the bare current vertex.
+    Bubble,
+
+    /// `conserving`: the response of the solved approximation to every
+    /// order of its kernel, by finite differences of a probe of the
+    /// vector potential (`docs/theory/optical.md`, section 12).
+    Conserving,
+}
+
+impl Response {
+    /// Name in the configuration file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Response::Bubble => "bubble",
+            Response::Conserving => "conserving",
+        }
+    }
+
+    /// The level with this name, if any.
+    pub fn from_name(name: &str) -> Option<Response> {
+        match name {
+            "bubble" => Some(Response::Bubble),
+            "conserving" => Some(Response::Conserving),
+            _ => None,
+        }
+    }
+}
+
+/// The default amplitude `eps` of the step of the probe of the
+/// conserving optical response: in the flat part between the truncation
+/// error, `O (eps^2)`, and the residual of the solve over `eps`
+/// (`docs/theory/optical.md`, section 12.4).
+pub const DEFAULT_EPS: f64 = 1e-3;
+
+/// The parameters of `optical_conductivity` (V11 and V14 of the v4
+/// plan).
+#[derive(Clone, Debug, PartialEq)]
 pub struct OpticalSpec {
     /// The Cartesian components `x` of the current: the first axis alone
     /// when the key `axis` is absent (a lattice-type model; the key is
@@ -414,6 +454,26 @@ pub struct OpticalSpec {
     /// Whether the report carries the unverified Drude estimate of the
     /// time grid (`drude`, `false` when absent).
     pub drude: bool,
+
+    /// The level of the response (`response`, the bubble when absent).
+    pub response: Response,
+
+    /// The amplitude `eps` of the step of the probe (`eps`, `DEFAULT_EPS`
+    /// when absent; the conserving response alone).
+    pub eps: f64,
+}
+
+impl Default for OpticalSpec {
+    /// The defaults of the absent sub-table: the first axis, no estimate,
+    /// the bubble.
+    fn default() -> OpticalSpec {
+        OpticalSpec {
+            axes: vec![0],
+            drude: false,
+            response: Response::Bubble,
+            eps: DEFAULT_EPS,
+        }
+    }
 }
 
 /// One entry of `observables.list` with its parameters.
@@ -505,6 +565,12 @@ impl Observables {
                 }
                 if o.drude {
                     writeln!(f, "observables.{name}.drude = true")?;
+                }
+                // the bubble is the default: the conserving level echoes
+                // itself and its amplitude
+                if o.response != Response::Bubble {
+                    writeln!(f, "observables.{name}.response = {}", o.response.name())?;
+                    writeln!(f, "observables.{name}.eps = {}", fmt_g17(o.eps))?;
                 }
             }
             let Some(w) = &spec.wigner else {
@@ -811,13 +877,17 @@ fn read_two_particle(table: &Table, path: &str, diags: &mut Vec<Diag>) -> Option
 }
 
 /// Reads the keys of `optical_conductivity` in its sub-table: `axis`, an
-/// integer or an array of them (the first axis alone when absent), and
-/// `drude` (`false` when absent); `None` when a value is invalid. That
-/// the key `axis` is required, and the range of the axes, are checked
-/// against the model by `typed::resolve`.
+/// integer or an array of them (the first axis alone when absent), `drude`
+/// (`false` when absent), `response` (the bubble when absent) and `eps`
+/// (`DEFAULT_EPS` when absent); `None` when a value is invalid. That the
+/// key `axis` is required, the range of the axes, the mode of the solver
+/// and the keys the level takes are checked against the model and the
+/// solver by `typed::resolve`.
 fn read_optical(table: &Table, path: &str, diags: &mut Vec<Diag>) -> Option<OpticalSpec> {
     let mut axes = None;
     let mut drude = None;
+    let mut response = None;
+    let mut eps = None;
     // whether a value was invalid: its diagnostic is written
     let mut valid = true;
     for entry in &table.entries {
@@ -836,6 +906,8 @@ fn read_optical(table: &Table, path: &str, diags: &mut Vec<Diag>) -> Option<Opti
                 }
             }
             "drude" => drude = boolean_value(entry, &key_path, diags),
+            "response" => response = response_value(entry, &key_path, diags),
+            "eps" => eps = positive_float(entry, &key_path, diags),
             // the Wigner parameters, read by `read_parameters`
             "t" | "window" | "nfft" | "omega_max" | "window_shape" => {}
             _ => diags.push(Diag::at(&key_path, entry.line, "unknown key")),
@@ -849,6 +921,32 @@ fn read_optical(table: &Table, path: &str, diags: &mut Vec<Diag>) -> Option<Opti
             .filter_map(|x| usize::try_from(x).ok())
             .collect(),
         drude: drude.unwrap_or(false),
+        response: response.unwrap_or(Response::Bubble),
+        eps: eps.unwrap_or(DEFAULT_EPS),
+    })
+}
+
+/// The level of the optical response, one of its two names; the
+/// diagnostic names them when the name is unknown.
+fn response_value(entry: &Entry, path: &str, diags: &mut Vec<Diag>) -> Option<Response> {
+    let Value::String(name) = &entry.value else {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!(
+                "expected bubble or conserving, found {}",
+                entry.value.type_name()
+            ),
+        ));
+        return None;
+    };
+    Response::from_name(name).or_else(|| {
+        diags.push(Diag::at(
+            path,
+            entry.line,
+            format!("expected bubble or conserving, found \"{name}\""),
+        ));
+        None
     })
 }
 
@@ -1644,6 +1742,51 @@ mod tests {
                 "observables.optical_conductivity.axis (line 7): expected at least one axis",
                 "observables.optical_conductivity.drude (line 8): expected boolean, found integer",
                 "observables.optical_conductivity.k (line 9): unknown key",
+            ]
+        );
+    }
+
+    /// The keys `response` and `eps` of `optical_conductivity` (V14 of
+    /// the v4 plan): the bubble and the default amplitude when absent,
+    /// nothing echoed then; the conserving level and its amplitude are
+    /// echoed; an unknown name and a non-positive amplitude are
+    /// diagnostics.
+    #[test]
+    fn response_and_eps_are_read() {
+        let read = |text: &str| {
+            let root = parse(text).unwrap();
+            let table = root.get("observables").and_then(Value::as_table).unwrap();
+            let mut diags = Vec::new();
+            let out = read_observables(table, "observables", &mut diags);
+            (out, diags)
+        };
+        const BASE: &str = "[observables]\nlist = [\"optical_conductivity\"]\n\
+                            [observables.optical_conductivity]\nt = [10]\nwindow = 8\nnfft = 256\n";
+        let (out, diags) = read(BASE);
+        assert!(diags.is_empty(), "{diags:?}");
+        let observables = out.unwrap();
+        let spec = observables.list[0].optical.as_ref().unwrap();
+        assert_eq!(spec.response, Response::Bubble);
+        assert_eq!(spec.eps, DEFAULT_EPS);
+        assert!(!observables.to_string().contains(".response = "));
+        let text = format!("{BASE}response = \"conserving\"\neps = 0.5\n");
+        let (out, diags) = read(&text);
+        assert!(diags.is_empty(), "{diags:?}");
+        let observables = out.unwrap();
+        let spec = observables.list[0].optical.as_ref().unwrap();
+        assert_eq!(spec.response, Response::Conserving);
+        assert_eq!(spec.eps, 0.5);
+        let summary = observables.to_string();
+        assert!(summary.contains("observables.optical_conductivity.response = conserving\n"));
+        assert!(summary.contains("observables.optical_conductivity.eps = "));
+        let (out, diags) = read(&format!("{BASE}response = \"rpa\"\neps = 0\n"));
+        assert!(out.is_none());
+        let texts: Vec<String> = diags.iter().map(|d| d.to_string()).collect();
+        assert_eq!(
+            texts,
+            [
+                "observables.optical_conductivity.response (line 7): expected bubble or conserving, found \"rpa\"",
+                "observables.optical_conductivity.eps (line 8): expected a float > 0, found 0",
             ]
         );
     }

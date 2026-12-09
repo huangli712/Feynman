@@ -20,7 +20,9 @@ use kadanoffbaym::io::fmt_g17;
 use crate::config::cluster::{ClusterSpec, Target};
 use crate::config::holstein::HolsteinSpec;
 use crate::config::lattice::LatticeSpec;
-use crate::config::observables::{ObservableKind, Observables, OpticalSpec, TwoParticleSpec};
+use crate::config::observables::{
+    ObservableKind, Observables, OpticalSpec, Response, TwoParticleSpec,
+};
 use crate::config::value::{Diag, Entry, Table, Value};
 use crate::greens::{MomentumGrid, QPointIdx};
 use crate::model::{DriveShape, HolsteinError};
@@ -824,14 +826,30 @@ fn check_observables(
                 diags,
             );
         }
+        // the level of the optical response against the solver (V14 of
+        // the v4 plan)
+        if let Some(o) = &spec.optical {
+            let has_eps = table
+                .and_then(|t| t.entry(name))
+                .and_then(|e| e.value.as_table())
+                .is_some_and(|s| s.entry("eps").is_some());
+            check_response(o, solver, name, has_eps, &sub_line, diags);
+        }
         // the Pade spectrum has no probe step and no window: its values
         // were checked when the sub-table was read
         let Some(w) = &spec.wigner else {
             continue;
         };
         // the segment integral of the optical response starts up on the
-        // solver order: its probe steps begin there
-        let lo = if spec.kind == ObservableKind::OpticalConductivity {
+        // solver order: its probe steps begin there; a probe step of the
+        // conserving response keeps its sources out of the start-up block
+        let conserving = spec
+            .optical
+            .as_ref()
+            .is_some_and(|o| o.response == Response::Conserving);
+        let lo = if spec.kind == ObservableKind::OpticalConductivity && conserving {
+            w.window as i64 + solver.order + 1
+        } else if spec.kind == ObservableKind::OpticalConductivity {
             w.window.max(solver.order as usize) as i64
         } else {
             w.window as i64
@@ -939,6 +957,43 @@ fn check_optical(
     }
 }
 
+/// Checks the level of the optical response against the solver (V14 of
+/// the v4 plan): the conserving response is defined in the
+/// self-consistent mode alone and takes no Drude estimate (the estimate
+/// needs the response over the whole history), and the amplitude `eps`
+/// belongs to the conserving level alone; `has_eps` tells whether the key
+/// is given.
+fn check_response(
+    optical: &OpticalSpec,
+    solver: &Solver,
+    name: &str,
+    has_eps: bool,
+    line_of: &impl Fn(&str) -> usize,
+    diags: &mut Vec<Diag>,
+) {
+    let conserving = optical.response == Response::Conserving;
+    if conserving && solver.mode != Mode::SelfConsistent {
+        diags.push(Diag::at(
+            &format!("observables.{name}.response"),
+            line_of("response"),
+            "the conserving response is defined in the self-consistent mode alone (solver.mode = \"self-consistent\")".to_string(),
+        ));
+    }
+    if conserving && optical.drude {
+        diags.push(Diag::at(
+            &format!("observables.{name}.drude"),
+            line_of("drude"),
+            "the Drude estimate needs the response over the whole history and is not defined at the conserving level".to_string(),
+        ));
+    }
+    if !conserving && has_eps {
+        diags.push(Diag::at(
+            &format!("observables.{name}.eps"),
+            line_of("eps"),
+            "the key is defined for `response = \"conserving\"` alone".to_string(),
+        ));
+    }
+}
 /// Checks the approximation of the model table against the interaction it
 /// is defined for, on the merged configuration. The approximations that
 /// take the on-site `U` alone (the momentum-space TOA and FLEX; the
@@ -3544,5 +3599,84 @@ mod tests {
         // a cluster without hoppings has no current: any axis
         let atom = format!("[cluster]\nsites = 2\n{SOLVER_TABLE}{OPTICS}axis = [3]\n");
         assert!(texts(&atom, Model::Cluster).is_empty());
+    }
+
+    /// The level of the optical response against the solver (V14 of the
+    /// v4 plan): the conserving response is refused in the one-shot mode
+    /// and together with `drude = true`, the amplitude `eps` belongs to the
+    /// conserving level alone, and a probe step of the conserving response
+    /// keeps its sources out of the start-up block
+    /// (`t >= window + order + 1`); the diagnostics point at the lines of
+    /// the merged values.
+    #[test]
+    fn optical_response_against_the_solver() {
+        const OPTICS: &str = "[observables]\nlist = [\"optical_conductivity\"]\n\
+                             [observables.optical_conductivity]\nt = [10]\nwindow = 4\nnfft = 64\n";
+        let texts = |text: &str| -> Vec<String> {
+            resolve_as(text, Model::Cluster)
+                .err()
+                .unwrap_or_default()
+                .iter()
+                .map(|d| d.to_string())
+                .collect()
+        };
+        let dimer = |solver: &str, tail: &str| {
+            format!(
+                "[cluster]\nsites = 2\nhopping = [{{ i = 0, j = 1, r = [1], t = -0.6 }}]\n{solver}{OPTICS}{tail}"
+            )
+        };
+        // the one-shot mode
+        assert_eq!(
+            texts(&dimer(
+                &format!("{SOLVER_TABLE}mode = \"one-shot\"\n"),
+                "axis = [0]\nresponse = \"conserving\"\n"
+            )),
+            [
+                "observables.optical_conductivity.response (line 18): the conserving response is defined in the self-consistent mode alone (solver.mode = \"self-consistent\")"
+            ]
+        );
+        // the Drude estimate
+        assert_eq!(
+            texts(&dimer(
+                SOLVER_TABLE,
+                "axis = [0]\nresponse = \"conserving\"\ndrude = true\n"
+            )),
+            [
+                "observables.optical_conductivity.drude (line 18): the Drude estimate needs the response over the whole history and is not defined at the conserving level"
+            ]
+        );
+        // the amplitude at the bubble level
+        assert_eq!(
+            texts(&dimer(SOLVER_TABLE, "axis = [0]\neps = 0.5\n")),
+            [
+                "observables.optical_conductivity.eps (line 17): the key is defined for `response = \"conserving\"` alone"
+            ]
+        );
+        // a probe step whose sources would enter the start-up block: the
+        // step 9 is below `window + order + 1 = 10` at the conserving
+        // level and accepted at the bubble level
+        let step = |tail: &str| {
+            format!(
+                "[cluster]\nsites = 2\nhopping = [{{ i = 0, j = 1, r = [1], t = -0.6 }}]\n{SOLVER_TABLE}{}{tail}",
+                OPTICS.replace("t = [10]", "t = [9]")
+            )
+        };
+        assert_eq!(
+            texts(&step("axis = [0]\nresponse = \"conserving\"\n")),
+            [
+                "observables.optical_conductivity.t.0 (line 13): expected an integer in 10..=196, found 9"
+            ]
+        );
+        assert!(texts(&step("axis = [0]\n")).is_empty());
+        // accepted: the level and its amplitude reach the configuration
+        let ok = dimer(
+            SOLVER_TABLE,
+            "axis = [0]\nresponse = \"conserving\"\neps = 0.5\n",
+        );
+        assert!(texts(&ok).is_empty());
+        let config = resolve_as(&ok, Model::Cluster).unwrap();
+        let optical = config.observables.list[0].optical.as_ref().unwrap();
+        assert_eq!(optical.response, Response::Conserving);
+        assert_eq!(optical.eps, 0.5);
     }
 }

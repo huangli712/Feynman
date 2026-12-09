@@ -21,6 +21,7 @@ mod holstein;
 mod lattice;
 mod observables;
 mod output;
+mod probe;
 mod statistics;
 
 pub use error::RunError;

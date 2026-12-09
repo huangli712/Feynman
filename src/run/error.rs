@@ -34,6 +34,22 @@ pub enum RunError {
     /// The driver failed.
     Driver(DriverError),
 
+    /// A probe solve of the conserving optical response failed
+    /// (`docs/theory/optical.md`, section 12).
+    Probe {
+        /// The Cartesian axis of the current.
+        axis: usize,
+
+        /// The source step of the probe.
+        source: i64,
+
+        /// The amplitude of the step of the probe, `- eps` or `+ eps`.
+        amplitude: f64,
+
+        /// The error of the driver.
+        err: DriverError,
+    },
+
     /// An output file could not be written.
     Output(WriteError),
 
@@ -57,6 +73,15 @@ impl Display for RunError {
                 "approximation `{approximation}` is not defined for the {model} table"
             ),
             RunError::Driver(err) => write!(f, "{err}"),
+            RunError::Probe {
+                axis,
+                source,
+                amplitude,
+                err,
+            } => write!(
+                f,
+                "probe solve of the conserving response (axis {axis}, source step {source}, step {amplitude:+e}) failed: {err}"
+            ),
             RunError::Output(err) => write!(f, "{err}"),
             RunError::Io(message) => write!(f, "{message}"),
             RunError::Observable(message) => write!(f, "observable: {message}"),
@@ -68,6 +93,7 @@ impl Error for RunError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             RunError::Driver(err) => Some(err),
+            RunError::Probe { err, .. } => Some(err),
             RunError::Output(err) => Some(err),
             _ => None,
         }

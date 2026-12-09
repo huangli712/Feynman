@@ -16,7 +16,10 @@
 //! probe step is skipped and named in the report (`run.fdt_failed`), and
 //! `fdt.txt` is left out when every probe step fails. The Drude
 //! estimates of the optical conductivity (`drude = true`) go to the
-//! report as `run.drude_estimate` lines, unverified.
+//! report as `run.drude_estimate` lines, unverified. The conserving
+//! optical response (`response = "conserving"`) is the exception to the
+//! order of the files: its probe solves run after every other output and
+//! `write_probed` writes its file last.
 
 use std::path::Path;
 
@@ -28,11 +31,11 @@ use kadanoffbaym::weights::Integrator;
 use kadanoffbaym::observables::density_matrix;
 
 use crate::config::{
-    ObservableKind, ObservableSpec, Observables, OpticalSpec, PadeSpec, WignerSpec,
+    ObservableKind, ObservableSpec, Observables, OpticalSpec, PadeSpec, Response, WignerSpec,
 };
 use crate::greens::{GreenSet, KPointIdx, SpinLayout};
 use crate::model::{Cluster, Lattice};
-use crate::observables::{Spectrum, WindowShape};
+use crate::observables::{ProbedKernel, Spectrum, WindowShape};
 use crate::run::{DrudeEstimate, RunError};
 use crate::sigma::{AuxChannel, KPointMigdal, SelfEnergy};
 
@@ -230,7 +233,12 @@ fn write_one(
         ObservableKind::PhononOccupation => phonon_occupation_file_rows(input)?,
         ObservableKind::PhononFluctuation => phonon_fluctuation_file_rows(input)?,
         ObservableKind::PhononSpectrum => phonon_spectrum_file_rows(input, parameters(spec)?)?,
-        ObservableKind::OpticalConductivity => optical_conductivity_file_rows(input, spec, drude)?,
+        ObservableKind::OpticalConductivity => match spec.optical.as_ref().map(|o| o.response) {
+            // the conserving response is written by `write_probed`, after
+            // its probe solves
+            Some(Response::Conserving) => return Ok((Vec::new(), None)),
+            _ => optical_conductivity_file_rows(input, spec, drude)?,
+        },
     };
     write_table(&dir.join(kind.file()), &header, &rows)?;
     Ok((vec![kind.file()], None))
@@ -1167,10 +1175,7 @@ fn optical_conductivity_file_rows(
     drude: &mut Vec<DrudeEstimate>,
 ) -> Result<(Vec<&'static str>, Vec<Vec<f64>>), RunError> {
     let w = parameters(spec)?;
-    let default = OpticalSpec {
-        axes: vec![0],
-        drude: false,
-    };
+    let default = OpticalSpec::default();
     let o = spec.optical.as_ref().unwrap_or(&default);
     let Some(kernel) = Kernel::of(input) else {
         return Err(RunError::Observable(
@@ -1190,31 +1195,100 @@ fn optical_conductivity_file_rows(
         let chi = |x: i64, m: i64| kernel.bubble(input, x, m, axis);
         for &t in &w.t {
             let response = |x: i64, s: i64| response_from(x, s, k_term, chi, input.dt, &integ);
-            let drude_weight = free.then(|| k_term(t));
-            let c = conductivity_shaped(
-                w.window_shape,
+            rows.extend(optical_step_rows(
+                w,
                 t,
-                w.window,
-                w.nfft,
+                axis,
                 input.dt,
-                drude_weight,
+                free.then(|| k_term(t)),
                 response,
-            );
-            rows.extend(
-                c.rows(input.dt)
-                    .into_iter()
-                    .filter(|row| within(row[1], w.omega_max))
-                    .map(|mut row| {
-                        row.insert(1, axis as f64);
-                        row
-                    }),
-            );
+            ));
             if o.drude && !free {
                 drude.push(drude_estimate_of(input, &kernel, &integ, t, axis));
             }
         }
     }
     Ok((vec!["t", "axis", "omega", "ReSigma", "ImSigma"], rows))
+}
+
+/// The rows of one probe step of the windowed response along the axis:
+/// `(T h, axis, omega, Re sigma, Im sigma)` for the positive frequencies
+/// within the cutoff, the Drude row first when its weight `drude_weight`
+/// is known; `response (x, s)` returns the kernel for `x >= s`.
+fn optical_step_rows(
+    w: &WignerSpec,
+    t: i64,
+    axis: usize,
+    dt: f64,
+    drude_weight: Option<f64>,
+    response: impl Fn(i64, i64) -> Complex,
+) -> Vec<Vec<f64>> {
+    let c = conductivity_shaped(
+        w.window_shape,
+        t,
+        w.window,
+        w.nfft,
+        dt,
+        drude_weight,
+        response,
+    );
+    c.rows(dt)
+        .into_iter()
+        .filter(|row| within(row[1], w.omega_max))
+        .map(|mut row| {
+            row.insert(1, axis as f64);
+            row
+        })
+        .collect()
+}
+
+/// The files of the conserving optical response, written after its probe
+/// solves (`docs/theory/optical.md`, section 12; [`write_all`] leaves the
+/// observable out): the samples of the probed kernel of every axis in
+/// place of the bubble, at the probe steps and with the window of the
+/// observable. `certified` names the stationary free reference with
+/// decoupled bands, whose kernel is the analytic constant and whose Drude
+/// row, the diamagnetic term, is written.
+pub(super) fn write_probed(
+    dir: &Path,
+    observables: &Observables,
+    kernels: &[ProbedKernel],
+    dt: f64,
+    certified: bool,
+) -> Result<Vec<String>, RunError> {
+    let mut files = Vec::new();
+    for spec in &observables.list {
+        let conserving = spec.kind == ObservableKind::OpticalConductivity
+            && spec
+                .optical
+                .as_ref()
+                .is_some_and(|o| o.response == Response::Conserving);
+        if !conserving {
+            continue;
+        }
+        let w = parameters(spec)?;
+        let o = spec.optical.as_ref().unwrap();
+        let mut rows = Vec::new();
+        for &axis in &o.axes {
+            let Some(kernel) = kernels.iter().find(|kernel| kernel.axis == axis) else {
+                return Err(RunError::Observable(format!(
+                    "`optical_conductivity` at the conserving level has no probed kernel along the axis {axis}"
+                )));
+            };
+            for &t in &w.t {
+                let response = |x: i64, s: i64| Complex::new(kernel.sample(x, s), 0.0);
+                let drude_weight = certified.then(|| kernel.k_term[t as usize]);
+                rows.extend(optical_step_rows(w, t, axis, dt, drude_weight, response));
+            }
+        }
+        write_table(
+            &dir.join(spec.kind.file()),
+            &["t", "axis", "omega", "ReSigma", "ImSigma"],
+            &rows,
+        )?;
+        files.push(spec.kind.file().to_string());
+    }
+    Ok(files)
 }
 
 /// The solved model of the optical kernel: the k points of a lattice
@@ -1843,7 +1917,11 @@ mod tests {
                 wigner: Some(wigner_spec(10)),
                 pade: None,
                 two_particle: None,
-                optical: Some(OpticalSpec { axes, drude }),
+                optical: Some(OpticalSpec {
+                    axes,
+                    drude,
+                    ..OpticalSpec::default()
+                }),
                 ks: Vec::new(),
                 orbs: Vec::new(),
             }],
