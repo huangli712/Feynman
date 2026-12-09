@@ -26,8 +26,10 @@ convention of `kadanoffbaym::equilibrium`), `rho = i G^<(t, t)` and
 The second Born approximation is the truncation of the Luttinger-Ward
 functional at second order in `U`, `Phi = Phi_H + Phi^{(2)}`, with
 `Sigma = delta Phi / delta G`. It is `Phi`-derivable, hence conserving:
-`N` and the total energy are conserved under any drive, and the
-approximation reduces to the free solution at `U = 0`. It has no named
+`N` is conserved under any drive, and the total energy when the
+Hamiltonian has no explicit time dependence after the preparation (a
+quench to a constant Hamiltonian). The approximation reduces to the
+free solution at `U = 0`. It has no named
 exact limit at a finite `U`: not even the isolated Hubbard atom is solved
 by it (the bare atom is a check of P13).
 

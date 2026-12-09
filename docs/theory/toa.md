@@ -53,8 +53,9 @@ evaluates `\Sigma`, never `\Phi`.
 *Properties.*
 
 - `\Phi^{TOA}` is a truncation of the Luttinger-Ward functional, so
-  `\Sigma^{TOA}` is `\Phi`-derivable: `N` and the total energy are
-  conserved under any drive, as for the second Born approximation.
+  `\Sigma^{TOA}` is `\Phi`-derivable: `N` is conserved under any drive,
+  and the total energy when the Hamiltonian has no explicit time
+  dependence (section 6), as for the second Born approximation.
 - `U -> 0` returns the free propagator. There is no named exact limit at
   a finite `U`: the approximation is exact through the third order of
   the self-energy and nothing more is claimed for it.

@@ -209,8 +209,8 @@ the three ignored ones run with
 | D8 | The bare drive target `zeeman` of the lattice-type tables. Routes: (A) as for `g` and `omega`: the key takes one value for every site-orbital or one per site-orbital; `zeeman` drives the single value, `zeeman.i` needs the list (a diagnostic otherwise); the cluster and the Kanamori tables take the list and `zeeman.i` alone; (B) `zeeman` drives every entry of the list to the same value. | nothing | **A** (2026-12-08): as for `g` and `omega` on the lattice-type tables; the list and `zeeman.i` alone on the cluster and the Kanamori tables |
 | D9 | V9 did not follow design principle 4 of the plan, which names V9 (the theory document first, one Oracle round on blocking problems, then the implementation): the order was the audit, the decisions D6 to D8, the implementation, the tests and the documents last, with no Oracle round; the deviation was not in 9.4 either. The evidence in place of the round: B10 (the momentum-space GW of the two-site cell in the field against the cluster GW, `G` `1.4e-15..4.8e-15`, `Sigma` `1.2e-15..4.1e-15`) and the goldens at `h = 0`. | nothing; the documents exist since V9f | **补做一轮** (2026-12-08): one post-hoc Oracle round, blocking problems only, on `docs/theory/lattice.md` section 6 and the spin-structure paragraph of `docs/theory/flex.md`, against `src/sigma/kpoint_gw.rs`; a blocking item is fixed and the gates rerun before the records of V9 close; the deviation is recorded in 9.4; V10b and V11b follow principle 4 as written |
 | D10 | The cluster rows of `quasiparticle` and the lattice rows of `self_energy` average over the two spins (9.1 F): with a Zeeman field they describe neither spin alone. The stage kept the average and stated it (the contract 8.2) without asking. Routes: (A) a `spin` column in both files, one row per spin; (B) keep the average; (C) refuse the two observables on a model with a Zeeman field (a configuration error). | the two writers | **A** (2026-12-08): a `spin` column in `quasiparticle.txt` (the cluster rows) and `self_energy.txt` (the lattice rows), the goldens regenerated; a supplement of V9 (V9h) before V10 |
-| D11 | The plan words the weak-coupling check of V10b as the third-order coefficient against the exact diagonalization; the stage delivers the scaling of the error instead (M4 of `tests/multi_orbital.rs`: the exponent of the distance between the couplings `1 / 16` and `1 / 32` is `3.08` for the second Born, `3.89` for FLEX and `3.76` for TOA on the two-orbital atom; the fourth order of FLEX and TOA is not yet isolated, the fifth order still contributes). Routes: (A) keep M4 as delivered, since M1 (the isomorphism, identical to the last bit) and M2 (the rings) carry the single-orbital third-order checks over to the multi-orbital cluster and lattice; (B) add a case that extracts the third-order coefficient of the Matsubara elements by finite differences on both sides (the way of the K series of `tests/kanamori_third.rs`) and bounds its distance; (C) both. | M4 as delivered | open (2026-12-08, V10b) |
-| D12 | The vertex corrections of the optical conductivity (V11b, gap G24). The plan asks for the ladder diagrams (the T matrix and two current vertices) under a key `vertex`, legal for `tpp`, `tph`, `flex` and `toa`. The theory of `docs/theory/optical.md`, section 11, shows that the conserving response is the Bethe-Salpeter equation whose kernel is the functional derivative of the self-energy of the run (`K = d Sigma / d G`), defined for every approximation, and that the diagrams asked for are a non-conserving subset of its series: the Hartree kernel of the order `U` is left out, whose two insertions contribute at the order `U^2` like the diagrams, so their error is of the order `U`. Routes: (A) stay at the RPA level (the delivered V11a and V11c), no `vertex` key; (B) the conserving response by finite differences of the solve in the self-consistent mode, for every approximation (two more solves per step of the window of a probe step, `O (eps^2)`; not conserving in the one-shot mode; needs a Hamiltonian along a direction other than that of the field); (C1) the diagrams as the plan words them, key `vertex` (the form `1 (a)`: of the order `U^2`, a non-conserving subset); (C2) the term of order `K` complete (the form `1 (b)`: the Hartree insertion and the diagrams, the error of the order `K^2`). | no `vertex` key; the output stays at the RPA level | open (2026-12-09, V11) |
+| D11 | The plan words the weak-coupling check of V10b as the third-order coefficient against the exact diagonalization; the stage delivers the scaling of the error instead (M4 of `tests/multi_orbital.rs`: the exponent of the distance between the couplings `1 / 16` and `1 / 32` is `3.08` for the second Born, `3.89` for FLEX and `3.76` for TOA on the two-orbital atom; the fourth order of FLEX and TOA is not yet isolated, the fifth order still contributes). Routes: (A) keep M4 as delivered, since M1 (the isomorphism, identical to the last bit) and M2 (the rings) carry the single-orbital third-order checks over to the multi-orbital cluster and lattice; (B) add a case that extracts the third-order coefficient of the Matsubara elements by finite differences on both sides (the way of the K series of `tests/kanamori_third.rs`) and bounds its distance; (C) both. | B: M4 kept, and the case M6 of `tests/multi_orbital.rs` extracts the third-order coefficient of the Matsubara elements on both sides and bounds its distance (section 14.1) | taken (2026-12-09, V14) |
+| D12 | The vertex corrections of the optical conductivity (V11b, gap G24). The plan asks for the ladder diagrams (the T matrix and two current vertices) under a key `vertex`, legal for `tpp`, `tph`, `flex` and `toa`. The theory of `docs/theory/optical.md`, section 11, shows that the conserving response is the Bethe-Salpeter equation whose kernel is the functional derivative of the self-energy of the run (`K = d Sigma / d G`), defined for every approximation, and that the diagrams asked for are a non-conserving subset of its series: the Hartree kernel of the order `U` is left out, whose two insertions contribute at the order `U^2` like the diagrams, so their error is of the order `U`. Routes: (A) stay at the RPA level (the delivered V11a and V11c), no `vertex` key; (B) the conserving response by finite differences of the solve in the self-consistent mode, for every approximation (two more solves per step of the window of a probe step, `O (eps^2)`; not conserving in the one-shot mode; needs a Hamiltonian along a direction other than that of the field); (C1) the diagrams as the plan words them, key `vertex` (the form `1 (a)`: of the order `U^2`, a non-conserving subset); (C2) the term of order `K` complete (the form `1 (b)`: the Hartree insertion and the diagrams, the error of the order `K^2`). | B: the conserving response by finite differences of the solve in the self-consistent mode under `response = "conserving"`, for every approximation (`docs/theory/optical.md`, section 12; section 14) | taken (2026-12-09, V14) |
 
 ## 2. Robustness and documentation drift (V2)
 
@@ -2165,8 +2165,9 @@ says. No golden was touched. The decisions D11 and D12 remain open.
 
 The thirteen stages of the plan closed on 2026-12-09. The record of
 each stage is its section above and section 10 of the plan file. The
-decisions for the owner are the table of 1.6: D11 and D12 are open, the
-ten others are taken.
+decisions for the owner are the table of 1.6: D11 and D12 were open at the
+close of the thirteen stages; the follow-up stage V14 takes them (section
+14); the ten others are taken.
 
 ### 13.1 The stages
 
@@ -2185,6 +2186,7 @@ ten others are taken.
 | V11 | the optical conductivity on every axis and on a cluster, the Drude rule (G44), the unverified estimate; the theory of the vertex corrections alone (D12) | 788 / 0 / 30 |
 | V12 | the scripts in a workspace of their own, the helpers of `tests/util` shared | 788 / 0 / 30 |
 | V13 | README, `PLAN.md` section 2 and appendix C revised by the deliveries of v2 to v4, this summary | 788 / 0 / 30 |
+| V14 | the conserving optical response by finite differences of a probe of the vector potential (D12 = B); the third-order coefficient of the multi-orbital FLEX and TOA (D11 = B) | 812 / 0 / 31 |
 
 ### 13.2 The files
 
@@ -2308,3 +2310,233 @@ targets, the count of V11: V13 touches documents alone. In `scripts/`:
 `cargo check --workspace` pass without warnings and `cargo fmt --all
 --check` pass. The lock of the root is unchanged and no golden was
 touched in V13. Open for the owner: D11 and D12.
+
+
+## 14. The conserving optical response (V14)
+
+The follow-up stage of the two open decisions, opened on `0413659` (the
+owner committed V11 to V13 on 2026-12-09; the tree was clean). D11 = B:
+the case M6 of `tests/multi_orbital.rs`. D12 = B: the conserving
+response by finite differences of a probe of the vector potential, the
+third way of `docs/theory/optical.md`, section 11.4, as a full stage
+under design principle 4.
+
+### 14.1 D11 = B: the third-order coefficient (M6)
+
+`tests/multi_orbital.rs` M6 takes the third-order coefficient of the
+Matsubara elements of the two-orbital atom of M4 by the four-point
+formula of case E1 of `tests/toa.rs`, on both sides (the run and the
+exact diagonalization), and bounds the distance of the differences
+against the second Born: `FLEX - 2B` and `TOA - 2B` against the exact
+pair `ED - 2B`. The formula removes the orders 1, 2 and 4 and keeps the
+constant (the weights sum to 120), so every table loses its free value
+first; the second Born carries a third-order term of its own through its
+Hartree part (about `6.4`), so the coefficient is taken as a difference
+against the second Born. Measured (the quick profile): the two
+differences stand at `0.286` and `0.415` (`l0 = 1 / 8`) and `0.138` and
+`0.170` (`l0 = 1 / 16`) of the norm of the exact pair (frozen at `0.9`
+and `0.42`, three times the measured fractions); halving `l0` shrinks
+both distances by the factors `27.3` and `32.1` (a fifth-order remainder;
+frozen at `20`); the negative control, a candidate without any third
+order, sits at exactly the norm of the pair and is rejected by the
+bounds. The plan's assertion that the second Born has no third-order
+coefficient of its own was false (the Oracle finding 5) and is gone. The
+suite: 6 passed, 0 failed, 1 ignored, 12 s.
+
+### 14.2 The survey, the theory and the Oracle round
+
+*Survey* (read only): `src/observables/optical.rs` (`response`,
+`response_from`, `conductivity`), `src/driver/solve.rs`, the run layers,
+the Peierls phases of `src/model/lattice.rs` and `cluster.rs`, the
+two-particle theory documents and `src/ed`.
+
+*Theory.* `docs/theory/optical.md` section 12 (lines 649 to 895): the
+probe and the kernel (12.1), the solves, their cost and their memory
+(12.2), the vector potential along a second direction (12.3), the checks
+(12.4); the V14 section of the plan file.
+
+*Oracle* (one round, 5 min 22 s, blocking issues only, the background
+task `bg_3124410a`): five findings, each verified against the code before
+the text was changed; all five stand and are taken (no re-review):
+
+1. The kernel convention: the finite difference is the response to the
+   electric field, `d < j > = int ds sigma (t, s) E (s)` with the contact
+   term, not the response to the vector potential of section 11.1; and
+   the zero-delay sample equals `K` in the continuum alone (the start-up
+   rows interpolate the Hamiltonian).
+2. Case S14-12: the exponent was written as `log2 (d (U / 2) / d (U))`,
+   the negative of the order; and the transition is not the triplet: the
+   current commutes with the total spin, the ground singlet couples to
+   the ionic singlet of energy `U`, whose gap is `2 |t| + U / 2`. The
+   conclusion (the exact response carries a term of the order `U`) stood.
+3. The stationary free reference with decoupled bands: its occupations
+   stay fixed, so the finite difference is the constant
+   `K sin (eps d_x) / (eps d_x)`, and the writer would feed
+   `- K eps^2 / 6` into the regular part. The certified reference takes
+   the analytic kernel and solves nothing.
+4. Memory: the main solution kept next to a probe solve is five sets of
+   Green's functions on a large lattice. The run writes its other
+   outputs, releases its self-energy and its approximation, then probes.
+5. M6: the premise "the second Born has no third-order coefficient" is
+   false; found by the measurement before the review returned.
+
+*An own finding after the review.* The library solves the Dyson
+equation by implicit collocation (`../KadanoffBaym/src/dyson/timestep.rs`):
+the row `n` carries `H_n` and a backward differentiation of order
+`k + 1`. A step switched on at the grid point `s` acts in the row `s` as
+if it had acted over the whole step, so the raw step response runs half
+a step early: the sequence `w_j - j` of the free equation tends to `c`,
+and `c = 1 - B'' (1) / 2 = 1 / 2` for every order by the generating
+function `1 / ((1 - z) B (z))` (`onset_shift` computes it from the
+weights; the unit test pins it). The kernel combines the raw responses
+of the sources `s` and `s + 1`, `(1 - c) raw_s + c raw_{s + 1}`, at no
+extra solve (the window needs the sources `T - S..T` either way), and
+the zero-delay sample is the diamagnetic term of the main run. Two
+estimates of mine on the way were wrong: a recursion read on its first
+ten terms gave `0.51`, and the remainder of the first order was put at a
+few per cent of the step where the measurement gives `1.4` per cent of
+the raw miss.
+
+### 14.3 The stage
+
+*The driver.* `solve_with_sigma_diagnostics` is `matsubara_stage`
+followed by `real_time_stage` (the start-up block and the propagation up
+to a last step), both public; `prime_matsubara` is the state the
+Matsubara stage leaves on an approximation (one evaluation and the
+reset). Bit for bit: `the_stages_are_the_entry_point` (hf and 2b) and
+the goldens of the eight suites that compare one.
+
+*The model.* `model::Potential` (`a` along the field, `b` along a
+Cartesian axis), `model::Probe` (the history on the Kadanoff-Baym steps)
+and `model::potential_at`; `Lattice::block_in`, `velocity_in`,
+`curvature_in` and `hamiltonian_in`; `Cluster::one_particle_in`,
+`hamiltonian_in` and `block_in`; the functions of V11 delegate (`b = 0`
+is the old phase, bit for bit);
+`observables::lattice::current_along` and
+`observables::optical::cluster_current`.
+
+*The observables.* `observables::optical::onset_shift` and
+`ProbedKernel` (the raw kernels of the sources, the diamagnetic term, the
+shift and the axis; `sample (x, s)`; `ProbedKernel::constant` for the
+certified reference).
+
+*The run layer.* `src/run/probe.rs`: the plan of the solves (the
+sources `T - S..T` per probe step and axis, up to the last observation),
+the grid of a probe (the step of the run to the rounding), the solves
+(`lattice` and `cluster`, a fresh approximation per solve, primed on the
+Matsubara component of the run), `RunError::Probe` (exit code 3 with
+the axis, the source step and the sign). `write_all` leaves the
+conserving optical table out; `write_probed` writes it last;
+`RunReport::probe_solves` (the line `run.optical_probe_solves`).
+
+*The configuration.* `response` (`bubble`, the default, or
+`conserving`) and `eps` (`1e-3`) of `[observables.optical_conductivity]`;
+`check_response` in `src/config/typed.rs`: the self-consistent mode
+alone, not with `drude = true`, `eps` at the conserving level alone, and
+`t >= window + order + 1` at the conserving level (the sources out of
+the start-up block).
+
+*The acceptance* (`tests/optical.rs`: 16 passed, 0 failed, 2 ignored,
+17.6 s quick and 12.8 s release; the numbers are those of the quick
+profile):
+
+| case | what | measured |
+|---|---|---|
+| S14-11 | the conserving file against the bubble file of the free reference cell, on `h = 0.05` and on `h / 2` | `1.716e-4` and `4.311e-5` (the ratio `3.98`: second order); 26 and 50 probe solves as counted; frozen: below a third on `h / 2`, at most `5e-4` on `h` |
+| S14-11b | the stationary free ring takes the analytic kernel | no solve; the Drude row of the bubble file, bit for bit; the regular part `8.620e-9` (the variation of `K (t)` at the accuracy of the run), the bubble file within `3.239e-9`; frozen at `1e-7` |
+| S14-12 | the weak coupling against the exact Lehmann kernel of the Hubbard dimer (50 steps on `[0, 1.25]`, `T = 25`, the window 4; 9.5 s) | the conserving hf misses the part of the rows that depends on `U` as `U^2` (the exponents `2.030` and `2.015`), the bubble as `U` (`1.201` and `1.333`); the second difference in `U` at `U = 1 / 16`: the exact second-order coefficient `1.122e-2` at the worst, the conserving hf misses it by `1.123e-2`, the conserving 2b by `4.827e-6` (`4.3e-4` of it); the Lehmann kernel at `U = 0` against the bubble file `1.564e-10`; frozen: the exponents within `0.5` of `2` and of `1`, the 2b within `2` per cent of the miss of hf |
+| S14-13 | the conserving cluster against the reference cell and its golden | `0.000e0` on the 64 rows (26 solves); the golden `v4-optical-conserving-dimer` reproduced to `0.000e0`; frozen at `1e-14` |
+| S14-14 | one thread against two | the same file, byte for byte |
+| - | the Kanamori table (a dimer under 2b, the window 8) | 18 solves, finite rows |
+
+The unit tests: `model::lattice::tests` and `model::cluster::tests`
+(`the_probe_is_a_second_direction_of_the_phase`);
+`observables::optical::tests` (`the_onset_shift_is_one_half`,
+`the_combination_cancels_the_onset_shift`,
+`the_cluster_current_is_the_lattice_current`);
+`run::probe::tests` (`the_plan_covers_the_sources`,
+`the_probe_grid_keeps_the_step`, `the_unperturbed_probe_is_the_main_solve`,
+`the_unperturbed_probe_is_the_main_solve_of_a_cluster`,
+`the_kernels_of_a_run`, `the_raw_kernels_sit_half_a_step_early`,
+`the_stages_are_the_entry_point`);
+`config::observables::tests::response_and_eps_are_read`;
+`config::typed::tests::optical_response_against_the_solver`;
+`tests/cli.rs` (`optical_response_diagnostics`,
+`conserving_response_is_reported`: the summary echo, 18 solves, the
+optical file last; 76 passed, 0 failed).
+
+On the kernels (`the_raw_kernels_sit_half_a_step_early`, the reference
+cell at `U = 0`, the order 2): the raw kernel misses the bubble kernel
+by `2.524e-2` on `h = 0.05` and `1.256e-2` on `h / 2`, `0.490` and
+`0.495` of the change of the bubble kernel per step (`5.154e-2` and
+`2.539e-2`): the onset half a step early, first order. The combined
+kernel misses by `3.556e-4` and `9.802e-5`, `1.4` per cent of the raw
+miss, and its miss is second order (`3.6` under the halving).
+
+### 14.4 The cost
+
+Probe solves: `2 (S + 1)` per probe step and axis. Measured with the
+release binary on the Hartree ring of 16 cells at `nt = 400`, `ntau =
+200`, the order 4, four threads, the probe step `300` and the window
+`12` (26 solves, the grid of a solve stopping at the step `312`): the
+bubble run 39.0 s and a peak resident set size of 375,000 kB; the
+conserving run 9 min 11 s and 374,532 kB. The peak is that of the main
+solve, the ordering of 12.2 keeps the probe phase below it; each probe
+solve took about half a propagation. The amplitude: on the free dimer at
+`h = 0.05` the difference to the bubble file is flat at `1.715e-4` from
+`eps = 1e-3` to `1e-7`, `1.786e-4` at `1e-2` and `8.847e-4` at `1e-1`
+(the truncation, about `0.7 eps^2`); the default `1e-3` sits at the
+start of the flat part (a measurement by hand, item 5 of the theory).
+
+### 14.5 Deviations from the plan
+
+1. The third order of the conserving second Born is not shown by an
+   exponent: on the first grid of S14-12 (`h = 0.025`, the couplings
+   `1 / 32` to `1 / 2`) the distances were `7.65e-7`, `1.43e-6`,
+   `1.92e-6`, `7.68e-6` and `1.47e-4`, the exponents `0.90`, `0.42`,
+   `2.00` and `4.26`: the part of the discretization error of the kernel
+   that is linear in `U` (`2.4e-5 U`) covers `U^3` below `U = 0.3`, where
+   the higher orders take over. The case checks the exactness through
+   the second order by the second difference in `U` instead. The plan's
+   "the exponent within 0.5 of 3" holds for `hf` (`2`) and the bubble
+   (`1`) alone.
+2. The step of the grid of a probe is the step of the run to the
+   rounding, not exactly: no neighbouring floating-point value of `tmax`
+   has it for `(3.0, 200, 137)`, the first unit test asserted the exact
+   equality and failed there.
+3. The bound `t >= window + order + 1` at the conserving level came with
+   the onset finding; the first text of 12.1 had `max (window, order)`.
+4. The memory and the amplitude are measurements by hand with the
+   release binary (14.4), not cases of the suite.
+5. One golden for both test profiles: the two runs of the named writer
+   gave the same bytes.
+6. The regular part of the analytic kernel of the certified reference is
+   not zero: it is the variation of `K (t)` over the window
+   (`8.6e-9`); my first assertion of S14-11b said zero.
+7. S14-12 was moved from 100 steps on `[0, 2.5]` with the window 6
+   (39 s) to 50 steps on `[0, 1.25]` with the window 4 (9.5 s).
+8. Process, my slips, all caught and corrected: a line-range edit of a
+   doc comment covered the `#[test]` attribute of a unit test (the test
+   count did not rise and clippy reported its helper unused); S14-14
+   first resolved the dimer as a lattice; three line numbers of a unit
+   test were miscounted; two needless borrows; the first README batch
+   rolled back on an anchor that my own display had cut. No slip of the
+   todo rule in V14.
+
+### 14.6 Gates of V14 and the state of the tree
+
+On `0413659` plus the uncommitted changes of V14, against KadanoffBaym
+`9ba596d` (clean tree), on 2026-12-09, all at the repository root:
+`cargo fmt --check` pass; `cargo clippy --all-targets -- -D warnings`
+pass; `cargo doc --no-deps` without warnings; quick profile 812 passed,
+0 failed, 31 ignored (13:25 to 13:31); release profile 812 passed, 0
+failed, 31 ignored (13:32 to 13:43); over 36 result lines, the count of
+V13. 788 + 24 = 812: 15 unit cases of the library, six cases of
+`tests/optical.rs`, two of `tests/cli.rs` and M6 of
+`tests/multi_orbital.rs`. The 31st ignored case is the named writer
+`write_golden_optical_conserving`. One golden file was written
+(`v4-optical-conserving-dimer`, 65 lines, one file for both profiles);
+no other golden was touched. In `scripts/`: `cargo check --workspace`
+pass without warnings. New files: `src/model/probe.rs`,
+`src/run/probe.rs` and the golden; the tree carries 34 entries after
+the records, none committed. No decision is open.

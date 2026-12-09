@@ -659,6 +659,19 @@ under the doubling of the window is checked separately by the
 spectral weight in a fixed frequency band; the reverse test drops `K` and must
 fail the free case (it yields `sigma = 0` instead of the Drude
 weight); the current operator agrees with `current.txt`.
+### 9.6 The conserving level (V14)
+
+`response = "conserving"` of `[observables.optical_conductivity]`
+replaces the bubble by the conserving response of the solved
+approximation, the finite difference of the solve under a step of the
+vector potential along the observed axis (`docs/theory/optical.md`,
+section 12; `docs/acceptance/v4-contracts.md`, section 11). The column
+set, the probe steps, the window and the axes stay those of 9.3; the
+file is written after every other file; the level is refused in the
+one-shot mode, together with `drude = true` and for a probe step below
+`window + order + 1`. Acceptance: `tests/optical.rs` S14-11 to S14-14
+(`docs/acceptance/v4-index.md`, section 14).
+
 ## 10. Spectral non-negativity
 
 The finite-window Wigner spectrum of a non-stationary propagator is

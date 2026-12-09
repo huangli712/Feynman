@@ -51,8 +51,9 @@ mode), the approximations in their explicit-spin form (clusters) and in
 momentum space (lattices), the Kanamori and electron-phonon vertices, the
 observables (densities, energies and their conservation diagnostics, bond
 and total currents, phonon observables, the time-resolved spectral
-function, the optical conductivity at the RPA level without vertex
-correction), an exact-diagonalization reference module, and the acceptance
+function, the optical conductivity at the RPA level and its conserving
+response by finite differences of a probe of the vector potential), an
+exact-diagonalization reference module, and the acceptance
 suite (conservation laws, analytic limits, exact diagonalization at zero
 coupling, golden standards, thread equivalence).
 
@@ -122,6 +123,7 @@ run.drift_e = <|dE|/N>         # max_t |E_tot(t) - E_tot(0)| / N^M
 run.fdt_failed = <probe steps> # only when the FDT fit of a probe step has no solution
 run.drude_estimate = <t> <axis> <eta> <value> <half>   # only with drude = true of optical_conductivity, one line per probe step
                                  #   and axis: the unverified Drude estimate of the time grid at eta = 1 / (T h) and at its half
+run.optical_probe_solves = <n>  # only with response = "conserving" of optical_conductivity and probe solves: two per source step and axis
 run.time_matsubara = <s>       # only with --diagnostics: the wall-clock seconds of the
 run.time_start = <s>           #   three stages, then the iteration counts
 run.time_propagate = <s>       #   of the solve
@@ -289,6 +291,10 @@ orbs = [0]                       # the site-orbitals of tr_arpes, self_energy, t
 [observables.optical_conductivity] # the Wigner parameters of the optical conductivity and, in addition,
 axis = [0, 1]                   # the observed Cartesian axes: an integer or an array, the first axis alone when absent on a lattice; required on a cluster or a Kanamori table, whose hoppings carry r
 # drude = true                 # optional: the report carries the unverified Drude estimate of the time grid (run.drude_estimate), false by default
+# response = "conserving"      # optional: the conserving response of the solved approximation by finite differences of a probe of the
+                               #   vector potential (docs/theory/optical.md, section 12); "bubble" by default; self-consistent mode only,
+                               #   without drude = true, and t >= window + order + 1
+# eps = 1e-3                   # the amplitude of the step of the probe, with response = "conserving" alone
 
 [observables.two_particle]      # the Wigner spectra of the auxiliary two-time blocks of the approximation
 t = [10]
@@ -315,7 +321,7 @@ channel = ["pp", "ph"]          # required for an electronic table: gw, pp, ph, 
 | `tr_pes` | `tr_pes.txt` | `t k orb omega I` | the photoemission intensity per k point and site-orbital: the probe-weighted correlation function of the lesser component with the Hann probe envelope of the window, whose frequency integral is the probe-weighted mean of `n_k (t)` (several orbitals per site included, the lattice-type models; `nfft >= 4 window + 2`, the frequency axis `2 pi k / (nfft h)`) |
 | `phonon_occupation`, `phonon_spectrum`, `phonon_fluctuation` | `phonon_occupation.txt`, `phonon_spectrum.txt`, `phonon_fluctuation.txt` | `t q n_ph`, `t q omega A` (every probe step), `t q x2 p2` | the phonon number per mode, the phonon spectral function and the second moments of every mode (Holstein, Hubbard-Holstein) |
 | `energy_terms` | `kinetic_site.txt` or `kinetic_k.txt`, `energy_split.txt` | `t site e_kin` (cluster), `t k e_kin` (lattice-type), `t e_h e_corr` | the kinetic energy per site (the terms of a bond split between its two ends) or per k point, and the potential energy split into its Hartree-Fock part `1/2 Re Tr[Sigma^HF rho]` and the correlation part (every model but Holstein) |
-| `optical_conductivity` | `optical_conductivity.txt` | `t axis omega ReSigma ImSigma` | the optical conductivity at the RPA level: the Kubo bubble of the paramagnetic current and the diamagnetic term, no vertex correction; one block of rows per axis of `axis` at every probe step; a lattice-type model (several orbitals per site included, the first axis by default) or a cluster or Kanamori table (`axis` required, the hoppings carry `r`: the real-space kernel, `docs/theory/optical.md` section 10); the Drude row for the stationary free lattice with decoupled bands alone, and `drude = true` adds the unverified estimate `run.drude_estimate` |
+| `optical_conductivity` | `optical_conductivity.txt` | `t axis omega ReSigma ImSigma` | the optical conductivity at the RPA level: the Kubo bubble of the paramagnetic current and the diamagnetic term, no vertex correction, or with `response = "conserving"` the conserving response of the solved approximation by finite differences of a probe of the vector potential (`docs/theory/optical.md` section 12; written after every other file); one block of rows per axis of `axis` at every probe step; a lattice-type model (several orbitals per site included, the first axis by default) or a cluster or Kanamori table (`axis` required, the hoppings carry `r`: the real-space kernel, `docs/theory/optical.md` section 10); the Drude row for the stationary free lattice with decoupled bands alone, and `drude = true` adds the unverified estimate `run.drude_estimate` |
 | `matsubara_spectrum` | `matsubara_spectrum.txt` | `site orb spin omega A` (cluster), `k orb omega A` (lattice-type) | the equilibrium spectral function of the Matsubara component by Pade continuation: `A = - Im G (omega + i eta) / pi`, `G` the Vidberg-Serene continued fraction of the lowest 64 Matsubara frequencies of the Fourier transform of `G^M (tau)`, `eta` four output spacings; the two spins of every site-orbital apart on a cluster, the spin sum on a lattice-type model; every model |
 | `two_particle` | `two_particle.txt` | `t quantity channel i j omega re im` (a cluster, Kanamori included), `t quantity channel q spin i j omega re im` (the electronic blocks of a lattice-type model), `t quantity q omega re im` (the phonon polarization) | the Wigner transform of the retarded component of the auxiliary two-time blocks the approximation keeps: `chi` (`quantity` 0), the solution of its ladder or GW equation (the truncated ladder of TOA, the phonon polarization of Migdal), and `screened` (`quantity` 1), the dynamic screened interaction `V chi V` without the bare vertex; `channel` is the code of `gw` (0), `pp` (1), `ph` (2), `charge` (3) or `spin` (4); `q` and `spin` are `-1` where the model has no such index or the block does not depend on it; `quantity`, `channel`, `q` and `elements` select the rows; every model, the channels of the approximation (`docs/acceptance/v4-contracts.md`, section 5) |
 
@@ -625,6 +631,15 @@ bounds of `PLAN.md` section 6.4 (five and six contours per k point, `ntau =
 | 32 x 32 | 1000 | 115.1 GB | 138.1 GB |
 | 64 x 64 | 400 | 105.7 GB | 126.8 GB |
 
+The conserving optical response (`response = "conserving"`) costs solves,
+not memory: `2 (window + 1)` probe solves per probe step and axis, each the
+real-time stages of the driver on a grid that stops at the last observation.
+They run after every other output, with the self-energy and the approximation
+of the run released, so the peak stays that of the main solve: measured on the
+Hartree ring of 16 cells at `nt = 400`, `ntau = 200`, four threads (26 probe
+solves), 374.5 MB against 375.0 MB for the bubble, in 9 min 11 s against
+39 s (`docs/acceptance/v4-index.md`, section 14).
+
 Measured configurations (release build, order 4, single thread unless
 stated; `PLAN.md` section 6.4 has the full table):
 
@@ -727,8 +742,11 @@ diagonalization (`kanamori_third`; `docs/acceptance/v3-index.md`),
 the multi-orbital FLEX and TOA (`multi_orbital`;
 `docs/acceptance/v4-index.md`, section 10), the auxiliary two-particle
 output (`two_particle`), the Zeeman field (`zeeman`), the second axis, the
-cluster form and the Drude estimate of the optical conductivity
-(`optical`; `docs/acceptance/v4-index.md`), the scale inputs (`scale`),
+cluster form, the Drude estimate and the conserving response of the
+optical conductivity against the bubble file and the exact Lehmann kernel
+(`optical`; `docs/acceptance/v4-index.md`, sections 11 and 14), the
+third-order coefficient of the multi-orbital FLEX and TOA (`multi_orbital`,
+M6), the scale inputs (`scale`),
 the golden standards
 (`tests/golden/`, regenerated only with the consent of the owner), the thread equivalence (`threading`), the binary (`cli`,
 `examples`) and the unit tests of every module.

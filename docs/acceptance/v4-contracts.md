@@ -622,5 +622,74 @@ the cluster as a whole.
   damped Abel integral to `4.9e-9`), the cluster against the lattice of
   its Gamma point (`5.6e-17`), the key vector along `y` (`0`), the f-sum
   of the Hartree ring (recorded).
-* The vertex corrections of `docs/theory/optical.md`, section 11, are
-  not delivered: the decision D12 of `docs/acceptance/v4-index.md`.
+* The vertex corrections of `docs/theory/optical.md`, section 11, were not
+  delivered in V11 (the decision D12 of `docs/acceptance/v4-index.md`);
+  V14 delivers the conserving response by finite differences, section 11.
+
+## 11. The conserving optical response (V14)
+
+The decision D12 (`docs/acceptance/v4-index.md`, 2026-12-09) took the
+third way of `docs/theory/optical.md`, section 11.4: the conserving
+response by finite differences of a probe of the vector potential,
+stated in section 12 of that document.
+
+* `[observables.optical_conductivity]` takes two keys: `response`,
+  `"bubble"` (the default) or `"conserving"`, and `eps`, a float above
+  zero, the amplitude of the step of the probe (`1e-3` when absent).
+* `response = "conserving"` is defined in the self-consistent mode
+  alone: the configuration refuses it in the one-shot mode
+  (`observables.optical_conductivity.response: the conserving response
+  is defined in the self-consistent mode alone (solver.mode =
+  "self-consistent")`), together with `drude = true`
+  (`observables.optical_conductivity.drude: the Drude estimate needs the
+  response over the whole history and is not defined at the conserving
+  level`), and a probe step whose sources would enter the start-up block
+  (`t >= window + order + 1`). `eps` is refused at the bubble level
+  (`observables.optical_conductivity.eps: the key is defined for
+  `response = "conserving"` alone`). Every case is a configuration error
+  (exit code 1) that names its key and its line.
+* The summary prints `observables.optical_conductivity.response =
+  conserving` and `observables.optical_conductivity.eps = <eps>` at the
+  conserving level alone; the report adds
+  `run.optical_probe_solves = <n>`, two per source step and axis, when
+  the run solved at least one probe (the stationary free reference with
+  decoupled bands takes the analytic kernel and solves nothing).
+* `optical_conductivity.txt` keeps its column set, probe steps, window
+  and axes. At the conserving level it is written after every other
+  file: the probe solves run once the run has written its tables and its
+  other observables and released its self-energy and its approximation.
+* What the file is: the response of the solved approximation on the
+  time grid, exact through the orders of `U` of the approximation. The
+  kernel combines the raw step responses of the sources `s` and `s + 1`
+  to cancel the onset of the collocation, half a step early for every
+  solver order; the raw kernel misses the bubble kernel by `0.49` of its
+  change per step, the combined kernel by `0.014` of that, and its
+  difference to the bubble file at `U = 0` is second order in the step
+  (`1.7e-4` on `h = 0.05`, `4.3e-5` on `h / 2`).
+* The unit tests: `src/model/lattice.rs` and `src/model/cluster.rs`
+  (`the_probe_is_a_second_direction_of_the_phase`),
+  `src/run/probe.rs` (the plan, the step of the probe grid, the
+  unperturbed probe against the main solve on a lattice and on a
+  cluster, the stages against the unsplit entry point, the kernels of a
+  run, the raw kernels half a step early against the bubble),
+  `src/observables/optical.rs` (the onset shift of one half for every
+  order; the table of the probed kernel), `src/config/observables.rs`
+  (`response_and_eps_are_read`), `src/config/typed.rs`
+  (`optical_response_against_the_solver`), and `tests/cli.rs`
+  (`optical_response_diagnostics`, `conserving_response_is_reported`).
+* The integration cases `tests/optical.rs`: S14-11 (the conserving file
+  against the bubble file of the free reference cell), S14-11b (the
+  analytic kernel of the stationary free ring), S14-12 (the
+  weak-coupling order against the exact Lehmann kernel of the Hubbard
+  dimer), S14-13 (the cluster against the reference cell and the golden
+  standard), S14-14 (the threads), and the Kanamori table. The numbers
+  are in `docs/acceptance/v4-index.md`, section 14.
+* The golden standard `tests/golden/v4-optical-conserving-dimer.txt`
+  (the free dimer cluster at the probe step `T = 25` with the window
+  `12`, 64 rows): one file for both test profiles, written by
+  `write_golden_optical_conserving`.
+* The cost: `2 (window + 1)` solves per probe step and axis, each the
+  real-time stages of the driver up to the last observation; the peak
+  memory stays that of the main solve (measured on the Hartree ring of
+  16 cells at `nt = 400`: `374.5 MB` against `375.0 MB`; 9 min 11 s
+  against 39 s for 26 solves).

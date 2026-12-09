@@ -53,9 +53,10 @@ constant. The constant is never needed: the implementation evaluates
 *Properties.*
 
 - `\Phi^{FLEX}` is a linear combination of `\Phi`-derivable
-  functionals, so `\Sigma^{FLEX}` is `\Phi`-derivable: `N` and the total
-  energy are conserved under any drive, as for the second Born
-  approximation (`born2.md`, section 2).
+  functionals, so `\Sigma^{FLEX}` is `\Phi`-derivable: `N` is conserved
+  under any drive, and the total energy when the Hamiltonian has no
+  explicit time dependence (a quench to a constant Hamiltonian), as for
+  the second Born approximation (`born2.md`, section 2).
 - The Hartree part is carried once, `-2 + 1 + 1 + 1 = 1`. The
   implementation assembles the Hartree block once from the density
   matrix, exactly as `born2.rs` does, and forms the two-time part as the

@@ -1,4 +1,4 @@
-# The optical conductivity of a lattice or a cluster (v2, S13 and S14; V11)
+# The optical conductivity of a lattice or a cluster (v2, S13 and S14; V11, V14)
 
 The optical response of a solved lattice or cluster at the RPA level,
 without vertex correction: the Kubo bubble of the paramagnetic current
@@ -7,12 +7,15 @@ response to a pulse of the electric field and its windowed Wigner
 transform, the file `optical_conductivity.txt`. Sections 1 to 8 are
 the lattice of v2 (S13 and S14); sections 9 and 10 add the second
 Cartesian axis and the cluster (V11 of the v4 plan), and section 11
-derives the conserving response and its vertex corrections, which V11
-does not deliver. The contract is `docs/acceptance/v2-contracts.md`,
+derives the conserving response and its vertex corrections; section 12
+states the conserving response by finite differences (V14). The contract
+is `docs/acceptance/v2-contracts.md`,
 section 9, and `docs/acceptance/v4-contracts.md`, section 10; the
 acceptance is `docs/acceptance/v2-optical.md` and
-`docs/acceptance/v4-index.md`, section 11. **The output is at the RPA
-level: no vertex correction.**
+`docs/acceptance/v4-index.md`, sections 11 and 14. **The default output
+is at the RPA
+level: no vertex correction; `response = "conserving"` writes the response
+of section 12.**
 
 ## 1. Conventions
 
@@ -314,6 +317,13 @@ deficit is measured, not asserted (`0.039` against `K = 0.518`).
   Cartesian components of the key vectors. `drude = true` (false by
   default) asks for the estimates of section 6. `max (S, order) <= t <=
   nt - S`.
+- The conserving response (V14, section 12): `response = "conserving"`
+  with `eps`, in the self-consistent mode and without `drude`;
+  `model::Potential` and `model::Probe`, `Lattice::block_in`,
+  `velocity_in`, `curvature_in`, `hamiltonian_in`, `Cluster::one_particle_in`
+  and `hamiltonian_in`, the driver's `matsubara_stage`, `real_time_stage`
+  and `prime_matsubara`, `src/run/probe.rs`, and
+  `observables::optical::ProbedKernel`.
 - The example `configs/lattice-optical.toml` (the `4 x 4` lattice under
   the quench `U: 0 -> 2`, the probe steps `T = 8` and `T = 12`), the
   acceptance cases `tests/optical.rs`.
@@ -323,7 +333,9 @@ from the propagator `G` that the run solved (Hartree-Fock, second Born,
 GW, the ladders, FLEX, Migdal); the lattice two-particle response that
 dresses the current vertex is not resummed and the electron-phonon
 vertex correction of a Holstein run is absent. The approximation of the
-run enters `G` only.
+run enters `G` only. With `response = "conserving"` the response is that of
+section 12: the change of the self-energy with the field is included, for
+the self-consistent mode of every approximation.
 
 ## 9. The second Cartesian axis (V11a)
 
@@ -470,7 +482,8 @@ The bubble of section 3 is the response of a fixed propagator. The
 response of the solved run also carries the change of the self-energy
 with the field. This section derives that response for the
 approximations of the run, states what the conserving vertex correction
-is, and why V11 delivers no `vertex` key.
+is, and why V11 delivers no `vertex` key; section 12 states the way V14
+takes.
 
 ### 11.1 The response as a functional derivative
 
@@ -629,5 +642,254 @@ approximations. V11 delivers this section and no `vertex` key. The
 choice is the decision D12 of `docs/acceptance/v4-index.md`: (A) to
 stay at the RPA level; (B) way 3 for the self-consistent mode of every
 approximation; (C1) way 1(a) as the plan words it; (C2) way 1(b), the
-term of order `K` complete. Until it is taken the output stays at the
-RPA level and the kernel of the Drude row (section 6) is the bubble.
+term of order `K` complete. The decision was taken on 2026-12-09, way 3:
+section 12 states it as implemented; the default output, the Drude row
+and the estimates of section 6 keep the bubble.
+
+## 12. The conserving response by finite differences (V14)
+
+Section 11.4 names three ways to the conserving response; the owner
+chose the third (the decision D12 of `docs/acceptance/v4-index.md`,
+2026-12-09). This section states it as it is implemented: what
+`response = "conserving"` of `optical_conductivity` writes, the solves
+it costs, and what its checks do and do not prove.
+
+### 12.1 The probe and the kernel
+
+Let `A (t)` be the vector potential of the run along the direction of
+its pulse (zero without one) and `x` the observed Cartesian axis. For a
+source step `s` and a sign, the probe superposes a step of the vector
+potential along `e_x` on the grid points:
+
+```math
+A^± (t_n) = A (t_n) e_alpha ± eps e_x   for n >= s,    A (t_n) e_alpha   for n < s,
+```
+
+with the Matsubara slot and the steps before `s` untouched. The run is
+solved again under this potential, up to a step `t >= s`, and the
+current along `x` is taken at `t` with the velocity of the perturbed
+potential, `< j_x (t) >_± (s)`. The raw kernel of the source `s` is
+
+```math
+raw_s (t) = [ < j_x (t) >_- (s) - < j_x (t) >_+ (s) ] / (2 eps),   t >= s.
+```
+
+It is the response of the current to the electric field. The step of
+the vector potential is the field `E_x = - d A_x / d t = ∓ eps delta (t - s)`,
+and the response to the field is
+
+```math
+d < j_x (t) > = int ds sigma_x (t, s) E_x (s),
+```
+
+the kernel of section 4 with its contact term (section 11.1 writes the
+response to the vector potential itself, whose kernel is
+`K_x delta + chi^R_jj`). The samples of the windowed transform (section
+5) are `sigma_x (T + l, T - l)`, `l = 0..S`.
+
+The raw kernel is not the kernel of section 4 on the grid: the solver
+places the onset half a step early. The library solves the Dyson
+equation by implicit collocation (`../KadanoffBaym/src/dyson/timestep.rs`):
+the row `n` carries `H_n` at the grid point, the time derivative is the
+backward differentiation of order `k + 1`, the integrals the Gregory
+weights. A step switched on at the grid point `s` therefore acts in
+the row `s` as if it had acted over the whole step. In the free
+equation the step response at the delay `j h`, in units of the step,
+is `w_j`: `w_0 = 1 / b_0` with the leading coefficient `b_0` of the
+backward differentiation, then `w_j - w_{j - 1}` tending to `1`; the
+sequence `w_j - j` settles at `c`: `1 / 2` for every order, by the
+generating function of the sequence, `1 / ((1 - z) B (z))` with `B` the
+polynomial of the weights (`B (1) = 0`, `B' (1) = - 1`, `B'' (1) = 1`).
+The raw kernel is the kernel of section 4 taken at the source `s - c h`,
+up to the transient of the first `k + 1` steps:
+
+```math
+raw_s (t) = sigma_x (t, s - c h) + O (transient).
+```
+
+The kernel at the grid source is the combination of two raw kernels,
+
+```math
+sigma_x (t, s) = (1 - c) raw_s (t) + c raw_{s + 1} (t),   t >= s + 1,
+```
+
+which cancels the shift; `c` is computed from the weights of the order.
+Measured on the reference cell at `U = 0` (item 1 of 12.4): a raw kernel
+misses the bubble kernel by `0.49` of its change per step, the combined
+kernel by `0.014` of that, and what remains is second order in the step.
+The zero-delay sample is the diamagnetic term `K_x (T)` of the main run,
+as for the bubble kernel: in the continuum the density matrix does not
+answer a potential applied at the same step (`[ J_x, J_x ] = 0`), so no
+probe is needed there. A probe step keeps its sources out of the start-up
+block, where the polynomial differentiation of the block handles the
+onset differently: `T >= S + k + 1`.
+of the main run, as for the bubble kernel: in the continuum the
+density matrix does not answer a potential applied at the same step
+(`[ J_x, J_x ] = 0`), so no probe is needed there. A probe step keeps
+its sources out of the start-up block, where the polynomial
+differentiation of the block handles the onset differently:
+`T >= S + k + 1`.
+
+What the kernel is, section 11.4 states: the derivative of the solve as
+the code performs it, on the time grid. In the self-consistent mode,
+converged, of a Phi-derivable approximation it is the response of the
+solved approximation to every order of `K`, the conserving one, up to
+`O ( eps^2 )`, the residual of the solve over `eps`, and the
+discretization. The one-shot mode is refused by the configuration.
+
+Three remarks on the grid.
+
+- The bubble kernel integrates the segment by the Gregory row `t - s`
+  (section 4); the probe kernel is the response of the collocation to
+  a step: two discretizations of one response. They agree as the grid
+  is refined; item 1 of 12.4 measures how fast.
+- The stationary free reference with decoupled bands, the lattice for
+  which the writer puts the Drude row `D = K` (section 6), takes the
+  analytic kernel, the constant `K (t)`: its bands do not exchange
+  particles, the current answers the step through the velocity operator
+  alone, the raw kernel is `K sin (eps d_x) / (eps d_x)` at every
+  delay, and the probe would bring an error of `O (eps^2)` into a
+  regular part that is zero. No probe solve runs for it.
+- A finite window carries no Drude weight (section 6), for this kernel
+  as for the bubble. The estimate of `drude = true` integrates the
+  bubble over the whole history and has no counterpart here at a
+  finite cost: the two keys are refused together.
+
+### 12.2 The solves
+
+Every raw kernel and every sign is one solve. It starts from the
+Matsubara component of the run, solved once and shared by every probe
+solve, so that the difference of the two signs does not carry the noise
+of two Matsubara loops. The approximation is a fresh object of the
+approximation of the run, primed on that component: one evaluation of
+its Matsubara entry, the state the Matsubara stage leaves on its
+accepted iterate, then the reset the driver performs after the stage.
+Then the start-up block and the propagation up to the step `t`: the
+stages 2 and 3 of the driver alone, with the settings of the solver of
+the run, on the grid of the run: the step of the run to the rounding
+(exactly, when a neighbouring floating-point value of `tmax` has it; one
+unit in the last place off otherwise) and the same start-up block; the
+propagation stops after the last observation. Without the step the probe
+reproduces the real-time stages of the main solve bit for bit. A probe
+solve that does not converge fails the run.
+
+A probe step `T` and an axis need the raw kernels of the `S + 1`
+sources `T - S..T`: `2 (S + 1)` solves per probe step and axis, the
+zero-delay sample being the diamagnetic term. A solve with the source
+`s` gives the current at every step `t >= s`, so a source is solved
+once, up to the furthest step that observes it, and probe steps closer
+than the window share their sources. The solves run one after another,
+each with the threads of the solver.
+
+The memory. A probe solve holds a Green's function, a self-energy and
+the workspaces of an approximation next to the main solution. The run
+therefore writes its other outputs first (the tables of `G` and `Sigma`,
+every observable except `optical_conductivity`), releases its
+self-energy and its approximation, and keeps the solved Green's
+function, which the optical file needs for the diamagnetic term. The
+peak of the probe phase is then the main Green's function plus one
+solve of a shorter grid, below the peak of the main solve. Measured on
+the Hartree ring of 16 cells at `nt = 400` and `ntau = 200` (26 probe
+solves): the peak of the conserving run is that of the bubble run,
+`374.5 MB` against `375.0 MB`; the solves took 9 minutes against 39
+seconds for the run itself, about half a propagation each.
+
+### 12.3 The vector potential along a second direction
+
+The Peierls phase of the models takes one vector potential, along the
+direction of the field (`docs/theory/lattice.md`, section 2, and
+section 10): `k - A (t) e_alpha` and `exp (-i A (t) axis . D_ij)`. The
+probe is along `e_x`, a second direction whenever `x` is not the
+direction of the field. The potential of a step becomes a pair, `a`
+along the direction of the field and `b` along the Cartesian axis `x`
+(`model::Potential`), and the phases are
+
+```math
+exp (i [ k . d - a (axis . d) - b d_x ])     (a lattice; d the displacement of the hopping),
+exp (-i [ a (axis . D_ij) + b D_ij,x ])      (a cluster; D_ij the key vector).
+```
+
+With `b = 0` these are the phases of sections 2 and 10, bit for bit.
+The functions that take the pair are `Lattice::block_in`,
+`velocity_in`, `curvature_in` and `hamiltonian_in`, and
+`Cluster::one_particle_in` and `hamiltonian_in`, with the history of
+the probe on the Kadanoff-Baym steps (`model::Probe`); the functions of
+sections 2, 8 and 10 keep their signatures and delegate. The current of
+a probe solve is the operator of the kernel under the perturbed
+potential: the velocity block of the pair along `x` (a lattice), the
+factor `E_x` of section 10 with the block of the perturbed `h` (a
+cluster).
+
+### 12.4 The checks
+
+The cases are S14-11 to S14-14 of `tests/optical.rs` and the unit tests
+of `src/run/probe.rs` and `src/observables/optical.rs`; the numbers are
+the measured ones of the quick test profile.
+
+1. *`U = 0`.* The probe kernel against the bubble kernel of the same
+   free run, the reference cell of two coupled bands: a check of
+   convergence on the time grid, not an exact one (section 11.4). On the
+   kernels (`the_raw_kernels_sit_half_a_step_early`): a raw kernel
+   misses the bubble kernel by `0.490` of its change per step
+   (`0.495` on the halved step), first order; the combined kernel misses
+   by `0.014` of that, and its miss is second order (`3.6` under the
+   halving). On the files (S14-11): `1.7e-4` on `h = 0.05` and
+   `4.3e-5` on `h / 2`.
+2. *The weak-coupling order against the exact diagonalization.* (S14-12)
+   On the half-filled Hubbard dimer in equilibrium (`mu = U / 2`), with
+   the exact kernel from the Lehmann sum of the current: the current
+   commutes with the total spin, so the ground singlet couples to the
+   ionic singlet of energy `U`, whose gap
+   `(U + sqrt (U^2 + 16 t^2)) / 2 = 2 |t| + U / 2` carries the order
+   `U`. The distances `d (U)` are taken between the windowed rows of the
+   parts of the kernels that depend on `U`, the rows at `U` without the
+   rows at `U = 0`, at `U = 1/8, 1/16, 1/32`: what the discretization of
+   12.1 gets wrong at `U = 0` drops out. Under `hf` the probe is exact
+   to the first order, the time-dependent Hartree response: `d (U)` as
+   `U^2` (measured exponents `2.03` and `2.02`). The bubble of the `hf`
+   run: `Sigma^HF = U / 2` on every site-orbital is a shift of `mu`, its
+   propagator and its bubble do not depend on `U`, so `d (U)` is the
+   exact part itself: `U` (`1.20` and `1.33`); frozen within `0.5` of
+   `2` and of `1`. Under `2b` the probe is exact through the second
+   order. Its third order is not resolved by the exponent on this grid:
+   the part of the discretization error of the kernel that is linear in
+   `U` (`2.4e-5 U` on `h = 0.025`) covers `U^3` below `U = 0.3`, where
+   the higher orders take over (measured exponents `0.90`, `0.42`,
+   `2.00` and `4.26` from `U = 1/16` to `1/2`). The exactness through
+   the second order is checked by the second difference in `U` instead,
+   `[K (U) - 2 K (0) + K (- U)] / U^2` at `U = 1/16`, in which the part
+   of the error linear in `U` cancels: the conserving `2b` reproduces
+   the second-order coefficient of the exact kernel to `4.8e-6`
+   (`4.3e-4` of it), where the conserving `hf` misses it by `1.1e-2`,
+   its whole size. This is the check that separates the levels: a
+   conserving approximation whose self-energy is exact through an order
+   of `U` has a response exact through that order; the bubble of its
+   propagator does not.
+3. *The cluster against the reference cell.* (S14-13) The conserving
+   file of the dimer as a cluster and as the lattice of one k point, the
+   two implementations of the phase of 12.3: the same rows, bit for
+   bit (`0` on the 64 rows). The golden standard
+   `v4-optical-conserving-dimer` is one file for both test profiles.
+4. *The threads.* (S14-14) The file is the same with one and two
+   threads, byte for byte.
+5. *`eps`.* Measured on the free dimer at `h = 0.05`: the difference to
+   the bubble is flat at `1.715e-4` from `eps = 1e-3` to `1e-7`,
+   `1.79e-4` at `1e-2` and `8.8e-4` at `1e-1` (the truncation, about
+   `0.7 eps^2`); the residual of the solve divided by `eps` does not
+   show up to `1e-7`. The default `1e-3` sits at the start of the flat
+   part.
+6. *The analytic kernel.* (S14-11b) The stationary free ring solves
+   nothing and keeps its Drude row; the regular part of its file is the
+   variation of `K (t)` over the window at the accuracy of the run
+   (`8.6e-9`), and the bubble file stands next to it within `3.3e-9`.
+
+No check is exact at a finite coupling: the conserving response is a
+property of the solved approximation on the grid, and its evidence is
+the order in `U` of item 2.
+
+*Status*: the theory of V14 (2026-12-09), written before the
+implementation under the design principle 4 of the v4 plan and revised
+after the Oracle round on blocking problems (five findings, all
+confirmed against the code) and after the onset of 12.1 was derived from
+the solver. Implemented as written; the record is
+`docs/acceptance/v4-index.md`, section 14.
