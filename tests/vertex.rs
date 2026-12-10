@@ -21,7 +21,10 @@
 //! `V`: the conservation of the particle-hole ladder in the pure-`V`
 //! quench is the gate of its acceptance, and case E tabulates the
 //! equilibrium dimer with `U` and `V` against the exact thermal state
-//! (`docs/acceptance/approximation-error/p7/`).
+//! (`docs/acceptance/approximation-error/p7/`). Cases X and X-K (V16 (c) of
+//! the v5 plan) measure the weak-coupling exponent of the five
+//! approximations with the bond against the exact evolution, on the cluster
+//! and in momentum space.
 
 // the shared helpers of `util` are used in full by the other test binaries
 #![allow(dead_code, unused_imports)]
@@ -38,13 +41,19 @@ use kadanoffbaym::types::MATSUBARA;
 use kadanoffbaym::io::fmt_g17;
 use kadanoffbaym::observables::density_matrix;
 
-use feynman::ed::{KanamoriModel, SectorModel, ThermalState};
-use feynman::greens::GreenSet;
-use feynman::model::{Cluster, Coupling, Drive};
+use feynman::ed::{HubbardModel, KanamoriModel, RealTimeEvolution, SectorModel, ThermalState};
+use feynman::greens::{GreenSet, KPointIdx};
+use feynman::model::{Cluster, Coupling, Drive, Lattice};
 use feynman::output::write_table;
-use feynman::sigma::{GW, HartreeFock, SecondBorn, TMatrixPH, TMatrixPP};
+use feynman::sigma::{
+    GW, HartreeFock, KPointGW, KPointHartreeFock, KPointSecondBorn, KPointTPH, KPointTPP,
+    SecondBorn, TMatrixPH, TMatrixPP,
+};
 
-use util::{HSTEP, K, Run, Solved, ZeroSelfEnergy, golden_path, is_release};
+use util::{
+    HSTEP, K, LatticeRun, Run, Solved, ZeroSelfEnergy, fourier_to_cluster, golden_path, is_release,
+    ring_with_bonds,
+};
 
 /// The directory of the approximation-error tables of P7.
 const ERROR_DIR: &str = concat!(
@@ -408,6 +417,377 @@ fn w_weak_coupling_with_v() {
     let (c1, c2) = (correction[1], correction[0]);
     eprintln!("W: (n_2B - n_HF)/V^2 at V = 0.1: {c1:.6}, at V = 0.05: {c2:.6}");
     assert!(((c1 - c2) / c2).abs() < 0.1, "{c1} vs {c2}");
+}
+
+/// The approximations of the weak-coupling cases with the bond.
+#[derive(Clone, Copy)]
+enum Bonded {
+    /// The Hartree-Fock theory.
+    Hf,
+
+    /// The second Born approximation.
+    Born,
+
+    /// GW.
+    Gw,
+
+    /// The particle-particle ladder.
+    Tpp,
+
+    /// The particle-hole ladder.
+    Tph,
+}
+
+impl Bonded {
+    /// The name in the tables.
+    fn name(self) -> &'static str {
+        match self {
+            Bonded::Hf => "hf",
+            Bonded::Born => "2b",
+            Bonded::Gw => "gw",
+            Bonded::Tpp => "tpp",
+            Bonded::Tph => "tph",
+        }
+    }
+
+    /// The range of the weak-coupling exponent of a one-body observable
+    /// that the case asserts, `None` where the exponent is recorded alone.
+    /// The error of the Hartree-Fock density starts at the second order of
+    /// the couplings, the one of the second Born and of the particle-particle
+    /// ladder at the third order (`docs/theory/vertex.md`, section 5: at
+    /// order `V^2` the particle-particle self-energy carries the direct and
+    /// the exchange term of the second Born); GW and the particle-hole
+    /// ladder close the direct term alone with a bond, so their error starts
+    /// at the second order and is recorded.
+    fn asserted_range(self) -> Option<std::ops::RangeInclusive<f64>> {
+        match self {
+            Bonded::Hf => Some(1.7..=2.6),
+            Bonded::Born | Bonded::Tpp => Some(2.7..=3.6),
+            Bonded::Gw | Bonded::Tph => None,
+        }
+    }
+}
+
+/// The couplings `lambda` of the weak-coupling cases with the bond.
+const LAMBDAS: [f64; 3] = [0.5, 0.25, 0.125];
+
+/// The asymmetric dimer with the bond `v` between the sites: hopping `1`,
+/// the on-site energies `- 0.4` and `0.6`, `mu = 0.1`.
+fn asymmetric_bonded_dimer(u: Coupling, v: Coupling) -> Cluster {
+    Cluster::new(
+        2,
+        1,
+        vec![Coupling::constant(-0.4), Coupling::constant(0.6)],
+        vec![(0, 1, Coupling::constant(1.0))],
+        vec![u; 2],
+        vec![(0, 1, v)],
+        Coupling::constant(0.1),
+    )
+    .unwrap()
+}
+
+/// The exact evolution of the asymmetric dimer after the quench
+/// `(U, V): (0, 0) -> (u, v)` at `t = 0` at `beta`: the quenched model and
+/// the evolution of the free thermal state.
+fn bonded_evolution(u: f64, v: f64, beta: f64) -> (HubbardModel, RealTimeEvolution) {
+    let sites = vec![-0.4, 0.6];
+    let hopping = vec![(0, 1, 1.0)];
+    let model0 = HubbardModel::new(2, sites.clone(), hopping.clone(), vec![0.0; 2], 0.1);
+    let model1 = HubbardModel::new(2, sites, hopping, vec![u; 2], 0.1).with_v(vec![(0, 1, v)]);
+    let evolution = RealTimeEvolution::new(&model0, &model1, beta);
+    (model1, evolution)
+}
+
+/// The exact evolution of the ring of four sites (hopping `- 1`, `mu = 1`)
+/// with the nearest-neighbour bond after the quench
+/// `(U, V): (0, 0) -> (u, v)` at `t = 0` at `beta`: the quenched model and
+/// the evolution of the free thermal state.
+fn ring_bonded_evolution(u: f64, v: f64, beta: f64) -> (HubbardModel, RealTimeEvolution) {
+    let mut hopping = Vec::new();
+    let mut bonds = Vec::new();
+    for i in 0..3 {
+        hopping.push((i, i + 1, -1.0));
+        bonds.push((i, i + 1, v));
+    }
+    hopping.push((0, 3, -1.0));
+    bonds.push((0, 3, v));
+    let model0 = HubbardModel::new(4, vec![0.0; 4], hopping.clone(), vec![0.0; 4], 1.0);
+    let model1 = HubbardModel::new(4, vec![0.0; 4], hopping, vec![u; 4], 1.0).with_v(bonds);
+    let evolution = RealTimeEvolution::new(&model0, &model1, beta);
+    (model1, evolution)
+}
+
+/// The times `t = 0 .. nt hstep` of the steps `0..=nt`.
+fn times(nt: i64) -> Vec<f64> {
+    (0..=nt).map(|tstp| tstp as f64 * HSTEP).collect()
+}
+
+/// The exact site densities `n_i` of the evolution at the steps `0..=nt`:
+/// `exact[tstp][i]`, the spin sum.
+fn exact_site_densities(
+    evolution: &RealTimeEvolution,
+    model: &HubbardModel,
+    nt: i64,
+) -> Vec<Vec<f64>> {
+    let d = model.n_spin_orbitals();
+    evolution
+        .density_matrix_values(model, &times(nt))
+        .iter()
+        .map(|rho| {
+            (0..model.n_sites)
+                .map(|i| {
+                    (0..2)
+                        .map(|sigma| rho[(2 * i + sigma) * d + 2 * i + sigma].re)
+                        .sum()
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The exact momentum distribution `n_k` of the evolution of the ring at
+/// the steps `0..=nt`: `exact[tstp][k]`, the spin sum,
+/// `n_k = sum_{i j} e^{i k (R_i - R_j)} < c^dag_i c_j > / N` at the phases
+/// `ks` of `Lattice::k_point`.
+fn exact_momentum_distribution(
+    evolution: &RealTimeEvolution,
+    model: &HubbardModel,
+    ks: &[f64],
+    nt: i64,
+) -> Vec<Vec<f64>> {
+    let n = model.n_sites;
+    let d = model.n_spin_orbitals();
+    evolution
+        .density_matrix_values(model, &times(nt))
+        .iter()
+        .map(|rho| {
+            ks.iter()
+                .map(|&k| {
+                    (0..n)
+                        .map(|i| {
+                            (0..n)
+                                .map(|j| {
+                                    let phase = k * (i as f64 - j as f64);
+                                    (0..2)
+                                        .map(|sigma| {
+                                            // < c^dag_i c_j > is rho_{j i}
+                                            let x = rho[(2 * j + sigma) * d + 2 * i + sigma];
+                                            x.re * phase.cos() - x.im * phase.sin()
+                                        })
+                                        .sum::<f64>()
+                                })
+                                .sum::<f64>()
+                        })
+                        .sum::<f64>()
+                        / n as f64
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Solves the cluster with the approximation `approx` on `run`: `G`.
+fn solve_bonded(run: &Run, cluster: &Cluster, approx: Bonded) -> GreenSet {
+    match approx {
+        Bonded::Hf => solve_hf(run, cluster).0,
+        Bonded::Born => solve_2b(run, cluster).0,
+        Bonded::Gw => solve_gw(run, cluster).0,
+        Bonded::Tpp => solve_tpp(run, cluster).0,
+        Bonded::Tph => solve_tph(run, cluster).0,
+    }
+}
+
+/// Solves the lattice with the approximation `approx` on `run`: `G`.
+fn solve_bonded_lattice(run: &LatticeRun, lattice: &Lattice, approx: Bonded) -> GreenSet {
+    let nt = run.contour.nt;
+    match approx {
+        Bonded::Hf => run.solve(&mut KPointHartreeFock::new(lattice, nt)).0,
+        Bonded::Born => run.solve(&mut KPointSecondBorn::new(lattice, nt, HSTEP)).0,
+        Bonded::Gw => run.solve(&mut KPointGW::new(lattice, nt, HSTEP)).0,
+        Bonded::Tpp => run.solve(&mut KPointTPP::new(lattice, nt, HSTEP)).0,
+        Bonded::Tph => run.solve(&mut KPointTPH::new(lattice, nt, HSTEP)).0,
+    }
+}
+
+/// The site densities of the asymmetric dimer with the bond after the
+/// quench `(U, V): (0, 0) -> (u, v)` at `t = 0` under the approximation
+/// `approx`: the largest error over the sites and the steps against the
+/// exact densities `exact`, on the fixed grid of the weak-coupling cases of
+/// `tests/toa.rs` (the quick grid, solver order 4).
+fn bonded_density_error(u: f64, v: f64, exact: &[Vec<f64>], approx: Bonded) -> f64 {
+    let cluster = asymmetric_bonded_dimer(
+        Coupling::driven(0.0, u, Drive::step(0.0)),
+        Coupling::driven(0.0, v, Drive::step(0.0)),
+    );
+    let run = Run::with_grid(&cluster, 4, 0.5, 20, 24, 5.0, HSTEP);
+    let g = solve_bonded(&run, &cluster, approx);
+    (0..=run.contour.nt)
+        .map(|tstp| {
+            (0..2)
+                .map(|i| {
+                    let found: f64 = (0..2).map(|sigma| site_density(&g, tstp, i, sigma)).sum();
+                    (found - exact[tstp as usize][i]).abs()
+                })
+                .fold(0.0, f64::max)
+        })
+        .fold(0.0, f64::max)
+}
+
+/// The momentum distribution `n_k (t)` of the ring of four sites with the
+/// bond in momentum space after the quench `(U, V): (0, 0) -> (u, v)` at
+/// `t = 0` under the approximation `approx`: the largest error over the k
+/// points and the steps against the exact distribution `exact`, on the
+/// fixed grid of `bonded_density_error`. The site densities are no
+/// observable of the ring: the state and the quench are translation
+/// invariant, so a site density is the filling at every time.
+fn ring_bonded_momentum_error(u: f64, v: f64, exact: &[Vec<f64>], approx: Bonded) -> f64 {
+    let lattice = ring_with_bonds(
+        4,
+        -1.0,
+        Coupling::driven(0.0, u, Drive::step(0.0)),
+        Coupling::driven(0.0, v, Drive::step(0.0)),
+        1.0,
+    );
+    let run = LatticeRun::with_grid(&lattice, 4, 0.5, 20, 24, 5.0, HSTEP);
+    let g = solve_bonded_lattice(&run, &lattice, approx);
+    (0..=run.contour.nt)
+        .map(|tstp| {
+            (0..lattice.nk())
+                .map(|k| {
+                    // the block of a k point and a spin is `1 x 1`
+                    let found: f64 = (0..2)
+                        .map(|spin| density_matrix(g.get(KPointIdx(k), spin), tstp).get(0, 0).re)
+                        .sum();
+                    (found - exact[tstp as usize][k]).abs()
+                })
+                .fold(0.0, f64::max)
+        })
+        .fold(0.0, f64::max)
+}
+
+/// The errors at `lambda = 1 / 2, 1 / 4, 1 / 8` of `(U, V) = (1, 0.5)` and
+/// the local exponents `log2 ( e (lambda) / e (lambda / 2) )` of the five
+/// approximations for the measure `measure` (`(u, v, exact, approx)`): the
+/// exact observable at every step is taken from the evolution
+/// `evolution` `(u, v)` by `exact_of`; printed, and asserted for the
+/// approximations of `asserted_range`.
+fn exponents_with_v(
+    case: &str,
+    measure: impl Fn(f64, f64, &[Vec<f64>], Bonded) -> f64,
+    evolution: impl Fn(f64, f64) -> (HubbardModel, RealTimeEvolution),
+    exact_of: impl Fn(&HubbardModel, &RealTimeEvolution) -> Vec<Vec<f64>>,
+) {
+    let (u0, v0) = (1.0, 0.5);
+    let mut exact = Vec::new();
+    for lambda in LAMBDAS {
+        let (model, evolution) = evolution(lambda * u0, lambda * v0);
+        exact.push(exact_of(&model, &evolution));
+    }
+    for approx in [
+        Bonded::Hf,
+        Bonded::Born,
+        Bonded::Gw,
+        Bonded::Tpp,
+        Bonded::Tph,
+    ] {
+        let mut error = [0.0f64; 3];
+        for (k, lambda) in LAMBDAS.into_iter().enumerate() {
+            error[k] = measure(lambda * u0, lambda * v0, &exact[k], approx);
+            eprintln!(
+                "X{case}: {}, lambda = {lambda}: error {:.6e}",
+                approx.name(),
+                error[k]
+            );
+        }
+        for k in 1..3 {
+            let x = (error[k - 1] / error[k]).log2();
+            eprintln!(
+                "X{case}: {}, lambda = {}: exponent {x:.4}",
+                approx.name(),
+                LAMBDAS[k]
+            );
+            if let Some(limit) = approx.asserted_range() {
+                assert!(
+                    limit.contains(&x),
+                    "X{case}: lambda = {}, {}: exponent {x:.4}",
+                    LAMBDAS[k],
+                    approx.name()
+                );
+            }
+        }
+    }
+}
+
+/// Case X (V16 (c) of the v5 plan): the weak-coupling exponent with the
+/// bond on the cluster. The exact reference with a bond,
+/// `HubbardModel::with_v`, enters an integration test here for the first
+/// time and is checked once against the Kanamori image of `ed_dimer`
+/// (`U' = V`, `J = 0`) on the equilibrium site densities. The site densities
+/// of the asymmetric dimer after the quench
+/// `(U, V): (0, 0) -> lambda (1, 0.5)` at `lambda = 1 / 2, 1 / 4, 1 / 8`
+/// against the exact evolution: the error of the Hartree-Fock theory starts
+/// at the second order (the exponent near 2), the one of the second Born and
+/// of the particle-particle ladder at the third order (near 3); the
+/// exponents of GW and of the particle-hole ladder, near 2, are recorded.
+#[test]
+fn x_weak_coupling_exponent_with_v() {
+    let (u, v, mu, beta) = (1.0, 0.5, 0.1, 5.0);
+    let model = HubbardModel::new(2, vec![-0.4, 0.6], vec![(0, 1, 1.0)], vec![u; 2], mu)
+        .with_v(vec![(0, 1, v)]);
+    let state = ThermalState::new(&model, beta);
+    let image = KanamoriModel::new(
+        1,
+        2,
+        vec![-0.4, 0.6],
+        vec![(0, 1, 1.0)],
+        vec![u; 2],
+        vec![v; 2],
+        vec![0.0; 2],
+        mu,
+    );
+    let rho = ThermalState::new(&image, beta).density_matrix(&image);
+    for i in 0..2 {
+        let found: f64 = (0..2).map(|sigma| state.density(&model, i, sigma)).sum();
+        // the site `i` is the orbital `i` of the image: the spin-orbital
+        // `(m, sigma)` sits at `2 m + sigma`
+        let exact = rho[4 * (2 * i) + 2 * i] + rho[4 * (2 * i + 1) + 2 * i + 1];
+        assert!(
+            (found - exact).abs() <= 1e-12,
+            "X: site {i}: {found:.12} against the Kanamori image {exact:.12}"
+        );
+    }
+    exponents_with_v(
+        "",
+        bonded_density_error,
+        |u, v| bonded_evolution(u, v, beta),
+        |model, evolution| exact_site_densities(evolution, model, 20),
+    );
+}
+
+/// Case X-K (V16 (c) of the v5 plan): case X in momentum space, the ring
+/// of four sites with the nearest-neighbour bond under the momentum-space
+/// Hartree-Fock theory, second Born, GW and the two ladders of the pair
+/// basis (`docs/theory/kpoint_ladder.md`, section 6), against the exact
+/// evolution of `HubbardModel::new(4, ..).with_v(..)`: the momentum
+/// distribution `n_k (t)`, with the same expectations as case X.
+#[test]
+fn x_weak_coupling_exponent_with_v_in_momentum_space() {
+    let lattice = ring_with_bonds(
+        4,
+        -1.0,
+        Coupling::constant(0.0),
+        Coupling::constant(0.0),
+        1.0,
+    );
+    let ks: Vec<f64> = (0..lattice.nk())
+        .map(|k| lattice.k_point(KPointIdx(k))[0])
+        .collect();
+    exponents_with_v(
+        "-K",
+        ring_bonded_momentum_error,
+        |u, v| ring_bonded_evolution(u, v, 5.0),
+        |model, evolution| exact_momentum_distribution(evolution, model, &ks, 20),
+    );
 }
 
 /// Case G: the golden standard of the active test profile, the dimer quench

@@ -113,8 +113,47 @@ impl Run {
         beta: f64,
         hstep: f64,
     ) -> Run {
+        Run::sized(cluster, order, mix, nt, ntau, beta, hstep, 4)
+    }
+
+    /// [`Run::with_grid`] with the dense block of the size of `cluster`,
+    /// `2 x sites x orbitals` (the block of `with_grid` has four rows and
+    /// columns whatever the cluster).
+    pub fn with_block(
+        cluster: &Cluster,
+        order: i64,
+        mix: f64,
+        nt: i64,
+        ntau: i64,
+        beta: f64,
+        hstep: f64,
+    ) -> Run {
+        Run::sized(
+            cluster,
+            order,
+            mix,
+            nt,
+            ntau,
+            beta,
+            hstep,
+            (2 * cluster.n_site_orbitals()) as i64,
+        )
+    }
+
+    /// A run on the given grid with the dense block of the size `d`.
+    #[allow(clippy::too_many_arguments)]
+    fn sized(
+        cluster: &Cluster,
+        order: i64,
+        mix: f64,
+        nt: i64,
+        ntau: i64,
+        beta: f64,
+        hstep: f64,
+        d: i64,
+    ) -> Run {
         let tmax = nt as f64 * hstep;
-        let contour = Contour::new(nt, ntau, 4, 4, tmax, beta);
+        let contour = Contour::new(nt, ntau, d, d, tmax, beta);
         let layout = SpinLayout::Dense {
             n_orb: cluster.n_site_orbitals(),
         };
@@ -291,6 +330,23 @@ pub fn hubbard_atom(u: Coupling, mu: Coupling) -> Cluster {
         vec![],
         mu,
     )
+    .unwrap()
+}
+
+/// The Kanamori atom: one site with two orbitals and the Kanamori
+/// couplings `u`, `up`, `j` on both orbitals, no hopping, `mu`.
+pub fn kanamori_atom(u: Coupling, up: Coupling, j: Coupling, mu: f64) -> Cluster {
+    Cluster::new(
+        1,
+        2,
+        vec![Coupling::constant(0.0); 2],
+        vec![],
+        vec![u; 2],
+        vec![],
+        Coupling::constant(mu),
+    )
+    .unwrap()
+    .with_kanamori(vec![j; 2], vec![up; 2])
     .unwrap()
 }
 

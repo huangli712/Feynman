@@ -58,7 +58,7 @@ use feynman::output::write_table;
 
 use util::{Run, Solved, ZeroSelfEnergy};
 
-use util::{HSTEP, K, golden_path, is_release};
+use util::{HSTEP, K, golden_path, is_release, kanamori_atom};
 
 /// The spin-orbitals of the two orbitals in the block of the two-orbital
 /// dimer, `(site * 2 + orbital) * 2 + spin`.
@@ -76,23 +76,6 @@ fn hubbard_dimer(u: Coupling, mu: f64) -> Cluster {
         vec![],
         Coupling::constant(mu),
     )
-    .unwrap()
-}
-
-/// One site with two orbitals and the Kanamori couplings `u`, `up`, `j`
-/// on both orbitals.
-fn kanamori_atom(u: Coupling, up: Coupling, j: Coupling, mu: f64) -> Cluster {
-    Cluster::new(
-        1,
-        2,
-        vec![Coupling::constant(0.0); 2],
-        vec![],
-        vec![u; 2],
-        vec![],
-        Coupling::constant(mu),
-    )
-    .unwrap()
-    .with_kanamori(vec![j; 2], vec![up; 2])
     .unwrap()
 }
 

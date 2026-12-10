@@ -1173,3 +1173,312 @@ fn the_kanamori_table_takes_the_conserving_response() {
     assert!(rows.iter().all(|r| r[3].is_finite() && r[4].is_finite()));
     let _ = fs::remove_dir_all(&dir);
 }
+
+// --- V19 of the v5 plan: the conserving response of the phonon tables ---
+
+/// The reference cell as a phonon table: the electrons of `cell` coupled
+/// with `g` to a phonon of the frequency `1`, on the grid of `nt` steps.
+fn phonon_cell(g: f64, nt: usize) -> String {
+    format!(
+        "[holstein]\nnk = [1]\nbasis = [[0.0], [1.0]]\nonsite = [-0.4, 0.3]\n\
+         hopping = [{{ oi = 0, oj = 1, r = [0], t = -0.6 }}]\n\
+         mu = 0.0\ng = {g}\nomega = 1.0\n{}",
+        solver(nt)
+    )
+}
+
+/// The reference cell with the on-site `U` of both sites as a
+/// Hubbard-Holstein table under the approximation `name`, coupled with
+/// `g`, on the grid of `nt` steps.
+fn hubbard_phonon_cell(u: f64, g: f64, name: &str, nt: usize) -> String {
+    format!(
+        "[hubbard-holstein]\napproximation = \"{name}\"\nnk = [1]\nbasis = [[0.0], [1.0]]\n\
+         onsite = [-0.4, 0.3]\n\
+         hopping = [{{ oi = 0, oj = 1, r = [0], t = -0.6 }}]\n\
+         mu = 0.0\nu = [{u}, {u}]\ng = {g}\nomega = 1.0\n{}",
+        solver(nt)
+    )
+}
+
+/// The reference cell with the on-site `U` of both sites as a lattice
+/// table under the approximation `name`, on the grid of `nt` steps.
+fn u_cell(u: f64, name: &str, nt: usize) -> String {
+    format!(
+        "[lattice]\napproximation = \"{name}\"\nnk = [1]\nbasis = [[0.0], [1.0]]\n\
+         onsite = [-0.4, 0.3]\n\
+         hopping = [{{ oi = 0, oj = 1, r = [0], t = -0.6 }}]\n\
+         mu = 0.0\nu = [{u}, {u}]\n{}",
+        solver(nt)
+    )
+}
+
+/// The ring of `RING` as a phonon table with the coupling `g`, on the
+/// grid of `nt` steps.
+fn phonon_ring(g: f64, nt: usize) -> String {
+    format!(
+        "[holstein]\nnk = [8]\n\
+         hopping = [{{ oi = 0, oj = 0, r = [1], t = -0.5 }}]\n\
+         mu = 0.0\ng = {g}\nomega = 1.0\n{}",
+        solver(nt)
+    )
+}
+
+/// Case S19-1 (V19 of the v5 plan): at `g = 0` the conserving response of
+/// a Hubbard-Holstein table is that of the lattice table. The reference
+/// cell with `U = 1` under the second Born with Migdal writes the file
+/// of the same cell under the second Born on the `lattice` table, byte
+/// for byte: the self-energy of the Migdal part vanishes with `g^2` and
+/// the probes run on the same Green's functions. The probe step `25`
+/// with the window `12` gives `26` probe solves. Measured `0`, bit for
+/// bit (`4458` bytes each).
+#[test]
+fn s19_1_hubbard_holstein_at_g0_is_the_lattice() {
+    let (table, lattice) = (scratch("s19-1-phonons"), scratch("s19-1-lattice"));
+    let report = report_as(
+        Model::HubbardHolstein,
+        &format!(
+            "{}{}",
+            hubbard_phonon_cell(1.0, 0.0, "2b+migdal", 50),
+            conserving(25, 12, None)
+        ),
+        &table,
+    );
+    run(
+        &format!("{}{}", u_cell(1.0, "2b", 50), conserving(25, 12, None)),
+        &lattice,
+        None,
+    );
+    let a = fs::read(table.join("optical_conductivity.txt")).unwrap();
+    let b = fs::read(lattice.join("optical_conductivity.txt")).unwrap();
+    eprintln!(
+        "S19-1: the conserving file of the Hubbard-Holstein table at g = 0 against the lattice table: {} bytes against {}, {} probe solves, a largest row distance of {:.3e}",
+        a.len(),
+        b.len(),
+        report.probe_solves,
+        difference(&along(&table, 0), &along(&lattice, 0))
+    );
+    assert_eq!(report.probe_solves, 26);
+    assert_eq!(along(&table, 0).len(), 64);
+    assert_eq!(a, b);
+    for dir in [table, lattice] {
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// Case S19-1b (V19 of the v5 plan): at `g = 0` the conserving file of a
+/// phonon table stands against its bubble file as on the lattice table
+/// (the case S14-11): the analytic shortcut of the free reference is
+/// closed for a phonon table, whose probes are solved, and the two
+/// levels differ by the discretization of the combined kernel alone. On
+/// the reference cell as a phonon table, the probe time `1.25` with the
+/// window `0.6`, on `h = 0.05`. Measured `1.716e-4` against the bubble
+/// file, the value of the case S14-11, with `26` probe solves, and `0`
+/// against the conserving file of the lattice table. Frozen at the bound
+/// of the case S14-11 on `h`, and at `1e-14` against the lattice table.
+#[test]
+fn s19_1b_holstein_at_g0_against_the_bubble() {
+    let (bubble, probed, lattice) = (
+        scratch("s19-1b-bubble"),
+        scratch("s19-1b-probed"),
+        scratch("s19-1b-lattice"),
+    );
+    report_as(
+        Model::Holstein,
+        &format!(
+            "{}{}",
+            phonon_cell(0.0, 50),
+            optics("[0]", 25, 12, false, None)
+        ),
+        &bubble,
+    );
+    let report = report_as(
+        Model::Holstein,
+        &format!("{}{}", phonon_cell(0.0, 50), conserving(25, 12, None)),
+        &probed,
+    );
+    run(
+        &format!("{}{}", cell(50), conserving(25, 12, None)),
+        &lattice,
+        None,
+    );
+    let (a, b, c) = (along(&bubble, 0), &along(&probed, 0), &along(&lattice, 0));
+    let (to_bubble, to_lattice) = (difference(&a, b), difference(b, c));
+    eprintln!(
+        "S19-1b: the conserving file of the phonon table at g = 0 against its bubble file {:.3e} on {} rows with {} probe solves, against the conserving file of the lattice table {:.3e}",
+        to_bubble,
+        a.len(),
+        report.probe_solves,
+        to_lattice
+    );
+    assert_eq!(report.probe_solves, 26);
+    assert_eq!(a.len(), b.len());
+    assert!(to_bubble <= 5e-4, "{to_bubble:.3e}");
+    assert!(to_lattice <= 1e-14, "{to_lattice:.3e}");
+    for dir in [bubble, probed, lattice] {
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// The square norm of the response columns `(Re sigma, Im sigma)` of a
+/// table of the optical conductivity.
+fn norm(a: &[Vec<f64>]) -> f64 {
+    a.iter()
+        .flat_map(|r| &r[3..])
+        .map(|x| x * x)
+        .sum::<f64>()
+        .sqrt()
+}
+
+/// Case S19-2 (V19 of the v5 plan): the response correction of the
+/// conserving level is second order in the coupling. The conserving file
+/// against the bubble file carries the discretization of the combined
+/// kernel already at `g = 0` (the case S19-1b), which is removed row by
+/// row; the remainders at `g` and at `g / 2`, in the square norm of the
+/// response columns, are as `g^2`. The case takes the half-filled ring of
+/// eight cells as a phonon table, whose state stays close to the free one
+/// up to `g = 0.1`: the static shift `- g^2 n / Omega` carries the levels
+/// of the reference cell through `mu`, whose filling then changes by
+/// order one, and the exponent measured there is `-0.1`. On the ring, on
+/// the grid of the case S14-11: the baseline `1.757e-4` in the square
+/// norm, the remainders `1.232e-5` at `g = 0.1` and `2.852e-6` at
+/// `g / 2`, the ratio `4.32` and the exponent `2.11` (`2.7` for `g = 0.2`).
+/// The files of the run do not depend on the response level: those of
+/// the density, the phonons, the energy and the current agree byte for
+/// byte. Frozen: the exponent within `0.5` of `2`.
+#[test]
+fn s19_2_the_correction_is_second_order_in_g() {
+    let g = 0.1;
+    let mut rows = Vec::new();
+    let mut same = Vec::new();
+    for coupling in [g, g / 2.0, 0.0] {
+        let (bubble, probed) = (
+            scratch(&format!("s19-2-bubble-{coupling}")),
+            scratch(&format!("s19-2-probed-{coupling}")),
+        );
+        let table = phonon_ring(coupling, 50);
+        report_as(
+            Model::Holstein,
+            &format!("{}{}", table, optics("[0]", 25, 12, false, None)),
+            &bubble,
+        );
+        report_as(
+            Model::Holstein,
+            &format!("{}{}", table, conserving(25, 12, None)),
+            &probed,
+        );
+        rows.push((along(&bubble, 0), along(&probed, 0)));
+        for name in ["density.txt", "phonon.txt", "energy.txt", "current.txt"] {
+            same.push(fs::read(bubble.join(name)).unwrap() == fs::read(probed.join(name)).unwrap());
+        }
+        for dir in [bubble, probed] {
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+    assert!(same.iter().all(|same| *same), "{same:?}");
+    let baseline = minus(&rows[2].1, &rows[2].0);
+    let remainder = |i: usize| norm(&minus(&minus(&rows[i].1, &rows[i].0), &baseline));
+    let (full, half) = (remainder(0), remainder(1));
+    let exponent = (full / half).log2();
+    eprintln!(
+        "S19-2: the conserving file against the bubble file {:.3e} at g = 0; the remainders {:.3e} at g = {g} and {:.3e} at g / 2: the ratio {:.2} and the exponent {exponent:.2}",
+        norm(&baseline),
+        full,
+        half,
+        full / half
+    );
+    assert!(full.is_finite() && half > 0.0, "{full:.3e}, {half:.3e}");
+    assert!((exponent - 2.0).abs() <= 0.5, "{exponent:.3}");
+}
+
+/// The golden standard of the conserving response of the phonon tables:
+/// the ring of `RING` with the coupling `0.3` at the probe step `T = 25`
+/// with the window `12`, one file for both test profiles.
+fn conserving_holstein_golden() -> PathBuf {
+    Path::new(GOLDEN_DIR).join("v5-optical-conserving-holstein.txt")
+}
+
+/// Writes the golden standard of the conserving optical conductivity of
+/// the phonon ring (ignored; the grid of the case S19-4).
+#[test]
+#[ignore]
+fn write_golden_optical_conserving_holstein() {
+    let dir = scratch("golden-optical-conserving-holstein");
+    report_as(
+        Model::Holstein,
+        &format!("{}{}", phonon_ring(0.3, 50), conserving(25, 12, None)),
+        &dir,
+    );
+    fs::copy(
+        dir.join("optical_conductivity.txt"),
+        conserving_holstein_golden(),
+    )
+    .unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case S19-3 (V19 of the v5 plan): the two approximations of the
+/// Hubbard-Holstein table write the conserving file: the reference cell
+/// with `U = 1` and `g = 0.3`, the probe step `25` with the window `8`,
+/// `18` probe solves and the `64` rows of the padded length, finite:
+/// measured, the largest absolute response `3.3e-1` and `3.4e-1`.
+#[test]
+fn s19_3_hubbard_holstein_writes_the_conserving_file() {
+    for name in ["2b+migdal", "2b+migdal+cross"] {
+        let dir = scratch(&format!("s19-3-{name}"));
+        let report = report_as(
+            Model::HubbardHolstein,
+            &format!(
+                "{}{}",
+                hubbard_phonon_cell(1.0, 0.3, name, 50),
+                conserving(25, 8, None)
+            ),
+            &dir,
+        );
+        let rows = along(&dir, 0);
+        let most = rows
+            .iter()
+            .flat_map(|r| &r[3..])
+            .fold(0.0_f64, |m, x| m.max(x.abs()));
+        eprintln!(
+            "S19-3: {name}: {} probe solves, {} rows, the largest absolute response {most:.3e}",
+            report.probe_solves,
+            rows.len()
+        );
+        assert_eq!((report.probe_solves, rows.len()), (18, 64), "{name}");
+        assert!(
+            rows.iter().all(|r| r[3].is_finite() && r[4].is_finite()),
+            "{name}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// Case S19-4 (V19 of the v5 plan): thread equivalence: one thread and
+/// two threads give the same conserving file of the phonon ring, byte
+/// for byte, and the file reproduces its golden standard
+/// `v5-optical-conserving-holstein`. Measured `0`, byte for byte and
+/// in the golden standard. Frozen at `1e-12`, the bound of the case
+/// S14-13.
+#[test]
+fn s19_4_holstein_thread_equivalence() {
+    let (one, two) = (scratch("s19-4-1"), scratch("s19-4-2"));
+    let text = format!("{}{}", phonon_ring(0.3, 50), conserving(25, 12, None));
+    for (dir, threads) in [(&one, 1), (&two, 2)] {
+        execute(
+            &config_of(Model::Holstein, &text, dir, Some(threads)).unwrap(),
+            &mut |_| {},
+        )
+        .unwrap();
+    }
+    let a = fs::read(one.join("optical_conductivity.txt")).unwrap();
+    let b = fs::read(two.join("optical_conductivity.txt")).unwrap();
+    let drift = gap(&along(&one, 0), &read_table(&conserving_holstein_golden()));
+    eprintln!(
+        "S19-4: one thread and two threads give the same file; the golden standard v5-optical-conserving-holstein reproduced to {drift:.3e}"
+    );
+    assert_eq!(a, b);
+    assert!(drift <= 1e-12, "{drift:.3e}");
+    for dir in [one, two] {
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

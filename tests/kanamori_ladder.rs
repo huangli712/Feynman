@@ -68,7 +68,7 @@ use feynman::sigma::{
     TMatrixPP,
 };
 
-use util::{HSTEP, K, Run, Solved};
+use util::{HSTEP, K, Run, Solved, kanamori_atom};
 
 use feynman::driver::solve_with_sigma;
 use util::is_release;
@@ -124,23 +124,6 @@ fn hubbard_dimer(u: Coupling, mu: f64) -> Cluster {
         vec![Coupling::constant(0.3); 2],
         vec![Coupling::constant(1.2); 2],
     )
-    .unwrap()
-}
-
-/// One site with two orbitals and the Kanamori couplings `u`, `up`, `j`
-/// on both orbitals.
-fn kanamori_atom(u: Coupling, up: Coupling, j: Coupling, mu: f64) -> Cluster {
-    Cluster::new(
-        1,
-        2,
-        vec![Coupling::constant(0.0); 2],
-        vec![],
-        vec![u; 2],
-        vec![],
-        Coupling::constant(mu),
-    )
-    .unwrap()
-    .with_kanamori(vec![j; 2], vec![up; 2])
     .unwrap()
 }
 
@@ -323,6 +306,20 @@ fn stationarity_tolerance(order: i64) -> f64 {
 /// `stationarity_tolerance`.
 fn conservation_tolerance(order: i64) -> f64 {
     stationarity_tolerance(order)
+}
+
+/// The register of the tolerated non-convergence of case C: the solves of
+/// the particle-hole ladder whose corrections do not converge, as
+/// `(quench, solver order)`, on the grid of the test profile. Quick
+/// profile: the quench of `J` at the order `4` (the preconditioned
+/// corrections of the Matsubara solve: the residual is `3.9e9` after
+/// `24` of them); release profile: none.
+fn tolerated() -> Vec<(&'static str, i64)> {
+    if is_release() {
+        Vec::new()
+    } else {
+        vec![("J", 4)]
+    }
 }
 
 /// The stationarity of an undriven run: the largest drift of `N(t)` away
@@ -555,11 +552,17 @@ fn s_undriven_kanamori_is_stationary() {
 
 /// Case C: after a quench of `J` or of `U'` at `t = 0` the particle
 /// number and the total energy of the Kanamori atom are conserved by the
-/// three channels. The particle-hole ladder needs the second level of the
-/// solve at the order 2 on the grid of the quick profile (its residual is
-/// `4.2e-6` after 12 corrections), and its corrections do not converge at
-/// the order 4 there (`5.5e3`): the solve is an inner error then, as the
-/// residual check of V2a of the v4 plan demands.
+/// three channels.
+///
+/// *Remarks* : *The Non-convergence of the Particle-Hole Ladder*
+///
+/// The particle-hole ladder is solved by `try_solve_tph`: a solve whose
+/// corrections do not converge is an inner error, as the residual check
+/// of V2a of the v4 plan demands. The failures that are tolerated are
+/// the register [`tolerated`], and the failures of the case must be
+/// exactly its entries: a failure outside the register fails the case,
+/// and a registered failure that no longer occurs fails it too (the
+/// register is stale then).
 #[test]
 fn c_quenches_conserve() {
     let quench_j = kanamori_atom(
@@ -574,6 +577,8 @@ fn c_quenches_conserve() {
         Coupling::constant(0.3),
         1.5,
     );
+    let register = tolerated();
+    let mut failed = Vec::new();
     for order in [2, 4] {
         let tol = conservation_tolerance(order);
         for (name, cluster) in [("J", &quench_j), ("U'", &quench_up)] {
@@ -588,6 +593,11 @@ fn c_quenches_conserve() {
                                 text.contains("do not converge"),
                                 "quench of {name}, order {order}: {text}"
                             );
+                            assert!(
+                                register.contains(&(name, order)),
+                                "quench of {name}, order {order}: a failure of the particle-hole ladder outside the register: {text}"
+                            );
+                            failed.push((name, order));
                             eprintln!(
                                 "C: {} quench of {name} order {order}: {text}",
                                 channel.name()
@@ -610,6 +620,12 @@ fn c_quenches_conserve() {
                 );
             }
         }
+    }
+    for entry in &register {
+        assert!(
+            failed.contains(entry),
+            "the registered non-convergence {entry:?} did not occur: the register is stale"
+        );
     }
 }
 

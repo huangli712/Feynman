@@ -60,6 +60,18 @@ fn stdout(out: &Output) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()
 }
 
+/// The stdout of a summary without its `memory.` block (V18 of the v5
+/// plan): the configuration lines of a summary are compared as a whole,
+/// the block has its own cases (`memory_*`).
+fn config_summary(out: &Output) -> String {
+    let text = stdout(out);
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.starts_with("memory."))
+        .collect();
+    format!("{}\n", lines.join("\n"))
+}
+
 fn stderr(out: &Output) -> String {
     String::from_utf8(out.stderr.clone()).unwrap()
 }
@@ -155,7 +167,7 @@ fn five_subcommands_print_their_summary() {
             _ => "hf",
         };
         assert_eq!(
-            stdout(&out),
+            config_summary(&out),
             expected_summary_with(model, "base", 8, "out", approximation),
             "{model}"
         );
@@ -168,7 +180,7 @@ fn threads_default_to_the_available_cores() {
     let out = dry(&["cluster", &config("cluster.toml")]);
     assert_eq!(exit_code(&out), 0);
     assert_eq!(
-        stdout(&out),
+        config_summary(&out),
         expected_summary("cluster", "base", default_threads(), "out")
     );
 }
@@ -185,7 +197,7 @@ fn command_line_overrides_output_dir_and_threads() {
     ]);
     assert_eq!(exit_code(&out), 0);
     assert_eq!(
-        stdout(&out),
+        config_summary(&out),
         expected_summary("cluster", "base", 3, "results")
     );
 }
@@ -202,7 +214,7 @@ fn options_may_precede_the_positionals() {
     ]);
     assert_eq!(exit_code(&out), 0, "{}", text(&out));
     assert_eq!(
-        stdout(&out),
+        config_summary(&out),
         expected_summary("cluster", "base", 3, "results")
     );
 }
@@ -215,7 +227,7 @@ fn rule_1_base_when_no_profile_flag_and_no_quick_preset() {
     let out = dry(&["cluster", path.as_str()]);
     assert_eq!(exit_code(&out), 0);
     assert_eq!(
-        stdout(&out),
+        config_summary(&out),
         expected_summary("cluster", "base", default_threads(), "out")
     );
 }
@@ -241,7 +253,7 @@ fn rule_3_preset_adds_an_optional_key_and_the_command_line_wins() {
     let out = dry(&["cluster", path.as_str()]);
     assert_eq!(exit_code(&out), 0, "{}", text(&out));
     assert_eq!(
-        stdout(&out),
+        config_summary(&out),
         expected_summary("cluster", "quick", 3, "preset-dir")
     );
     let out = dry(&[
@@ -253,7 +265,7 @@ fn rule_3_preset_adds_an_optional_key_and_the_command_line_wins() {
         "cli-dir",
     ]);
     assert_eq!(
-        stdout(&out),
+        config_summary(&out),
         expected_summary("cluster", "quick", 4, "cli-dir")
     );
 }
@@ -277,7 +289,7 @@ fn quick_preset_is_selected_by_default_and_overrides_the_base() {
     let out = dry(&["cluster", path.as_str(), "--threads", "2"]);
     assert_eq!(exit_code(&out), 0);
     assert_eq!(
-        stdout(&out),
+        config_summary(&out),
         expected_summary("cluster", "quick", 2, "out")
             .replace("solver.nt = 200", "solver.nt = 300")
     );
@@ -299,7 +311,7 @@ fn named_release_preset_is_applied() {
     ]);
     assert_eq!(exit_code(&out), 0, "{}", text(&out));
     assert_eq!(
-        stdout(&out),
+        config_summary(&out),
         expected_summary("cluster", "release", 2, "out")
             .replace("solver.ntau = 200", "solver.ntau = 78")
     );
@@ -315,7 +327,7 @@ fn approximation_is_printed() {
     let out = dry(&["cluster", path.as_str(), "--threads", "2"]);
     assert_eq!(exit_code(&out), 0, "{}", text(&out));
     assert_eq!(
-        stdout(&out),
+        config_summary(&out),
         expected_summary_with("cluster", "base", 2, "out", "gw")
     );
 }
@@ -455,7 +467,7 @@ fn solver_mode_is_printed() {
     let out = dry(&["cluster", path.as_str(), "--threads", "2"]);
     assert_eq!(exit_code(&out), 0, "{}", text(&out));
     assert_eq!(
-        stdout(&out),
+        config_summary(&out),
         expected_summary("cluster", "base", 2, "out")
             .replace("solver.mode = self-consistent", "solver.mode = one-shot")
     );
@@ -480,7 +492,7 @@ fn preset_overrides_the_mode() {
     ]);
     assert_eq!(exit_code(&out), 0, "{}", text(&out));
     assert_eq!(
-        stdout(&out),
+        config_summary(&out),
         expected_summary("cluster", "release", 2, "out")
             .replace("solver.mode = self-consistent", "solver.mode = one-shot")
     );
@@ -894,7 +906,7 @@ fn integer_literal_is_accepted_in_a_float_field() {
     let out = dry(&["cluster", path.as_str()]);
     assert_eq!(exit_code(&out), 0, "{}", text(&out));
     assert_eq!(
-        stdout(&out),
+        config_summary(&out),
         expected_summary("cluster", "base", 2, "out")
             .replace("solver.nt = 200", "solver.nt = 1")
             .replace("solver.ntau = 200", "solver.ntau = 4")
@@ -979,7 +991,7 @@ fn solver_grid_violations() {
     let out = dry(&["cluster", path.as_str(), "--threads", "2"]);
     assert_eq!(exit_code(&out), 0, "{}", text(&out));
     assert_eq!(
-        stdout(&out),
+        config_summary(&out),
         expected_summary("cluster", "quick", 2, "out")
             .replace("solver.ntau = 200", "solver.ntau = 6")
     );
@@ -1057,7 +1069,10 @@ fn cluster_table_is_accepted() {
     );
     let out = dry(&["cluster", path.as_str(), "--threads", "2"]);
     assert_eq!(exit_code(&out), 0, "{}", text(&out));
-    assert_eq!(stdout(&out), expected_summary("cluster", "base", 2, "out"));
+    assert_eq!(
+        config_summary(&out),
+        expected_summary("cluster", "base", 2, "out")
+    );
 }
 
 #[test]
@@ -1172,7 +1187,7 @@ fn profile_may_override_the_cluster_table() {
     let out = dry(&["cluster", path.as_str()]);
     assert_eq!(exit_code(&out), 0, "{}", text(&out));
     assert_eq!(
-        stdout(&out),
+        config_summary(&out),
         expected_summary("cluster", "quick", default_threads(), "out")
     );
 }
@@ -1191,7 +1206,10 @@ fn kanamori_table_is_accepted() {
     );
     let out = dry(&["kanamori", path.as_str(), "--threads", "2"]);
     assert_eq!(exit_code(&out), 0, "{}", text(&out));
-    assert_eq!(stdout(&out), expected_summary("kanamori", "base", 2, "out"));
+    assert_eq!(
+        config_summary(&out),
+        expected_summary("kanamori", "base", 2, "out")
+    );
 }
 
 /// The listed pairs of `[kanamori]` (V8 of the v4 plan): `up_pair` and
@@ -1209,7 +1227,10 @@ fn kanamori_pairs() {
     );
     let out = dry(&["kanamori", path.as_str(), "--threads", "2"]);
     assert_eq!(exit_code(&out), 0, "{}", text(&out));
-    assert_eq!(stdout(&out), expected_summary("kanamori", "base", 2, "out"));
+    assert_eq!(
+        config_summary(&out),
+        expected_summary("kanamori", "base", 2, "out")
+    );
     // the order of the two site-orbitals
     let path = scratch(
         "kanamori-pairs-order",
@@ -1297,7 +1318,10 @@ fn lattice_table_is_accepted() {
     );
     let out = dry(&["lattice", path.as_str(), "--threads", "2"]);
     assert_eq!(exit_code(&out), 0, "{}", text(&out));
-    assert_eq!(stdout(&out), expected_summary("lattice", "base", 2, "out"));
+    assert_eq!(
+        config_summary(&out),
+        expected_summary("lattice", "base", 2, "out")
+    );
 }
 
 #[test]
@@ -1398,7 +1422,7 @@ fn holstein_tables_are_accepted() {
     let out = dry(&["holstein", path.as_str(), "--threads", "2"]);
     assert_eq!(exit_code(&out), 0, "{}", text(&out));
     assert_eq!(
-        stdout(&out),
+        config_summary(&out),
         expected_summary_with("holstein", "base", 2, "out", "migdal")
     );
     // one coupling and one frequency per q point, a drive of one q point;
@@ -1416,7 +1440,7 @@ fn holstein_tables_are_accepted() {
     let out = dry(&["hubbard-holstein", path.as_str(), "--threads", "2"]);
     assert_eq!(exit_code(&out), 0, "{}", text(&out));
     assert_eq!(
-        stdout(&out),
+        config_summary(&out),
         expected_summary_with("hubbard-holstein", "base", 2, "out", "2b+migdal")
     );
     // the empty table is a free site with no coupling
@@ -1603,7 +1627,7 @@ fn holstein_frequency_drive() {
     let out = dry(&["holstein", path.as_str(), "--threads", "2"]);
     assert_eq!(exit_code(&out), 0, "{}", text(&out));
     assert_eq!(
-        stdout(&out),
+        config_summary(&out),
         expected_summary_with("holstein", "base", 2, "out", "migdal")
     );
     // a pair of opposed q points alike (their frequencies are equal from
@@ -1874,10 +1898,26 @@ fn dimer_kept(tag: &str, cluster: &str, solver: &str, output: &str, args: &[&str
             dir.display()
         ),
     );
-    let mut full = vec!["cluster", path.as_str(), "--threads", "1"];
+    // the memory budget is fixed: the summary of the run repeats the budget
+    // of the dry run
+    let mut full = vec![
+        "cluster",
+        path.as_str(),
+        "--threads",
+        "1",
+        "--memory-budget",
+        "1024",
+    ];
     full.extend_from_slice(args);
     let out = run(&full);
-    let dry = dry(&["cluster", path.as_str(), "--threads", "1"]);
+    let dry = dry(&[
+        "cluster",
+        path.as_str(),
+        "--threads",
+        "1",
+        "--memory-budget",
+        "1024",
+    ]);
     Kept { out, dry, dir }
 }
 
@@ -2236,6 +2276,11 @@ fn help_and_version_options() {
             stdout(&out)
         );
         assert!(stdout(&out).contains("[--diagnostics]"), "{}", stdout(&out));
+        assert!(
+            stdout(&out).contains("[--memory-budget GiB]"),
+            "{}",
+            stdout(&out)
+        );
         assert!(stderr(&out).is_empty(), "{}", stderr(&out));
         let out = run(&["foo", "x.toml", flag]);
         assert_eq!(exit_code(&out), 0, "{}", text(&out));
@@ -2265,15 +2310,20 @@ fn option_value_may_follow_an_equals_sign() {
         "3",
         "--output-dir",
         "elsewhere",
+        "--memory-budget",
+        "4",
     ]);
     let inline = dry(&[
         "cluster",
         path.as_str(),
         "--threads=3",
         "--output-dir=elsewhere",
+        "--memory-budget=4",
     ]);
     assert_eq!(exit_code(&spaced), 0, "{}", text(&spaced));
     assert_eq!(exit_code(&inline), 0, "{}", text(&inline));
+    // the budget is fixed: the memory available on the machine changes
+    // between two runs
     assert_eq!(stdout(&spaced), stdout(&inline));
     assert!(stdout(&inline).contains("solver.threads = 3\n"));
     assert!(stdout(&inline).contains("output.dir = elsewhere\n"));
@@ -2454,5 +2504,364 @@ fn conserving_response_is_reported() {
             "current.txt",
             "optical_conductivity.txt",
         ]
+    );
+}
+
+/// V15 of the v5 plan refused the conserving response on a phonon table,
+/// V19 writes it there: the two phonon tables accept the level, and a
+/// run of the Holstein table reports its probe solves and writes the
+/// optical file after every other file, as on the `lattice` table.
+#[test]
+fn conserving_response_takes_the_phonon_tables() {
+    let optics = "\n[observables]\nlist = [\"optical_conductivity\"]\
+                  \n[observables.optical_conductivity]\nt = [10]\nwindow = 4\nnfft = 64\n";
+    for (model, table) in [
+        ("holstein", "[holstein]\nnk = [4]\ng = 0.2\n"),
+        (
+            "hubbard-holstein",
+            "[hubbard-holstein]\nnk = [4]\ng = 0.2\nu = [1.0]\n",
+        ),
+    ] {
+        let path = scratch(
+            &format!("{model}-conserving"),
+            &format!("{table}{SOLVER}{optics}response = \"conserving\"\n"),
+        );
+        let out = dry(&[model, path.as_str()]);
+        assert_eq!(exit_code(&out), 0, "{}", text(&out));
+        let path = scratch(
+            &format!("{model}-bubble"),
+            &format!("{table}{SOLVER}{optics}"),
+        );
+        let out = dry(&[model, path.as_str()]);
+        assert_eq!(exit_code(&out), 0, "{}", text(&out));
+    }
+    // a run of the Holstein table: the probe step `20` and the window
+    // `8` give the sources `12..=20`, two solves each
+    let dir = env::temp_dir().join(format!("feynman-cli-{}-holstein-conserving", id()));
+    let _ = fs::remove_dir_all(&dir);
+    let path = scratch(
+        "holstein-conserving-run",
+        &format!(
+            "[holstein]\nnk = [4]\ng = 0.2\n\
+             \n[solver]\nnt = 40\nntau = 64\ntmax = 2.0\nbeta = 5.0\norder = 4\n\
+             \n[observables]\nlist = [\"optical_conductivity\"]\
+             \n[observables.optical_conductivity]\nt = [20]\nwindow = 8\nnfft = 128\n\
+             axis = [0]\nresponse = \"conserving\"\neps = 0.5\n\
+             \n[output]\ndir = \"{}\"\n",
+            dir.display()
+        ),
+    );
+    let out = run(&["holstein", path.as_str(), "--threads", "1"]);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(exit_code(&out), 0, "{}", text(&out));
+    let report = stdout(&out);
+    for line in [
+        "observables.optical_conductivity.response = conserving".to_string(),
+        "run.optical_probe_solves = 18".to_string(),
+    ] {
+        assert!(report.contains(&format!("{line}\n")), "{report}");
+    }
+    assert_eq!(
+        file_lines(&report),
+        [
+            "summary.txt",
+            "density.txt",
+            "phonon.txt",
+            "energy.txt",
+            "current.txt",
+            "optical_conductivity.txt",
+        ]
+    );
+}
+
+/// V15 of the v5 plan: a cluster or a Kanamori table with more than the
+/// maximum number of spin-orbitals is a configuration error at the line
+/// of `sites`, before the run.
+#[test]
+fn cluster_size_is_a_configuration_error() {
+    let path = scratch(
+        "cluster-size",
+        &format!("[cluster]\nsites = 13\nhopping = [{{ i = 0, j = 1, t = 1.0 }}]\n{SOLVER}"),
+    );
+    let out = dry(&["cluster", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "cluster.sites (line 2): expected at most 24 spin-orbitals (2 x sites x orbitals), found 26",
+        ],
+    );
+    let path = scratch(
+        "kanamori-size",
+        &format!("[kanamori]\nsites = 7\norbitals = 2\n{SOLVER}"),
+    );
+    let out = dry(&["kanamori", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "kanamori.sites (line 2): expected at most 24 spin-orbitals (2 x sites x orbitals), found 28",
+        ],
+    );
+}
+
+/// V15 of the v5 plan: a coupling takes one drive. A drive whose target
+/// repeats that of an earlier drive is a configuration error at the line
+/// of its `target`; the same drives on distinct targets pass.
+#[test]
+fn a_repeated_drive_target_is_a_configuration_error() {
+    let drive = |target: &str, v1: f64| {
+        format!("[[cluster.drive]]\ntarget = \"{target}\"\nv1 = {v1}\nt0 = 0.0\n")
+    };
+    let path = scratch(
+        "repeated-target",
+        &format!(
+            "[cluster]\nsites = 2\nu = [0.0, 0.0]\n{}{}{}{SOLVER}",
+            drive("u.0", 2.0),
+            drive("u.1", 2.0),
+            drive("u.0", 1.0)
+        ),
+    );
+    let out = dry(&["cluster", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "cluster.drive.2.target (line 13): drive 2 repeats the target of drive 0: a coupling takes one drive",
+        ],
+    );
+    let path = scratch(
+        "distinct-targets",
+        &format!(
+            "[cluster]\nsites = 2\nu = [0.0, 0.0]\n{}{}{SOLVER}",
+            drive("u.0", 2.0),
+            drive("u.1", 2.0)
+        ),
+    );
+    let out = dry(&["cluster", path.as_str()]);
+    assert_eq!(exit_code(&out), 0, "{}", text(&out));
+}
+
+/// V15 of the v5 plan: a table with one site-orbital (one q point) reads
+/// the indexed target `zeeman.0` (`g.0`, `omega.0`) as the constant
+/// target: a run with it equals the run with the bare target.
+#[test]
+fn single_entry_takes_the_indexed_target() {
+    let run_of = |model: &str, table: &str, target: &str| -> String {
+        let dir = env::temp_dir().join(format!("feynman-cli-{}-single-entry", id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = scratch(
+            "single-entry",
+            &format!(
+                "{table}[[{model}.drive]]\ntarget = \"{target}\"\nv1 = 0.6\nt0 = 0.0\n\
+                 \n[solver]\nnt = 20\nntau = 24\ntmax = 1.0\nbeta = 5.0\norder = 4\n\
+                 \n[output]\ndir = \"{}\"\n",
+                dir.display()
+            ),
+        );
+        let out = run(&[model, path.as_str(), "--threads", "1"]);
+        let density = fs::read_to_string(dir.join("density.txt"));
+        let energy = fs::read_to_string(dir.join("energy.txt"));
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(exit_code(&out), 0, "{}", text(&out));
+        format!("{}\n{}", density.unwrap(), energy.unwrap())
+    };
+    for (model, table, target) in [
+        ("lattice", "[lattice]\nnk = [2]\nzeeman = 0.1\n", "zeeman"),
+        (
+            "holstein",
+            "[holstein]\nnk = [1]\ng = 0.2\nomega = 1.0\n",
+            "g",
+        ),
+        (
+            "holstein",
+            "[holstein]\nnk = [1]\ng = 0.2\nomega = 1.0\n",
+            "omega",
+        ),
+    ] {
+        assert_eq!(
+            run_of(model, table, &format!("{target}.0")),
+            run_of(model, table, target),
+            "{model}: {target}.0 against {target}"
+        );
+    }
+}
+
+// --- v5 V18: the memory estimate of the summary and the precheck ---
+
+/// The `memory.` block of a summary: the lines in gigabytes (`1e9`
+/// bytes) of counts in bytes, the peak being the payload, the workspaces
+/// and the process itself.
+fn memory_block(payload: f64, workspaces: f64, budget: f64) -> String {
+    format!(
+        "memory.payload = {}\nmemory.workspaces = {}\nmemory.estimated_peak = {}\nmemory.budget = {}\n",
+        fmt_g17(payload / 1e9),
+        fmt_g17(workspaces / 1e9),
+        fmt_g17((payload + workspaces + PROCESS) / 1e9),
+        fmt_g17(budget / 1e9)
+    )
+}
+
+/// The bytes of one contour of a `4 x 4` block on the small dimer grid:
+/// `B = 5 x 6 + 65 x 6 = 420` blocks of `16` bytes.
+const DIMER_CONTOUR: f64 = 16.0 * 420.0 * 16.0;
+
+/// The bytes of one `DysonWorkspace` of the order 2 for `4 x 4` blocks
+/// on the small dimer grid: `(3 k^2 + 5 k + 19 + 8 (ntau + 1) + 3 (nt + 1)) d^2`
+/// is `576 x 16` blocks.
+const DIMER_DYSON: f64 = 576.0 * 256.0;
+
+/// The bytes of one `Vie2Workspace` of the order 2 for `4 x 4` blocks on
+/// the small dimer grid: `(3 k^2 + 5 k + 15 + 6 (ntau + 1) + 2 (nt + 1)) d^2`
+/// is `437 x 16` blocks.
+const DIMER_VIE2: f64 = 437.0 * 256.0;
+
+/// The bytes of the process itself that the peak of the estimate carries
+/// on top of the counted objects.
+const PROCESS: f64 = 4.5e6;
+
+/// V18: the summary ends with the estimate of the peak memory: the dimer
+/// under GW keeps the three sets of the driver and the five bosons of its
+/// ladder, beside the Dyson workspace and the Vie2 workspace of the
+/// ladder; the block follows the configuration lines, `summary.txt`
+/// carries it with the budget of the command line, and the report of the
+/// run starts with the summary of the dry run.
+#[test]
+fn memory_block_is_printed_and_written() {
+    let kept = dimer_kept(
+        "memory-block",
+        &format!("approximation = \"gw\"\n{STATIC}"),
+        SMALL_SOLVER,
+        "",
+        &[],
+    );
+    let written = fs::read_to_string(kept.dir.join("summary.txt"));
+    let _ = fs::remove_dir_all(&kept.dir);
+    assert_eq!(exit_code(&kept.out), 0, "{}", text(&kept.out));
+    let block = memory_block(
+        8.0 * DIMER_CONTOUR,
+        DIMER_DYSON + DIMER_VIE2,
+        1024.0 * 1024.0 * 1024.0 * 1024.0,
+    );
+    let summary = stdout(&kept.dry);
+    assert_eq!(
+        summary,
+        format!("{}{block}", config_summary(&kept.dry)),
+        "{summary}"
+    );
+    assert!(summary.contains("\noutput.dir = "), "{summary}");
+    assert_eq!(
+        written.unwrap(),
+        format!("{summary}feynman.version = {}\n", env!("CARGO_PKG_VERSION"))
+    );
+    assert!(
+        stdout(&kept.out).starts_with(&summary),
+        "{}",
+        stdout(&kept.out)
+    );
+}
+
+/// V18: an estimate above the budget prints one warning on stderr before
+/// the run and never stops it: the dry run and the run of the dimer under
+/// GW exit with 0 at a budget of `1e-6` GiB, the run writes its files.
+#[test]
+fn memory_warning_never_rejects() {
+    let dir = env::temp_dir().join(format!("feynman-cli-{}-memory-warning", id()));
+    let _ = fs::remove_dir_all(&dir);
+    let path = scratch(
+        "memory-warning",
+        &format!(
+            "[cluster]\nsites = 2\nhopping = [{{ i = 0, j = 1, t = -1.0 }}]\nmu = 1.0\n\
+             approximation = \"gw\"\n{STATIC}\n[solver]\n{SMALL_SOLVER}[output]\n\
+             dir = \"{}\"\n",
+            dir.display()
+        ),
+    );
+    let args = [
+        "cluster",
+        path.as_str(),
+        "--threads",
+        "1",
+        "--memory-budget",
+        "0.000001",
+    ];
+    let dry_run = dry(&args);
+    let run = run(&args);
+    let _ = fs::remove_dir_all(&dir);
+    let budget = 1e-6 * 1024.0 * 1024.0 * 1024.0;
+    let (payload, workspaces) = (8.0 * DIMER_CONTOUR, DIMER_DYSON + DIMER_VIE2);
+    let warning = format!(
+        "warning: the run is estimated to keep {} GB at its peak, above the memory budget of {} GB\n",
+        fmt_g17((payload + workspaces + PROCESS) / 1e9),
+        fmt_g17(budget / 1e9)
+    );
+    // the dry run: the summary with its block, the warning alone on stderr
+    assert_eq!(exit_code(&dry_run), 0, "{}", text(&dry_run));
+    assert!(
+        stdout(&dry_run).ends_with(&memory_block(payload, workspaces, budget)),
+        "{}",
+        stdout(&dry_run)
+    );
+    assert_eq!(stderr(&dry_run), warning);
+    // the run: the same summary, the warning before the events of the
+    // driver, the files written
+    assert_eq!(exit_code(&run), 0, "{}", text(&run));
+    assert!(
+        stdout(&run).starts_with(&stdout(&dry_run)),
+        "{}",
+        stdout(&run)
+    );
+    assert!(stderr(&run).starts_with(&warning), "{}", stderr(&run));
+    assert_eq!(
+        file_lines(&stdout(&run)),
+        ["summary.txt", "density.txt", "energy.txt", "current.txt"]
+    );
+}
+
+/// V18: `--memory-budget` takes one finite float above zero, in GiB and
+/// in both spellings; a value that is not one is a configuration error
+/// naming the option, a missing value and a second occurrence are usage
+/// errors; without the option the budget is the memory available on the
+/// machine, a positive line where it can be read.
+#[test]
+fn memory_budget_option_is_validated() {
+    let path = config("cluster-hf.toml");
+    for value in ["abc", "0", "-1", "inf", "nan", "1e400"] {
+        let out = dry(&["cluster", path.as_str(), "--memory-budget", value]);
+        assert_config_error(
+            &out,
+            &[&format!(
+                "--memory-budget: expected a float > 0, found `{value}`"
+            )],
+        );
+    }
+    let out = dry(&["cluster", path.as_str(), "--memory-budget"]);
+    assert_usage_error(&out, "--memory-budget: missing value");
+    let out = dry(&[
+        "cluster",
+        path.as_str(),
+        "--memory-budget",
+        "1",
+        "--memory-budget=2",
+    ]);
+    assert_usage_error(&out, "--memory-budget: given twice");
+    // one GiB in both spellings: `1073741824` bytes, no warning
+    let line = format!("memory.budget = {}\n", fmt_g17(1073741824.0 / 1e9));
+    for option in ["--memory-budget 1", "--memory-budget=1"] {
+        let mut full = vec!["cluster", path.as_str()];
+        full.extend(option.split(' '));
+        let out = dry(&full);
+        assert_eq!(exit_code(&out), 0, "{}", text(&out));
+        assert!(stdout(&out).contains(&line), "{}", stdout(&out));
+        assert!(stderr(&out).is_empty(), "{}", stderr(&out));
+    }
+    // without the option
+    let out = dry(&["cluster", path.as_str()]);
+    assert_eq!(exit_code(&out), 0, "{}", text(&out));
+    let summary = stdout(&out);
+    let budget = summary
+        .lines()
+        .find_map(|line| line.strip_prefix("memory.budget = "));
+    assert!(
+        budget.is_none_or(|budget| budget.parse::<f64>().is_ok_and(|gigabytes| gigabytes > 0.0)),
+        "{}",
+        stdout(&out)
     );
 }

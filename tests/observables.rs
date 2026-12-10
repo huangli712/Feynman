@@ -96,9 +96,15 @@ fn s1_1_empty_list_leaves_the_default_output_unchanged() {
     assert_eq!(plain.files, MODEL_FILES);
     assert_eq!(plain.files, empty.files);
     // `summary.txt` is the summary of its own configuration (the empty
-    // `list` is echoed) and the version of the crate
+    // `list` is echoed), the memory lines of the estimate (three lines:
+    // `execute` gives no budget) and the version of the crate
     for (dir, config) in [(&plain_dir, &plain_config), (&empty_dir, &empty_config)] {
-        let expected = format!("{config}feynman.version = {}\n", env!("CARGO_PKG_VERSION"));
+        let memory = feynman::run::memory::estimate(config).unwrap();
+        let expected = format!(
+            "{config}{}feynman.version = {}\n",
+            memory.summary(None),
+            env!("CARGO_PKG_VERSION")
+        );
         assert_eq!(
             fs::read_to_string(dir.join("summary.txt")).unwrap(),
             expected
@@ -307,10 +313,11 @@ fn s1_5_binary_summary_and_exit_code() {
         .unwrap();
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(out.status.success(), "{stdout}");
-    assert!(stdout.ends_with(
+    // the memory lines of V18 follow the lines of the observables
+    assert!(stdout.contains(
         "observables = spin_density tr_arpes\nobservables.tr_arpes.k = 1\n\
          observables.tr_arpes.t = 10 12\nobservables.tr_arpes.window = 4\n\
-         observables.tr_arpes.nfft = 64\nobservables.tr_arpes.omega_max = 8\n"
+         observables.tr_arpes.nfft = 64\nobservables.tr_arpes.omega_max = 8\nmemory.payload = "
     ));
     // a run with a probe step of the FDT without a solution (the FDT of a
     // single pole) exits with 0 and names the probe step in its report

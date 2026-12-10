@@ -11,12 +11,14 @@
 //! acceptance cases (`cluster`), with the models and the exact-diagonalization
 //! references of its approximation-error cases, the run harness of the
 //! k-space acceptance cases (`lattice`), with the phonon observables of a
-//! Migdal run, and the file helpers (`tables`).
+//! Migdal run, and the file helpers (`tables`); the exact spectral
+//! references of a probe step (`spectrum`).
 
 mod cluster;
 mod input;
 mod lattice;
 mod sigma;
+mod spectrum;
 mod tables;
 
 pub use cluster::{Grid, Run, Solve, Solved, SolvedRun};
@@ -37,7 +39,7 @@ pub use cluster::{K, grid};
 pub use cluster::{
     asymmetric_density_error, asymmetric_dimer, dimer_double_occupancy_error,
     dimer_equilibrium_kinetic_error, ed_models, error_rows, hubbard_atom, hubbard_dimer,
-    quench_atom, quench_dimer, site_density, total_double_occupancy,
+    kanamori_atom, quench_atom, quench_dimer, site_density, total_double_occupancy,
 };
 #[allow(unused_imports)]
 pub use input::{
@@ -49,5 +51,7 @@ pub use lattice::{
     cluster_run, dense_difference, energy_series, fixed, fourier_to_cluster,
     fourier_to_cluster_general, fourier_to_cluster_orbitals, two_site_cell,
 };
+#[allow(unused_imports)]
+pub use spectrum::{Sampled, ed_sampled, sampled};
 #[allow(unused_imports)]
 pub use tables::{golden_path, read_table, scratch};

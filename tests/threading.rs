@@ -7,9 +7,9 @@
 
 //! The acceptance cases of the threads over the k points
 //! (`docs/acceptance/p10-cases.md`): the runs with `threads = 1` and
-//! `threads = 4` agree bit for bit (the same accepted iterations, the
-//! same events) for the momentum-space HF, 2B, GW, TPP, TPH, Migdal
-//! and Hubbard-Holstein, and a real-space cluster with `threads = 4`
+//! `threads = 4` agree to `1e-12` in `G` and `Sigma` (the same accepted
+//! iterations, the same events) for the momentum-space HF, 2B, GW, TPP, TPH,
+//! Migdal and Hubbard-Holstein, and a real-space cluster with `threads = 4`
 //! takes the single-thread path.
 
 // the shared helpers of `util` are used in full by the other test binaries
