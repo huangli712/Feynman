@@ -5,6 +5,29 @@ use nqist::hilbert::{SectorClass, build};
 
 use feynman::ed::thermal_values;
 
+use std::env;
+use std::process::exit;
+
+/// The tolerance of `--check`: far above the round-off of the recorded
+/// differences (6.7e-16 on the Hubbard models, 1.4e-14 with the phonons),
+/// far below the change of an eigenvalue, of a matrix element or of a
+/// thermal average.
+const TOLERANCE: f64 = 1.0e-12;
+
+/// The `--check` flag from the command line: with it the worst difference
+/// stands against `TOLERANCE` and the script exits with the code 1 when
+/// it exceeds it.
+fn check() -> bool {
+    let mut check = false;
+    for arg in env::args().skip(1) {
+        match arg.as_str() {
+            "--check" => check = true,
+            other => panic!("usage: cargo run --release -- [--check], got {other}"),
+        }
+    }
+    check
+}
+
 fn report(name: &str, a: f64, b: f64, worst: &mut f64) {
     let d = (a - b).abs();
     *worst = worst.max(d);
@@ -12,6 +35,7 @@ fn report(name: &str, a: f64, b: f64, worst: &mut f64) {
 }
 
 fn main() {
+    let check = check();
     let beta = 5.0;
     let (u, mu) = (1.7, 0.6);
     let mut worst = 0.0f64;
@@ -216,4 +240,14 @@ fn main() {
         );
     }
     println!("worst difference {worst:.3e}");
+    if check {
+        let passed = worst <= TOLERANCE;
+        println!(
+            "check against the tolerance {TOLERANCE:.0e}: {}",
+            if passed { "pass" } else { "FAIL" }
+        );
+        if !passed {
+            exit(1);
+        }
+    }
 }

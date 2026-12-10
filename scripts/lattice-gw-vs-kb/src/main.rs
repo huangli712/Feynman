@@ -14,7 +14,11 @@
 //! At `U = V = 0` both codes propagate the free Green's function under
 //! the pulse and must agree to the precision of the solver; the
 //! interacting cases differ in the vertex convention (the example has no
-//! spin structure) and are reported only.
+//! spin structure) and are reported only. With `--check` the deviations
+//! of the free case stand against the tolerance [`TOLERANCE`] and the
+//! script exits with the code 1 when one exceeds it (the recorded
+//! deviations of the free case are at most `5.0e-14`;
+//! `docs/acceptance/kb-comparison.md`).
 //!
 //! *Remarks* : *Conventions*
 //!
@@ -70,13 +74,30 @@ const BETA: f64 = 5.0;
 const ORDER: i64 = 4;
 const MU: f64 = 0.0;
 
-/// The test parameter set of the comparison from the command line
-/// (`quick`, the default, or `release`): its name and the grid of Feynman.
-fn profile() -> (&'static str, i64, i64) {
-    match env::args().nth(1).as_deref() {
-        None | Some("quick") => ("quick", 20, 24),
-        Some("release") => ("release", 40, 64),
-        Some(other) => panic!("usage: cargo run --release -- [quick|release], got {other}"),
+/// The tolerance of `--check`: far above the round-off of the recorded
+/// deviations, far below the change of an equation, of the
+/// discretization or of an observable.
+const TOLERANCE: f64 = 1.0e-9;
+
+/// The test parameter set of the comparison (`quick`, the default, or
+/// `release`) and the `--check` flag from the command line: the name of
+/// the set, the grid of Feynman and the flag.
+fn arguments() -> (&'static str, i64, i64, bool) {
+    let (mut profile, mut check) = (None, false);
+    for arg in env::args().skip(1) {
+        match arg.as_str() {
+            "quick" => profile = Some("quick"),
+            "release" => profile = Some("release"),
+            "--check" => check = true,
+            other => {
+                panic!("usage: cargo run --release -- [quick|release] [--check], got {other}")
+            }
+        }
+    }
+    match profile {
+        None | Some("quick") => ("quick", 20, 24, check),
+        Some("release") => ("release", 40, 64, check),
+        _ => unreachable!(),
     }
 }
 
@@ -91,19 +112,30 @@ const PULSE: Pulse = Pulse {
 };
 
 fn main() {
-    let (profile, nt, ntau) = profile();
+    let (profile, nt, ntau, check) = arguments();
     println!("parameter set {profile}: nt = {nt}, ntau = {ntau}");
     // the free case: the exact check of the pulse, the grid and the observables
-    compare(0.0, 0.0, "hf", profile, nt, ntau);
+    let free = compare(0.0, 0.0, "hf", profile, nt, ntau);
     // the interacting cases: report only
     compare(1.0, 0.25, "gw", profile, nt, ntau);
     compare(2.0, 0.25, "gw", profile, nt, ntau);
+    if check {
+        let passed = free.iter().all(|&x| x <= TOLERANCE);
+        println!(
+            "check of the free case against the tolerance {TOLERANCE:.0e}: {}",
+            if passed { "pass" } else { "FAIL" }
+        );
+        if !passed {
+            std::process::exit(1);
+        }
+    }
 }
 
 /// Runs both codes at the on-site `u` and the nearest-neighbour `v` on
-/// the grid of the parameter set and reports the deviations; `approx` is
-/// the approximation of Feynman (`hf` or `gw`).
-fn compare(u: f64, v: f64, approx: &str, profile: &str, nt: i64, ntau: i64) {
+/// the grid of the parameter set and reports the deviations: the five of
+/// the density, the kinetic and the interaction energies and the two
+/// currents; `approx` is the approximation of Feynman (`hf` or `gw`).
+fn compare(u: f64, v: f64, approx: &str, profile: &str, nt: i64, ntau: i64) -> [f64; 5] {
     // the archived input of the example; its output goes to `inputs/out/`
     let config = Path::new(HERE)
         .join("inputs")
@@ -192,27 +224,35 @@ fn compare(u: f64, v: f64, approx: &str, profile: &str, nt: i64, ntau: i64) {
             .map(|(a, row)| (a - row[col]).abs())
             .fold(0.0f64, f64::max)
     };
+    let deviations = [
+        worst(&n, 7),
+        worst(&ekin, 4),
+        worst(&epot, 5),
+        worst(&j_plain, 8),
+        worst(&j_peierls, 9),
+    ];
     println!("U = {u}, V = {v} ({approx}): steps compared {steps}");
     println!(
         "  largest deviation of the density (per spin):        {:.3e}",
-        worst(&n, 7)
+        deviations[0]
     );
     println!(
         "  largest deviation of the kinetic energy (per spin): {:.3e}",
-        worst(&ekin, 4)
+        deviations[1]
     );
     println!(
         "  largest deviation of the interaction energy:        {:.3e}",
-        worst(&epot, 5)
+        deviations[2]
     );
     println!(
         "  largest deviation of the plain current:             {:.3e}",
-        worst(&j_plain, 8)
+        deviations[3]
     );
     println!(
         "  largest deviation of the Peierls-corrected current:  {:.3e}",
-        worst(&j_peierls, 9)
+        deviations[4]
     );
+    deviations
 }
 
 /// The numeric rows of the table of the example (`# ...` header).

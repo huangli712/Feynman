@@ -10,7 +10,9 @@
 //! (one site per cell, the hopping `-1` along both axes, the on-site `U`
 //! of `1`, `mu = 0`) with a momentum-space approximation on the grid
 //! `nt x ntau` of the solver order `order`, and prints the wall time of
-//! the solve; the peak resident memory is read from `/usr/bin/time -v`.
+//! the solve, after the estimate of the peak memory of the binary
+//! (`memory.*`, V18 of the v5 plan); the peak resident memory is read
+//! from `/usr/bin/time -v`.
 //! The measurement case of PLAN.md 6.4 is `16 400 400 4 gw`; the memory
 //! scales linearly with the number of k points. The phonon cases
 //! `migdal` and `hh` take the Holstein model of the constant coupling
@@ -27,9 +29,11 @@ mod util;
 
 use std::time::Instant;
 
+use feynman::config::{Model, Overrides, Preset, parse, resolve};
 use feynman::driver::{LogEvent, Phase, Stage, solve_with_sigma};
 use feynman::greens::GreenSet;
 use feynman::model::{Coupling, Holstein, Lattice, Term};
+use feynman::run::memory::{self, MemoryEstimate};
 use feynman::sigma::{
     KPointGW, KPointHartreeFock, KPointHubbardHolstein, KPointMigdal, KPointSecondBorn, KPointTPH,
     KPointTPP, SelfEnergy,
@@ -74,6 +78,58 @@ fn solve(run: &LatticeRun, approx: &mut dyn SelfEnergy) -> GreenSet {
         counts[2]
     );
     g
+}
+
+/// The estimate of the peak memory of the run: the configuration of the
+/// model of the script, resolved from its text and handed to the
+/// estimator of the binary (V18 of the v5 plan); `None` when the text is
+/// not admitted.
+fn estimate(
+    n: usize,
+    nt: i64,
+    ntau: i64,
+    order: i64,
+    approx: &str,
+    threads: usize,
+) -> Option<MemoryEstimate> {
+    let hopping =
+        "[{ oi = 0, oj = 0, r = [1, 0], t = -1.0 }, { oi = 0, oj = 0, r = [0, 1], t = -1.0 }]";
+    let geometry = format!("nk = [{n}, {n}]\nhopping = {hopping}\n");
+    // every other name solves GW, as the solve below does
+    let name = match approx {
+        "hf" | "2b" | "tpp" | "tph" => approx,
+        _ => "gw",
+    };
+    let (model, table) = match approx {
+        "migdal" => (
+            Model::Holstein,
+            format!("[holstein]\n{geometry}mu = 0.0\ng = 0.3\nomega = 1.0\n"),
+        ),
+        "hh" => (
+            Model::HubbardHolstein,
+            format!(
+                "[hubbard-holstein]\napproximation = \"2b+migdal\"\n{geometry}u = [1.0]\n\
+                 mu = 0.0\ng = 0.3\nomega = 1.0\n"
+            ),
+        ),
+        _ => (
+            Model::Lattice,
+            format!("[lattice]\napproximation = \"{name}\"\n{geometry}u = [1.0]\nmu = 0.0\n"),
+        ),
+    };
+    let text = format!(
+        "{table}[solver]\nnt = {nt}\nntau = {ntau}\ntmax = {}\nbeta = 5.0\norder = {order}\n\
+         threads = {threads}\n[output]\ndir = \"out/lattice-bench\"\n",
+        0.05 * nt as f64
+    );
+    let config = resolve(
+        &parse(&text).ok()?,
+        model,
+        Preset::Default,
+        &Overrides::default(),
+    )
+    .ok()?;
+    memory::estimate(&config)
 }
 
 fn main() {
@@ -125,6 +181,11 @@ fn main() {
         "n = {n} x {n} ({} k points), nt = {nt}, ntau = {ntau}, order = {order}, {approx}, threads = {threads}",
         lattice.nk()
     );
+    // the estimate of the peak memory of the binary: the three `memory.`
+    // lines of its summary, in GB
+    if let Some(memory) = estimate(n, nt, ntau, order, approx, threads) {
+        print!("{}", memory.summary(None));
+    }
     let start = Instant::now();
     let holstein = || {
         let n = lattice.nk();

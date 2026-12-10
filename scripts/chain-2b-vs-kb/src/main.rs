@@ -11,6 +11,11 @@
 //! Feynman on the same chain, the same grid and the same equations, and
 //! reports the largest deviation of the site densities and of the
 //! energies over all time steps (`docs/acceptance/p3-cases.md`, case K).
+//! With `--check` the two deviations stand against the tolerance
+//! [`TOLERANCE`] and the script exits with the code 1 when one exceeds
+//! it (the recorded deviations are `2.3e-15` and `2.4e-14` on the quick
+//! set, `4.3e-15` and `1.6e-14` on the release set;
+//! `docs/acceptance/kb-comparison.md`).
 //!
 //! *Remarks* : *Alignment*
 //!
@@ -66,18 +71,35 @@ const ORDER: i64 = 4;
 const U: f64 = 2.0;
 const MU: f64 = 0.0;
 
-/// The test parameter set of the comparison from the command line
-/// (`quick`, the default, or `release`): its name and the grid of Feynman.
-fn profile() -> (&'static str, i64, i64) {
-    match env::args().nth(1).as_deref() {
-        None | Some("quick") => ("quick", 20, 24),
-        Some("release") => ("release", 40, 64),
-        Some(other) => panic!("usage: cargo run --release -- [quick|release], got {other}"),
+/// The tolerance of `--check`: far above the round-off of the recorded
+/// deviations, far below the change of an equation, of the
+/// discretization or of an observable.
+const TOLERANCE: f64 = 1.0e-9;
+
+/// The test parameter set of the comparison (`quick`, the default, or
+/// `release`) and the `--check` flag from the command line: the name of
+/// the set, the grid of Feynman and the flag.
+fn arguments() -> (&'static str, i64, i64, bool) {
+    let (mut profile, mut check) = (None, false);
+    for arg in env::args().skip(1) {
+        match arg.as_str() {
+            "quick" => profile = Some("quick"),
+            "release" => profile = Some("release"),
+            "--check" => check = true,
+            other => {
+                panic!("usage: cargo run --release -- [quick|release] [--check], got {other}")
+            }
+        }
+    }
+    match profile {
+        None | Some("quick") => ("quick", 20, 24, check),
+        Some("release") => ("release", 40, 64, check),
+        _ => unreachable!(),
     }
 }
 
 fn main() {
-    let (profile, nt, ntau) = profile();
+    let (profile, nt, ntau, check) = arguments();
     println!("parameter set {profile}: nt = {nt}, ntau = {ntau}");
     // the archived input of the example; its output goes to `inputs/out/`
     let config = Path::new(HERE)
@@ -130,6 +152,16 @@ fn main() {
     println!("steps compared: {}", occupation.len());
     println!("largest deviation of the site densities (per spin): {worst_n:.3e}");
     println!("largest deviation of the energies (both spins):    {worst_e:.3e}");
+    if check {
+        let passed = worst_n <= TOLERANCE && worst_e <= TOLERANCE;
+        println!(
+            "check against the tolerance {TOLERANCE:.0e}: {}",
+            if passed { "pass" } else { "FAIL" }
+        );
+        if !passed {
+            std::process::exit(1);
+        }
+    }
 }
 
 /// The two-site chain of the example: hopping `-t`, the on-site `u` on
