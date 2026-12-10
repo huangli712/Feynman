@@ -36,9 +36,11 @@ fn matsubara_number(lattice: &Lattice, g: &GreenSet) -> f64 {
     cell_particle_number(MATSUBARA, lattice, g)
 }
 
-/// The run of the `lattice` table.
+/// The run of the `lattice` table, the memory lines of `summary.txt` at
+/// the budget `budget` (in bytes).
 pub(super) fn run(
     config: &Config,
+    budget: Option<f64>,
     diagnostics: Diagnostics,
     log: &mut dyn FnMut(&LogEvent),
 ) -> Result<RunReport, RunError> {
@@ -58,7 +60,7 @@ pub(super) fn run(
     // the directory and its first file exist before the solve: a failed
     // solve leaves its diagnostic there
     let dir = prepare_dir(&config.output.dir)?;
-    let mut files = vec![summary(&dir, config)?];
+    let mut files = vec![summary(&dir, config, budget)?];
     // the base point named by `solver.base`: the self-consistent solution
     // of that approximation into `g0`; its events reach `log` and are not
     // counted in the statistics of the evaluation

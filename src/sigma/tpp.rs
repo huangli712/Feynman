@@ -25,7 +25,7 @@
 //! antisymmetric pair bubble, the diagonal rung `V_{a b}` and the
 //! self-energy of `docs/theory/vertex.md`, section 5, which reduce to the
 //! on-site equations for a spin-block-diagonal `G` when the bond is zero.
-//! The Hartree term is the only instantaneous part and goes into `h_eff`
+//! The Hartree-Fock block of the vertex is the only instantaneous part and
 //! as in `born2.rs`; the exchange channel vanishes for the on-site
 //! interaction.
 //!

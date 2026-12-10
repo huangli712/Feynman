@@ -236,11 +236,24 @@ pub fn execute_with(
     log: &mut dyn FnMut(&LogEvent),
     diagnostics: Diagnostics,
 ) -> Result<RunReport, RunError> {
+    execute_with_budget(config, log, diagnostics, None)
+}
+
+/// Runs the effective configuration `config` as `execute_with`, with the
+/// memory lines of `summary.txt` at the budget `budget` of the precheck
+/// (in bytes; `None` prints no line `memory.budget`), as the binary does
+/// with `--memory-budget` or the memory available on the machine.
+pub fn execute_with_budget(
+    config: &Config,
+    log: &mut dyn FnMut(&LogEvent),
+    diagnostics: Diagnostics,
+    budget: Option<f64>,
+) -> Result<RunReport, RunError> {
     match config.model {
-        Model::Cluster => cluster::run(config, false, diagnostics, log),
-        Model::Kanamori => cluster::run(config, true, diagnostics, log),
-        Model::Lattice => lattice::run(config, diagnostics, log),
-        Model::Holstein => holstein::run(config, false, diagnostics, log),
-        Model::HubbardHolstein => holstein::run(config, true, diagnostics, log),
+        Model::Cluster => cluster::run(config, false, budget, diagnostics, log),
+        Model::Kanamori => cluster::run(config, true, budget, diagnostics, log),
+        Model::Lattice => lattice::run(config, budget, diagnostics, log),
+        Model::Holstein => holstein::run(config, false, budget, diagnostics, log),
+        Model::HubbardHolstein => holstein::run(config, true, budget, diagnostics, log),
     }
 }

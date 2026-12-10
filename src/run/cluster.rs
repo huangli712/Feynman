@@ -34,10 +34,12 @@ use crate::run::observables::{write_all, write_probed};
 use crate::run::output::{components, failure, prepare_dir, summary, table};
 use crate::run::probe;
 
-/// The run of the `cluster` table (the Kanamori names with `kanamori`).
+/// The run of the `cluster` table (the Kanamori names with `kanamori`),
+/// the memory lines of `summary.txt` at the budget `budget` (in bytes).
 pub(super) fn run(
     config: &Config,
     kanamori: bool,
+    budget: Option<f64>,
     diagnostics: Diagnostics,
     log: &mut dyn FnMut(&LogEvent),
 ) -> Result<RunReport, RunError> {
@@ -56,7 +58,7 @@ pub(super) fn run(
     // the directory and its first file exist before the solve: a failed
     // solve leaves its diagnostic there
     let dir = prepare_dir(&config.output.dir)?;
-    let mut files = vec![summary(&dir, config)?];
+    let mut files = vec![summary(&dir, config, budget)?];
     // the base point named by `solver.base`: the self-consistent solution
     // of that approximation into `g0`; its events reach `log` and are not
     // counted in the statistics of the evaluation

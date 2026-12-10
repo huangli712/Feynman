@@ -77,3 +77,6 @@ pub use tph::TMatrixPH;
 pub use tpp::TMatrixPP;
 
 pub use auxiliary::channel_pair;
+pub(crate) use kpoint_ladder::Channel as KPointChannel;
+pub(crate) use kpoint_pairs::n_types;
+pub(crate) use pairs::{Channel as PairChannel, PairBasis};

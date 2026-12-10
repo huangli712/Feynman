@@ -9,11 +9,17 @@
 //! (`docs/acceptance/v2-contracts.md`, section 5): the effective
 //! temperature of the fluctuation-dissipation theorem at a probe step
 //! and the continuity residual of a cluster. Neither changes the physics
-//! of a run: both are post-processing of the solved `G`.
+//! of a run: both are post-processing of the solved `G`. The module also
+//! holds the pointwise residual of the theorem against a reference built
+//! from the theorem (`docs/theory/spectrum.md`, section 6), for the
+//! property tests of an equilibrium state.
 //!
 //! *Remarks* : *FDT*
 //!
-//! In equilibrium `G^< = 2 pi i f A`. Out of equilibrium one Fermi
+//! In equilibrium `G^< = 2 pi i f A`; under a finite window the relation
+//! holds for a single pole alone, and [`fdt_residual`] compares the
+//! component with the reference that applies the theorem first. Out of
+//! equilibrium one Fermi
 //! function is fitted over the resolvable peaks of the spectra of all
 //! the diagonal elements, where the occupation is an independent sample.
 //!
@@ -26,13 +32,17 @@
 use std::f64::consts::PI;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 
+use kadanoffbaym::complex::Complex;
+use kadanoffbaym::fourier::FftDirection;
 use kadanoffbaym::linalg::DenseMat;
 use kadanoffbaym::types::TimeFunction;
 
 use kadanoffbaym::observables::density_matrix;
 
+use kadanoffbaym::fourier::fft;
+
 use crate::greens::{GreenSet, KPointIdx};
-use crate::observables::Spectrum;
+use crate::observables::{Spectrum, WindowShape, frequencies, wigner_two_sided_shaped};
 
 use crate::greens::{SPIN, cluster_index};
 use crate::model::gregory_integral;
@@ -410,6 +420,183 @@ pub fn continuity_series(
     rows
 }
 
+/// The spectral function of a retarded history `G^R (t, 0)` on the steps
+/// `t = 0 ..= steps` (`docs/theory/spectrum.md`, section 6): the elements
+/// `history (t, a, b)` of the `d x d` block, weighted by the rectangle
+/// (`hstep / 2` at `t = 0`, `hstep` elsewhere), padded to the even length
+/// `nfft` and transformed by `fft` in the backward direction; the
+/// frequencies are `2 pi k / (nfft hstep)`, `k = -nfft / 2 + 1 ..= nfft / 2`,
+/// in ascending order, and the result is the anti-Hermitian part
+/// `i ( G~ - G~^dag ) / ( 2 pi )`, one `d x d` matrix per frequency. A
+/// diagonal element sums to one over the full grid; `t_avg` of the result
+/// is the base step `0`.
+pub fn history_spectrum(
+    d: usize,
+    history: impl Fn(i64, usize, usize) -> Complex,
+    steps: usize,
+    nfft: usize,
+    hstep: f64,
+) -> Spectrum {
+    assert!(steps >= 1, "history_spectrum: at least one step");
+    assert!(
+        steps < nfft && nfft.is_multiple_of(2),
+        "history_spectrum: an even nfft >= steps + 1, got {nfft}"
+    );
+    let half = nfft as i64 / 2;
+    // the frequency of the index `k` of the transform: `k - nfft` for the
+    // negative frequencies
+    let omega_of = |k: usize| {
+        let k = k as i64;
+        2.0 * PI * if k <= half { k } else { k - nfft as i64 } as f64 / (nfft as f64 * hstep)
+    };
+    let mut order: Vec<usize> = (0..nfft).collect();
+    order.sort_by(|&p, &q| omega_of(p).total_cmp(&omega_of(q)));
+    let mut samples = vec![Complex::ZERO; nfft];
+    // the transform of every element: `gt[k][(a, b)]`
+    let mut gt = vec![vec![Complex::ZERO; d * d]; nfft];
+    for a in 0..d {
+        for b in 0..d {
+            samples.iter_mut().for_each(|z| *z = Complex::ZERO);
+            for t in 0..=steps as i64 {
+                let weight = hstep * if t == 0 { 0.5 } else { 1.0 };
+                samples[t as usize] = history(t, a, b).scale(weight);
+            }
+            for (value, slot) in fft(&samples, FftDirection::Backward)
+                .into_iter()
+                .zip(&mut gt)
+            {
+                slot[a * d + b] = value;
+            }
+        }
+    }
+    let scale = 1.0 / (2.0 * PI);
+    let a = order
+        .iter()
+        .map(|&k| {
+            let mut mat = DenseMat::zeros(d);
+            for p in 0..d {
+                for q in 0..d {
+                    // i (G~_pq - G~_qp^*) / (2 pi), a real number on the
+                    // diagonal
+                    let u = gt[k][p * d + q];
+                    let v = gt[k][q * d + p];
+                    let value = Complex::new(u.re - v.re, u.im + v.im);
+                    mat.set(p, q, Complex::new(-value.im, value.re).scale(scale));
+                }
+            }
+            mat
+        })
+        .collect();
+    Spectrum {
+        t_avg: 0,
+        omega: order.iter().map(|&k| omega_of(k)).collect(),
+        domega: 2.0 * PI / (nfft as f64 * hstep),
+        a,
+    }
+}
+
+/// The lesser component that the fluctuation-dissipation theorem builds
+/// from the spectral function `a` at the inverse temperature `beta`
+/// (`docs/theory/spectrum.md`, section 6): the integral
+/// `i int A_pp (omega) f (omega) e^{- i omega tau} d omega` as the sum over
+/// the frequency grid of `a`, for every diagonal element `p`, at the
+/// relative times `tau_s = 2 s hstep`, `s = -window..=window`:
+/// `samples[s + window][p]`. The samples obey `G^< (-tau) = - G^< (tau)^dag`
+/// by themselves.
+pub fn fdt_lesser(a: &Spectrum, beta: f64, window: usize, hstep: f64) -> Vec<Vec<Complex>> {
+    let d = a.a[0].nrows();
+    (0..=2 * window)
+        .map(|k| {
+            let tau = 2.0 * (k as i64 - window as i64) as f64 * hstep;
+            (0..d)
+                .map(|p| {
+                    // sum A f e^{-i omega tau} d omega = cos - i sin,
+                    // times `i`
+                    let (mut cos, mut sin) = (0.0f64, 0.0f64);
+                    for (omega, mat) in a.omega.iter().zip(&a.a) {
+                        let weight = mat.get(p, p).re * a.domega / (1.0 + (beta * omega).exp());
+                        cos += weight * (omega * tau).cos();
+                        sin += weight * (omega * tau).sin();
+                    }
+                    Complex::new(sin, cos)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The reader of the lesser samples of [`fdt_lesser`] for
+/// [`wigner_two_sided_shaped`]: the diagonal element `a` at the two
+/// arguments `x` and `y` of the relative time `tau_s = (x - y) hstep`,
+/// `s = -window..=window`.
+pub fn fdt_reader(
+    samples: &[Vec<Complex>],
+    window: usize,
+) -> impl Fn(i64, i64, usize, usize) -> Complex + '_ {
+    move |x, y, a, _b| {
+        let s = (x - y) / 2 + window as i64;
+        samples[s as usize][a]
+    }
+}
+
+/// The pointwise residual of the fluctuation-dissipation theorem
+/// (`docs/theory/spectrum.md`, section 6): the two-sided Hann windowed
+/// transforms of the lesser component and of its reference at the probe
+/// step `t_avg`, compared on the diagonal elements.
+#[derive(Clone, Debug)]
+pub struct FdtResidual {
+    /// The frequencies `omega_k`, in ascending order.
+    pub omega: Vec<f64>,
+
+    /// The residual `[ Im G~^<_pp (omega_k) - Im G~^<_ref,pp (omega_k) ] / ( 2 pi )`
+    /// of every diagonal element `p`: `value[k][p]`, in the units of
+    /// `f A`.
+    pub value: Vec<Vec<f64>>,
+
+    /// The largest absolute value over the frequencies and the elements.
+    pub max: f64,
+}
+
+/// The residual of the fluctuation-dissipation theorem at the probe step
+/// `t_avg` between the lesser component that `element (t, t', a, b)` reads
+/// and the reference that `reference (t, t', a, b)` reads (the samples of
+/// [`fdt_lesser`] through [`fdt_reader`]): both go through the two-sided
+/// Hann windowed transform of the window `window` on the grid `nfft`
+/// ([`wigner_two_sided_shaped`]), and the diagonal elements are compared
+/// pointwise, divided by `2 pi`.
+pub fn fdt_residual(
+    d: usize,
+    element: impl Fn(i64, i64, usize, usize) -> Complex,
+    reference: impl Fn(i64, i64, usize, usize) -> Complex,
+    t_avg: i64,
+    window: usize,
+    nfft: usize,
+    hstep: f64,
+) -> FdtResidual {
+    let lesser = wigner_two_sided_shaped(WindowShape::Hann, d, element, t_avg, window, nfft, hstep);
+    let other =
+        wigner_two_sided_shaped(WindowShape::Hann, d, reference, t_avg, window, nfft, hstep);
+    let mut max = 0.0f64;
+    let value = lesser
+        .iter()
+        .zip(&other)
+        .map(|(l, r)| {
+            (0..d)
+                .map(|p| {
+                    let x = (l.get(p, p).im - r.get(p, p).im) / (2.0 * PI);
+                    max = max.max(x.abs());
+                    x
+                })
+                .collect()
+        })
+        .collect();
+    FdtResidual {
+        omega: frequencies(nfft, hstep),
+        value,
+        max,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -714,5 +901,173 @@ mod tests {
         assert!((out + site_current(&rho, &h, 1, 2, 1)).abs() <= 1e-15);
         assert!((site_density(&rho, 0, 1) - 0.7).abs() <= 1e-15);
         assert!((site_density(&rho, 1, 1) - 0.9).abs() <= 1e-15);
+    }
+
+    /// The retarded history of the free levels `xi` with the weights
+    /// `w[p][m]`: `G^R (t, 0) = - i sum_m w_pm e^{ - i xi_m t }` at the step
+    /// `t` of the step `hstep` (the element `(p, p)`; the others vanish).
+    fn pole_history<'a>(
+        xi: &'a [f64],
+        w: &'a [Vec<f64>],
+        hstep: f64,
+    ) -> impl Fn(i64, usize, usize) -> Complex + 'a {
+        move |t, p, q| {
+            if p != q {
+                return Complex::ZERO;
+            }
+            let tau = t as f64 * hstep;
+            let (mut cos, mut sin) = (0.0f64, 0.0f64);
+            for (m, &x) in xi.iter().enumerate() {
+                cos += w[p][m] * (x * tau).cos();
+                sin += w[p][m] * (x * tau).sin();
+            }
+            // - i (cos - i sin)
+            Complex::new(-sin, -cos)
+        }
+    }
+
+    /// The exact lesser of the free levels `xi` with the weights `w[p][m]`
+    /// at `beta`: `i sum_m w_pm f (xi_m) e^{ - i xi_m tau_s }` on the
+    /// samples `tau_s = 2 s hstep`, `s = -window..=window`
+    /// (`samples[s + window][p]`).
+    fn pole_samples(
+        xi: &[f64],
+        w: &[Vec<f64>],
+        beta: f64,
+        window: usize,
+        hstep: f64,
+    ) -> Vec<Vec<Complex>> {
+        (0..=2 * window)
+            .map(|k| {
+                let tau = 2.0 * (k as i64 - window as i64) as f64 * hstep;
+                w.iter()
+                    .map(|w| {
+                        let (mut cos, mut sin) = (0.0f64, 0.0f64);
+                        for (m, &x) in xi.iter().enumerate() {
+                            let f = 1.0 / (1.0 + (beta * x).exp());
+                            cos += w[m] * f * (x * tau).cos();
+                            sin += w[m] * f * (x * tau).sin();
+                        }
+                        // i (cos - i sin)
+                        Complex::new(sin, cos)
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The levels and the weights of the two elements of the cases below.
+    fn two_levels() -> (Vec<f64>, Vec<Vec<f64>>) {
+        (vec![-0.9, 0.7], vec![vec![0.8, 0.2], vec![0.2, 0.8]])
+    }
+
+    /// The spectral function of the retarded history of free levels: a
+    /// diagonal element weighs one and peaks at its levels, the
+    /// off-diagonal elements vanish, and the frequencies run from
+    /// `- pi / hstep + d omega` to `pi / hstep`.
+    #[test]
+    fn the_history_of_free_levels_weighs_one_and_peaks_at_the_levels() {
+        let hstep = 0.05;
+        let (xi, w) = two_levels();
+        let history = pole_history(&xi, &w, hstep);
+        let spectrum = history_spectrum(2, &history, 200, 1024, hstep);
+        let domega = 2.0 * PI / (1024.0 * hstep);
+        assert!((spectrum.domega - domega).abs() <= 1e-12);
+        assert!((spectrum.omega[0] + PI / hstep - domega).abs() <= 1e-9);
+        assert!((spectrum.omega[1023] - PI / hstep).abs() <= 1e-9);
+        for (p, m) in [(0usize, 0usize), (1, 1)] {
+            let moment = spectrum.moment(p, p, -1.0);
+            assert!((moment - 1.0).abs() <= 1e-10, "element {p}: {moment:.12}");
+            // the peak of the element is at its dominant level
+            let peak = spectrum.peak(p, xi[m].abs() + 0.3);
+            assert!((peak - xi[m]).abs() <= 0.1, "element {p}: peak at {peak}");
+        }
+        for k in [0usize, 512, 1023] {
+            let off = spectrum.a[k].get(0, 1);
+            assert!(off.re.abs() <= 1e-12 && off.im.abs() <= 1e-12);
+        }
+    }
+
+    /// The lesser that the theorem builds from the history of free levels
+    /// is the pole sum up to two errors of the reference alone: the tail
+    /// of the theorem's kernel beyond the history and the cut of the
+    /// tails of the rectangle at the Nyquist frequency. Measured on the
+    /// samples: `1.7e-4` at `beta = 1` with the history `10`, `1.4e-4` at
+    /// `beta = 5` with the history `20` and `9.6e-4` at `beta = 5` with the
+    /// history `10` (the tail of the kernel).
+    #[test]
+    fn the_fdt_samples_of_free_levels_are_the_pole_sum() {
+        let hstep = 0.05;
+        let (window, nfft) = (10usize, 1024usize);
+        let (xi, w) = two_levels();
+        let history = pole_history(&xi, &w, hstep);
+        let cases = [(1.0, 200usize, 5e-4), (5.0, 400, 5e-4), (5.0, 200, 2e-3)];
+        let mut worst = Vec::new();
+        for (beta, steps, tolerance) in cases {
+            let spectrum = history_spectrum(2, &history, steps, nfft, hstep);
+            let samples = fdt_lesser(&spectrum, beta, window, hstep);
+            let exact = pole_samples(&xi, &w, beta, window, hstep);
+            let error = samples
+                .iter()
+                .flatten()
+                .zip(exact.iter().flatten())
+                .map(|(x, y)| (*x - *y).abs())
+                .fold(0.0f64, f64::max);
+            assert!(
+                error <= tolerance,
+                "beta {beta}, {steps} steps: {error:.3e}"
+            );
+            assert_eq!(samples.len(), 2 * window + 1);
+            worst.push(error);
+        }
+        // the tail of the kernel at beta = 5: the short history is the worse one
+        assert!(
+            worst[2] > 5.0 * worst[1],
+            "{:.3e} vs {:.3e}",
+            worst[2],
+            worst[1]
+        );
+    }
+
+    /// The residual of two equal sample sets vanishes and a disturbed
+    /// reference shows: the samples of the theorem from a long history
+    /// against the exact pole samples (`2.6e-5` measured, the cut of the
+    /// rectangle's tails, 0.03 percent of the spectral scale), and against
+    /// a reference with one sample scaled.
+    #[test]
+    fn the_residual_against_the_pole_reference_vanishes() {
+        let hstep = 0.05;
+        let (window, nfft, t_avg) = (10usize, 256usize, 100i64);
+        let (xi, w) = two_levels();
+        let history = pole_history(&xi, &w, hstep);
+        let spectrum = history_spectrum(2, &history, 200, 1024, hstep);
+        let built = fdt_lesser(&spectrum, 1.0, window, hstep);
+        let poles = pole_samples(&xi, &w, 1.0, window, hstep);
+        let r = fdt_residual(
+            2,
+            fdt_reader(&built, window),
+            fdt_reader(&poles, window),
+            t_avg,
+            window,
+            nfft,
+            hstep,
+        );
+        assert!(r.max <= 5e-5, "{:.3e}", r.max);
+        assert_eq!(r.omega.len(), nfft);
+        assert_eq!(r.value.len(), nfft);
+        assert_eq!(r.value[0].len(), 2);
+        assert!((r.omega[0] - frequencies(nfft, hstep)[0]).abs() <= 1e-12);
+        let mut disturbed = built.clone();
+        disturbed[window + 3][0] = disturbed[window + 3][0].scale(1.5);
+        let r = fdt_residual(
+            2,
+            fdt_reader(&built, window),
+            fdt_reader(&disturbed, window),
+            t_avg,
+            window,
+            nfft,
+            hstep,
+        );
+        assert!(r.max > 1e-4, "{:.3e}", r.max);
     }
 }

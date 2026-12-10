@@ -266,8 +266,17 @@ impl Parser {
                 _ => {}
             }
             let item = self.value(path)?;
+            // integers and floats form one numeric class: an element keeps
+            // its type and the readers of the typed layer tell the two apart
             if let Some(first) = items.first()
                 && discriminant(first) != discriminant(&item)
+                && !matches!(
+                    (first, &item),
+                    (
+                        Value::Integer(_) | Value::Float(_),
+                        Value::Integer(_) | Value::Float(_)
+                    )
+                )
             {
                 return Err(self.err(
                     path,
@@ -851,8 +860,32 @@ mod tests {
     #[test]
     fn heterogeneous_arrays() {
         error_of("a = [1, \"x\"]\n");
-        error_of("a = [1, 2.0]\n");
         error_of("a = [true, 1]\n");
+    }
+
+    #[test]
+    fn numeric_arrays_mix_integers_and_floats() {
+        let list = |text: &str| match value_of(text, &["a"]) {
+            Value::Array(items) => items,
+            other => panic!("{other:?} is not an array"),
+        };
+        // integers and floats form one numeric class; every element keeps
+        // its type and the readers of the typed layer tell the two apart
+        assert_eq!(
+            list("a = [0.0, 1]\n"),
+            vec![Value::Float(0.0), Value::Integer(1)]
+        );
+        assert_eq!(
+            list("a = [1, 2.5, -3]\n"),
+            vec![Value::Integer(1), Value::Float(2.5), Value::Integer(-3)]
+        );
+        assert_eq!(
+            list("a = [[0, 0.5], [1.0, 2]]\n"),
+            vec![
+                Value::Array(vec![Value::Integer(0), Value::Float(0.5)]),
+                Value::Array(vec![Value::Float(1.0), Value::Integer(2)])
+            ]
+        );
     }
 
     #[test]

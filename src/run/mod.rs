@@ -19,6 +19,7 @@ mod execute;
 mod grid;
 mod holstein;
 mod lattice;
+pub mod memory;
 mod observables;
 mod output;
 mod probe;
@@ -26,6 +27,6 @@ mod statistics;
 
 pub use error::RunError;
 
-pub use execute::{DrudeEstimate, RunReport, execute, execute_with};
+pub use execute::{DrudeEstimate, RunReport, execute, execute_with, execute_with_budget};
 
 pub use statistics::Statistics;

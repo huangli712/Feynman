@@ -25,7 +25,7 @@ use crate::config::observables::{
 };
 use crate::config::value::{Diag, Entry, Table, Value};
 use crate::greens::{MomentumGrid, QPointIdx};
-use crate::model::{DriveShape, HolsteinError};
+use crate::model::{DriveShape, HolsteinError, MAX_SPIN_ORBITALS};
 use crate::sigma::{AuxChannel, AuxQuantity};
 
 use crate::config::cluster::{CLUSTER_APPROXIMATIONS, KANAMORI_APPROXIMATIONS};
@@ -602,6 +602,7 @@ pub fn resolve(
         &merged,
         &mut diags,
     );
+    check_size(cluster.as_ref(), model, &merged, &mut diags);
     check_field(cluster.as_ref(), &mut diags);
     check_drives(
         &solver,
@@ -1221,7 +1222,7 @@ fn check_electronic(
         report(
             "v",
             format!(
-                "approximation \"{name}\" takes the on-site U alone: the cluster has a non-local V bond (2b, tpp and tph take it)"
+                "approximation \"{name}\" takes the on-site U alone: the cluster has a non-local V bond (hf, 2b, gw, tpp and tph take it; on `[kanamori]` also `tph-full`)"
             ),
         );
     }
@@ -1966,6 +1967,35 @@ fn check_grid(solver: &Solver, merged: &Table, diags: &mut Vec<Diag>) {
     }
 }
 
+/// Checks the size of a cluster or a Kanamori table against the maximum
+/// number of spin-orbitals of the model layer (V15 of the v5 plan): the
+/// run would fail on the constructor of the cluster, so the count is
+/// reported on the merged instance, at the line of `sites` (of `orbitals`
+/// when the table has one site).
+fn check_size(cluster: Option<&ClusterSpec>, model: Model, merged: &Table, diags: &mut Vec<Diag>) {
+    let Some(spec) = cluster else {
+        return;
+    };
+    let n = 2 * spec.n_site_orbitals();
+    if n <= MAX_SPIN_ORBITALS {
+        return;
+    }
+    let key = if spec.sites == 1 { "orbitals" } else { "sites" };
+    let line = merged
+        .entry(model.name())
+        .and_then(|e| e.value.as_table())
+        .map_or(0, |t| t.line_of(key));
+    let path = join_path(model.name(), key);
+    let message = format!(
+        "expected at most {MAX_SPIN_ORBITALS} spin-orbitals (2 x sites x orbitals), found {n}"
+    );
+    if line == 0 {
+        diags.push(Diag::nowhere(&path, message));
+    } else {
+        diags.push(Diag::at(&path, line, message));
+    }
+}
+
 /// A Peierls pulse of the cluster acts on the hoppings that carry a key
 /// vector `r`: without any, the field would not act and is reported on
 /// the key `cluster.field`.
@@ -1983,9 +2013,11 @@ fn check_field(cluster: Option<&ClusterSpec>, diags: &mut Vec<Diag>) {
 
 /// Checks the drives and the field of the merged model table against the
 /// grid: a ramp (every shape but a step) needs `0 <= t0 < t1 <= tmax` and
-/// a step `0 <= t0 <= tmax`; the width of a pulse is positive, and the
-/// direction of the field has the dimension of the model and is not zero.
-/// The diagnostics point at the lines of the merged values.
+/// a step `0 <= t0 <= tmax`; a coupling takes one drive, so a drive whose
+/// target repeats that of an earlier drive is reported (V15 of the v5
+/// plan); the width of a pulse is positive, and the direction of the
+/// field has the dimension of the model and is not zero. The diagnostics
+/// point at the lines of the merged values.
 #[allow(clippy::too_many_arguments)]
 fn check_drives(
     solver: &Solver,
@@ -2019,6 +2051,21 @@ fn check_drives(
                 .and_then(|tables| tables.get(k))
                 .map_or(0, |t| t.line_of(key))
         };
+        // a coupling takes one drive: the model builder would let the
+        // first drive of a repeated target act alone
+        if let Some(j) = drives[..k]
+            .iter()
+            .position(|other| other.target == drive.target)
+        {
+            let key_path = path("target");
+            let message =
+                format!("drive {k} repeats the target of drive {j}: a coupling takes one drive");
+            if line("target") == 0 {
+                diags.push(Diag::nowhere(&key_path, message));
+            } else {
+                diags.push(Diag::at(&key_path, line("target"), message));
+            }
+        }
         if !(0.0..=tmax).contains(&drive.t0) {
             diags.push(Diag::at(
                 &path("t0"),
@@ -3678,5 +3725,155 @@ mod tests {
         let optical = config.observables.list[0].optical.as_ref().unwrap();
         assert_eq!(optical.response, Response::Conserving);
         assert_eq!(optical.eps, 0.5);
+    }
+
+    /// The 1-based line of the first row of `text` that starts with
+    /// `prefix`.
+    fn line_of(text: &str, prefix: &str) -> usize {
+        text.lines()
+            .position(|row| row.starts_with(prefix))
+            .unwrap()
+            + 1
+    }
+
+    /// The diagnostics of `text` resolved as `model`, as strings.
+    fn diag_texts(text: &str, model: Model) -> Vec<String> {
+        resolve_as(text, model)
+            .err()
+            .unwrap_or_default()
+            .iter()
+            .map(|d| d.to_string())
+            .collect()
+    }
+
+    /// V15 of the v5 plan: a numeric array may mix integer and float
+    /// literals; an integer literal reads as a float in a float array and
+    /// a float literal in an integer array is reported at its element.
+    #[test]
+    fn numeric_arrays_mix_integer_and_float_literals() {
+        let text = format!("[cluster]\nsites = 2\nu = [0.0, 1]\nonsite = [0, 0.5]\n{SOLVER_TABLE}");
+        let cluster = resolve_as(&text, Model::Cluster).unwrap().cluster.unwrap();
+        assert_eq!(cluster.u, vec![0.0, 1.0]);
+        assert_eq!(cluster.onsite, vec![0.0, 0.5]);
+        let text = format!("[lattice]\nnk = [8.0, 8]\nu = [1.0]\n{SOLVER_TABLE}");
+        assert_eq!(
+            diag_texts(&text, Model::Lattice),
+            ["lattice.nk.0: expected integer, found float"]
+        );
+    }
+
+    /// V15 of the v5 plan refused the conserving response on a phonon
+    /// table, whose run wrote no optical file; V19 defines it there:
+    /// both phonon tables take the level, with the rules of the
+    /// electronic tables.
+    #[test]
+    fn conserving_response_takes_the_phonon_tables() {
+        let optics = "[observables]\nlist = [\"optical_conductivity\"]\n\
+                      [observables.optical_conductivity]\nt = [10]\nwindow = 4\nnfft = 64\n";
+        for (model, table) in [
+            (Model::Holstein, "[holstein]\nnk = [4]\ng = 0.2\n"),
+            (
+                Model::HubbardHolstein,
+                "[hubbard-holstein]\nnk = [4]\ng = 0.2\nu = [1.0]\n",
+            ),
+        ] {
+            let text = format!("{table}{SOLVER_TABLE}{optics}response = \"conserving\"\n");
+            assert!(diag_texts(&text, model).is_empty());
+            let config = resolve_as(&text, model).unwrap();
+            let optical = config.observables.list[0].optical.as_ref().unwrap();
+            assert_eq!(optical.response, Response::Conserving);
+            // the one-shot mode is refused, as on the electronic tables
+            let one_shot = format!(
+                "{table}{SOLVER_TABLE}mode = \"one-shot\"\n{optics}response = \"conserving\"\n"
+            );
+            assert_eq!(
+                diag_texts(&one_shot, model),
+                [format!(
+                    "observables.optical_conductivity.response (line {}): the conserving response is defined in the self-consistent mode alone (solver.mode = \"self-consistent\")",
+                    line_of(&one_shot, "response")
+                )]
+            );
+            assert!(diag_texts(&format!("{table}{SOLVER_TABLE}{optics}"), model).is_empty());
+        }
+    }
+
+    /// V15 of the v5 plan: a cluster or a Kanamori table with more than
+    /// `MAX_SPIN_ORBITALS` spin-orbitals is reported on the merged
+    /// instance at the line of `sites` (of `orbitals` for one site), also
+    /// when a preset raises the size; the maximum itself is accepted.
+    #[test]
+    fn cluster_size_is_checked_on_the_merged_instance() {
+        for (model, table, key, n) in [
+            (Model::Cluster, "[cluster]\nsites = 13\n", "sites", 26),
+            (
+                Model::Kanamori,
+                "[kanamori]\nsites = 7\norbitals = 2\n",
+                "sites",
+                28,
+            ),
+            (
+                Model::Cluster,
+                "[cluster]\nsites = 1\norbitals = 13\n",
+                "orbitals",
+                26,
+            ),
+        ] {
+            let name = model.name();
+            let text = format!("{table}{SOLVER_TABLE}");
+            assert_eq!(
+                diag_texts(&text, model),
+                [format!(
+                    "{name}.{key} (line {}): expected at most {MAX_SPIN_ORBITALS} spin-orbitals (2 x sites x orbitals), found {n}",
+                    line_of(&text, key)
+                )],
+                "{name}"
+            );
+        }
+        // a preset raises the size of the base file: the line is the one
+        // of the preset
+        let text = format!("{MINIMAL}[profile.quick.cluster]\nsites = 13\n");
+        let diags = with_named(&text, "quick", &Overrides::default()).unwrap_err();
+        assert_eq!(
+            diags.iter().map(|d| d.to_string()).collect::<Vec<_>>(),
+            [format!(
+                "cluster.sites (line {}): expected at most {MAX_SPIN_ORBITALS} spin-orbitals (2 x sites x orbitals), found 26",
+                line_of(&text, "sites")
+            )]
+        );
+        resolve_as(
+            &format!("[cluster]\nsites = 12\n{SOLVER_TABLE}"),
+            Model::Cluster,
+        )
+        .unwrap();
+    }
+
+    /// V15 of the v5 plan: a coupling takes one drive; a drive whose
+    /// target repeats that of an earlier drive is reported at the line of
+    /// its `target`, and distinct targets are not.
+    #[test]
+    fn a_repeated_drive_target_is_reported() {
+        let drive = |target: &str, v1: f64| {
+            format!("[[cluster.drive]]\ntarget = \"{target}\"\nv1 = {v1}\nt0 = 0.0\n")
+        };
+        let text = format!(
+            "[cluster]\nsites = 2\nu = [0.0, 0.0]\n{}{}{}{SOLVER_TABLE}",
+            drive("u.0", 2.0),
+            drive("u.1", 2.0),
+            drive("u.0", 1.0)
+        );
+        // the third drive: two blocks of four rows below the first header
+        assert_eq!(
+            diag_texts(&text, Model::Cluster),
+            [format!(
+                "cluster.drive.2.target (line {}): drive 2 repeats the target of drive 0: a coupling takes one drive",
+                line_of(&text, "[[cluster.drive]]") + 9
+            )]
+        );
+        let ok = format!(
+            "[cluster]\nsites = 2\nu = [0.0, 0.0]\n{}{}{SOLVER_TABLE}",
+            drive("u.0", 2.0),
+            drive("u.1", 2.0)
+        );
+        assert!(diag_texts(&ok, Model::Cluster).is_empty());
     }
 }

@@ -187,7 +187,12 @@ struct Types {
     /// The bond types.
     bonds: Vec<Bond>,
 }
-
+/// The number of types of the pair basis of `channel` for `lattice`, the
+/// block size of the ladder in that basis: the count of the memory
+/// estimate (`run::memory`).
+pub(crate) fn n_types(lattice: &Lattice, channel: Channel) -> usize {
+    Types::new(lattice, channel).len()
+}
 impl Types {
     /// The types of `channel` of `lattice`: the on-site pairs `(a, a, 0;
     /// up, down)` of every site-orbital and, in the particle-hole channel,

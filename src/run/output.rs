@@ -24,6 +24,7 @@ use crate::greens::GreenSet;
 use crate::output::{Element, write_block, write_table, write_text};
 
 use crate::run::RunError;
+use crate::run::memory::estimate;
 
 /// Creates the output directory; the names of the files are relative
 /// to it.
@@ -33,10 +34,20 @@ pub(super) fn prepare_dir(dir: &str) -> Result<PathBuf, RunError> {
 }
 
 /// The first file of the output directory, written before the solve:
-/// `summary.txt`, the summary of the dry run and the version of the
-/// crate. Returns the name of the file.
-pub(super) fn summary(dir: &Path, config: &Config) -> Result<String, RunError> {
-    let text = format!("{config}feynman.version = {}\n", env!("CARGO_PKG_VERSION"));
+/// `summary.txt`, the summary of the dry run, the memory lines of the
+/// estimate of `run::memory` (the line `memory.budget` at the budget
+/// `budget` of the precheck, in bytes) and the version of the crate.
+/// Returns the name of the file.
+pub(super) fn summary(
+    dir: &Path,
+    config: &Config,
+    budget: Option<f64>,
+) -> Result<String, RunError> {
+    let memory = estimate(config).map_or_else(String::new, |e| e.summary(budget));
+    let text = format!(
+        "{config}{memory}feynman.version = {}\n",
+        env!("CARGO_PKG_VERSION")
+    );
     write_text(&dir.join("summary.txt"), &text)?;
     Ok("summary.txt".to_string())
 }

@@ -531,6 +531,28 @@ fn spectral(
     let d = g.size1;
     assert_eq!(d, g.size2, "spectral_function: a square block");
     let read = |t, m| g.ret.block(g.ret.idx(t, m));
+    spectral_reader(shape, d, diagonal, read, t_avg, window, nfft, hstep)
+}
+
+/// [`spectral_function`] on the samples of a reader: the Wigner transform
+/// and the anti-Hermitian projection on the blocks (row major, `d x d`)
+/// that `read` returns at the pairs `(t_avg + s, t_avg - s)`,
+/// `s = 0..=window`, of the diagonal elements alone when `diagonal`: the
+/// spectral function of a retarded component that is not stored in a
+/// [`ContourGreen`] (the exact evolution of a small cluster, sampled on
+/// these pairs alone). The reader is asked for these pairs alone; the
+/// window bounds of [`spectral_function`] are the caller's to check.
+#[allow(clippy::too_many_arguments)]
+pub fn spectral_reader<'a>(
+    shape: WindowShape,
+    d: usize,
+    diagonal: bool,
+    read: impl Fn(i64, i64) -> &'a [Complex],
+    t_avg: i64,
+    window: usize,
+    nfft: usize,
+    hstep: f64,
+) -> Spectrum {
     let transformed = if diagonal {
         let elements: Vec<(usize, usize)> = (0..d).map(|a| (a, a)).collect();
         wigner_elements_shaped(shape, d, &elements, read, t_avg, window, nfft, hstep)
@@ -651,6 +673,49 @@ mod tests {
             );
             eprintln!("U6: {:?}: sum rule {first:.9}, peak {peak:.4}", shape);
             assert!((peak + 0.5).abs() <= s.domega, "{:?}: {peak:.4}", shape);
+        }
+    }
+
+    /// Case U7 (V17 (a) of the v5 plan): the spectral function of a
+    /// reader equals the one of the stored component, element for
+    /// element: the reader returns the blocks of the pairs
+    /// `(t_avg + s, t_avg - s)` of the same Green's function, full and
+    /// diagonal, for the three windows.
+    #[test]
+    fn u7_reader_form_equals_the_component_form() {
+        let (nt, t_avg, window, nfft) = (60i64, 30i64, 10usize, 128usize);
+        let (d, eps, u) = (2usize, [0.3, -0.5], [0.6, 0.8, -0.8, 0.6]);
+        let g = filled(nt, d, &eps, &u);
+        // the samples of the pairs of the window, one block per `s`
+        let samples: Vec<Vec<Complex>> = (0..=window as i64)
+            .map(|s| {
+                let mut block = vec![Complex::ZERO; d * d];
+                block.copy_from_slice(g.ret.block(g.ret.idx(t_avg + s, t_avg - s)));
+                block
+            })
+            .collect();
+        let read = |t: i64, tp: i64| -> &[Complex] {
+            assert_eq!(
+                tp,
+                2 * t_avg - t,
+                "the reader is asked for the pairs of the window"
+            );
+            &samples[(t - t_avg) as usize]
+        };
+        for shape in [WindowShape::Hann, WindowShape::Blackman, WindowShape::Rect] {
+            for diagonal in [false, true] {
+                let stored = spectral(&g, t_avg, window, nfft, H, diagonal, shape);
+                let sampled = spectral_reader(shape, d, diagonal, read, t_avg, window, nfft, H);
+                assert_eq!(stored.omega, sampled.omega);
+                assert_eq!(stored.a.len(), sampled.a.len());
+                for (m, n) in stored.a.iter().zip(&sampled.a) {
+                    for a in 0..d {
+                        for b in 0..d {
+                            assert_eq!(m.get(a, b), n.get(a, b), "{shape:?}, diagonal {diagonal}");
+                        }
+                    }
+                }
+            }
         }
     }
 

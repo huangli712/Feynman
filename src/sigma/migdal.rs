@@ -348,9 +348,18 @@ pub struct KPointMigdal {
 
 impl KPointMigdal {
     /// The approximation for `model` on a grid with `nt` real-time steps
-    /// of `hstep`.
+    /// of `hstep`; panics when the lattice carries a non-local bond, which
+    /// the approximation would ignore (the configuration rejects it
+    /// before). Used alone the approximation ignores the on-site `U` of
+    /// the lattice (the configuration reports it on `[holstein]`;
+    /// `KPointHubbardHolstein` hands the Migdal part a lattice with
+    /// `U != 0`).
     pub fn new(model: &Holstein, nt: i64, hstep: f64) -> KPointMigdal {
         assert!(nt >= 1, "KPointMigdal: at least one real-time step");
+        assert!(
+            !model.lattice().has_v(),
+            "KPointMigdal: no non-local V term"
+        );
         let core = Core::new(model.lattice());
         let nq = core.nk();
         let mut g: Vec<Vec<f64>> = (0..=nt)
@@ -1141,6 +1150,37 @@ mod tests {
             .sum()
     }
 
+    /// V15 of the v5 plan: the approximation takes no non-local bond,
+    /// which it would ignore silently.
+    #[test]
+    #[should_panic(expected = "KPointMigdal: no non-local V term")]
+    fn a_lattice_with_a_bond_is_rejected() {
+        let bond = |value: f64| Term {
+            a: 0,
+            b: 0,
+            r: vec![1],
+            c: Coupling::constant(value),
+        };
+        let lattice = Lattice::new(
+            vec![4],
+            vec![vec![1.0]],
+            vec![vec![0.0]],
+            1,
+            vec![Coupling::constant(0.0)],
+            vec![bond(-1.0)],
+            vec![Coupling::constant(0.0)],
+            vec![bond(0.5)],
+            Coupling::constant(1.0),
+        )
+        .unwrap();
+        let model = Holstein::new(
+            lattice,
+            vec![Coupling::constant(0.2); 4],
+            vec![Coupling::constant(1.0); 4],
+        )
+        .unwrap();
+        KPointMigdal::new(&model, 4, 0.1);
+    }
     /// Case V8 (a) of the v4 plan: the free propagator of the
     /// time-dependent path (`free_driven`, the phase-space propagation by
     /// the classical propagator) equals, at a constant frequency, twice

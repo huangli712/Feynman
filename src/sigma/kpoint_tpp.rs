@@ -17,8 +17,8 @@
 //! opposite-spin line at the reversed arguments; with non-local bonds the
 //! ladder in the pair basis of the bonds (`kpoint_pairs.rs`, section 6 of
 //! the theory document), the Fourier transform of the cluster `TMatrixPP`
-//! in the pair basis. The Hartree term is the only instantaneous part
-//! and goes into `h_eff` as the momentum-space Hartree-Fock.
+//! in the pair basis. The Hartree-Fock block is the only instantaneous part
+//! and goes into `h_eff` as in the momentum-space second Born.
 //!
 //! *Remarks* : *Cluster*
 //!

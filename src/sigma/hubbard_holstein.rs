@@ -32,8 +32,7 @@
 //!
 //! `g = 0` leaves the second Born approximation alone
 //! (`KPointSecondBorn`) and `U = 0` leaves the Migdal approximation alone
-//! (`KPointMigdal`); the cross diagram vanishes at `U = 0` and at
-//! `g = 0` and takes the lattice with one site-orbital per cell alone. A
+//! (`KPointMigdal`); the cross diagram vanishes at `U = 0` and at `g = 0`. A
 //! lattice with a non-local `V` term is rejected by the configuration and
 //! by `new` (the Migdal part has no `V`); the second Born part takes
 //! bonds.

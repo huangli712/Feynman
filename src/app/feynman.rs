@@ -8,8 +8,8 @@
 //!
 //! Command-line entry point:
 //! `feynman <subcommand> <config> [--profile quick|release] [--threads N]
-//! [--output-dir DIR] [--dry-run] [--diagnostics]`; `--opt=value` is the
-//! same as `--opt value`.
+//! [--output-dir DIR] [--memory-budget GiB] [--dry-run] [--diagnostics]`;
+//! `--opt=value` is the same as `--opt value`.
 //!
 //! The binary prints the summary of the effective configuration (appendix
 //! C.6) and runs it with the approximation of the `approximation` key of
@@ -18,7 +18,14 @@
 //! starts, so it is on stdout when the run fails. `--dry-run` stops after
 //! the summary. The residual events of the driver go to stderr; with
 //! `--diagnostics` every event of the driver does, and the report carries
-//! the timing and the iteration counts of the stages.
+//! timing and the iteration counts of the stages.
+//!
+//! The summary ends with the estimate of the peak memory of the run
+//! (`run::memory`): `memory.payload`, `memory.workspaces` and
+//! `memory.estimated_peak` in gigabytes, and `memory.budget`, the option
+//! `--memory-budget` in GiB or else the memory available on the machine
+//! (no line and no precheck without one). An estimate above the budget
+//! prints one warning on stderr and never stops the run.
 //!
 //! Exit codes: 0 on success (also for `--help` and `--version`), 1 for
 //! configuration file errors, 2 for command-line usage errors, 3 for a
@@ -35,11 +42,12 @@ use feynman::config::{Diag, Model, Overrides, Preset};
 use feynman::driver::{Diagnostics, LogEvent, Phase};
 
 use feynman::config::{parse, resolve};
-use feynman::run::execute_with;
+use feynman::run::execute_with_budget;
+use feynman::run::memory::{budget, estimate};
 
 const USAGE: &str = concat!(
     "usage: feynman <cluster|lattice|holstein|hubbard-holstein|kanamori> <config.toml>\n",
-    "               [--profile quick|release] [--threads N] [--output-dir DIR] [--dry-run]\n",
+    "               [--profile quick|release] [--threads N] [--output-dir DIR] [--memory-budget GiB] [--dry-run]\n",
     "               [--diagnostics]\n",
     "options: --help, -h       print this usage and exit\n",
     "         --version, -V    print the version and exit\n",
@@ -56,7 +64,7 @@ const EXIT_USAGE: u8 = 2;
 const EXIT_RUN: u8 = 3;
 
 /// The options that take a value, as `--opt value` or `--opt=value`.
-const VALUE_OPTIONS: [&str; 3] = ["--profile", "--threads", "--output-dir"];
+const VALUE_OPTIONS: [&str; 4] = ["--profile", "--threads", "--output-dir", "--memory-budget"];
 
 /// Parsed command line.
 struct CommandLine {
@@ -67,6 +75,9 @@ struct CommandLine {
     preset: Preset,
 
     overrides: Overrides,
+
+    /// The memory budget of the precheck in GiB, as given.
+    memory_budget: Option<String>,
 
     dry_run: bool,
 
@@ -92,6 +103,7 @@ fn parse_args(args: Vec<String>) -> Result<CommandLine, Diag> {
     let mut positional: Vec<String> = Vec::new();
     let mut preset: Option<String> = None;
     let mut overrides = Overrides::default();
+    let mut memory_budget: Option<String> = None;
     let mut dry_run = false;
     let mut diagnostics = false;
     // stores the value of an option that takes one; `--opt value` and
@@ -100,6 +112,7 @@ fn parse_args(args: Vec<String>) -> Result<CommandLine, Diag> {
         let slot = match name {
             "--profile" => &mut preset,
             "--threads" => &mut overrides.threads,
+            "--memory-budget" => &mut memory_budget,
             _ => &mut overrides.output_dir,
         };
         if slot.is_some() {
@@ -113,7 +126,7 @@ fn parse_args(args: Vec<String>) -> Result<CommandLine, Diag> {
         match arg.as_str() {
             "--dry-run" => dry_run = true,
             "--diagnostics" => diagnostics = true,
-            "--profile" | "--threads" | "--output-dir" => {
+            "--profile" | "--threads" | "--output-dir" | "--memory-budget" => {
                 let value = args
                     .next()
                     .ok_or_else(|| Diag::nowhere(&arg, "missing value"))?;
@@ -152,6 +165,7 @@ fn parse_args(args: Vec<String>) -> Result<CommandLine, Diag> {
         preset: preset.map_or(Preset::Default, Preset::Named),
         overrides,
         dry_run,
+        memory_budget,
         diagnostics,
     })
 }
@@ -183,10 +197,38 @@ fn run(args: Vec<String>) -> Result<(), Failure> {
     })?;
     let root = parse(&text).map_err(|d| rejected(vec![d]))?;
     let config = resolve(&root, cli.model, cli.preset.clone(), &cli.overrides).map_err(rejected)?;
+    // the budget of the precheck: the option in GiB, else the memory
+    // available on the machine; read once, the summary of the run repeats
+    // the value
+    let budget = match cli.memory_budget.as_deref() {
+        Some(value) => {
+            let gib = value
+                .parse::<f64>()
+                .ok()
+                .filter(|gib| gib.is_finite() && *gib > 0.0)
+                .ok_or_else(|| {
+                    rejected(vec![Diag::nowhere(
+                        "--memory-budget",
+                        format!("expected a float > 0, found `{value}`"),
+                    )])
+                })?;
+            budget(Some(gib))
+        }
+        None => budget(None),
+    };
     print!("{config}");
+    let memory = estimate(&config);
+    if let Some(memory) = &memory {
+        print!("{}", memory.summary(budget));
+    }
+    // the summary reaches stdout before the warning and the run
+    let _ = io::stdout().flush();
+    // the warning of the precheck, the estimate above the budget; it never
+    // stops the run
+    if let Some(warning) = memory.and_then(|memory| memory.warning(budget)) {
+        eprintln!("{warning}");
+    }
     if !cli.dry_run {
-        // the summary reaches stdout before the run starts
-        let _ = io::stdout().flush();
         // the residual of every accepted stage on stderr, in the style of
         // the examples of the library; with --diagnostics every event
         let mut log = |event: &LogEvent| {
@@ -197,7 +239,7 @@ fn run(args: Vec<String>) -> Result<(), Failure> {
         let diagnostics = Diagnostics {
             on: cli.diagnostics,
         };
-        let report = execute_with(&config, &mut log, diagnostics)
+        let report = execute_with_budget(&config, &mut log, diagnostics, budget)
             .map_err(|e| Failure::Run(e.to_string()))?;
         print!("{report}");
     }

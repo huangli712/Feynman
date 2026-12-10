@@ -226,10 +226,12 @@ impl LatticeSpec {
 /// with the drive targets `zeeman` and `zeeman.i`. With `phonons`
 /// the table is a Holstein table and takes the coupling `g` and the
 /// frequency `omega` (one constant or one value per q point, `omega > 0`,
-/// defaulting to `0` and `1`) and the drive targets `g` (a constant
 /// coupling) and `g.i` (one value per q point), and the same for the
-/// frequency, `omega` and `omega.i`. The key `approximation` takes one of
-/// `approximations`, whose first name is the default.
+/// frequency, `omega` and `omega.i`. A table with one site-orbital (one
+/// q point) reads the indexed target `zeeman.0` (`g.0`, `omega.0`) as the
+/// constant target, the form its single entry has (V15 of the v5 plan).
+/// The key `approximation` takes one of `approximations`, whose first
+/// name is the default.
 pub fn read_lattice(
     table: &Table,
     path: &str,
@@ -337,6 +339,21 @@ pub fn read_lattice(
             ));
         }
     }
+    // a table with one site-orbital (one q point) reads the indexed
+    // target of its single entry as the constant target, the form the
+    // model is built with (V15 of the v5 plan)
+    if let Some(drives) = drives.as_mut() {
+        let one_site_orbital = n.unwrap_or(1) == 1;
+        let one_point = nk.as_ref().map_or(1, |n| n.iter().product::<usize>()) == 1;
+        for drive in drives {
+            drive.target = match drive.target {
+                Target::Zeeman(Some(0)) if one_site_orbital => Target::Zeeman(None),
+                Target::G(Some(0)) if one_point => Target::G(None),
+                Target::Omega(Some(0)) if one_point => Target::Omega(None),
+                other => other,
+            };
+        }
+    }
     if let Some(drives) = &drives {
         let tuples = |terms: &Option<Vec<LatticeTerm>>| -> Option<Vec<(usize, usize, f64)>> {
             terms
@@ -381,7 +398,7 @@ pub fn read_lattice(
             match drive.target {
                 Target::Zeeman(Some(_)) if scalar(&zeeman) => diags.push(Diag::nowhere(
                     &key_path,
-                    "drive of zeeman.i needs one zeeman per site-orbital",
+                    "drive of zeeman.i needs one zeeman per site-orbital: a single entry is the constant field, drive `zeeman` without the index",
                 )),
                 Target::Zeeman(None) if !scalar(&zeeman) => diags.push(Diag::nowhere(
                     &key_path,
@@ -424,7 +441,7 @@ pub fn read_lattice(
                 match drive.target {
                     Target::G(Some(_)) if scalar(&g) => diags.push(Diag::nowhere(
                         &key_path,
-                        "drive of g.i needs one g per q point",
+                        "drive of g.i needs one g per q point: a single entry is the constant coupling, drive `g` without the index",
                     )),
                     Target::G(Some(i)) if g.as_ref().is_some_and(|x| i >= x.len()) => diags.push(
                         Diag::nowhere(&key_path, "drive of g.i beyond the entries of the table"),
@@ -435,7 +452,7 @@ pub fn read_lattice(
                     )),
                     Target::Omega(Some(_)) if scalar(&omega) => diags.push(Diag::nowhere(
                         &key_path,
-                        "drive of omega.i needs one omega per q point",
+                        "drive of omega.i needs one omega per q point: a single entry is the constant frequency, drive `omega` without the index",
                     )),
                     Target::Omega(Some(i)) if omega.as_ref().is_some_and(|x| i >= x.len()) => diags
                         .push(Diag::nowhere(
@@ -1021,6 +1038,43 @@ mod tests {
                 "{diags:?}"
             );
         }
+    }
+
+    /// V15 of the v5 plan: a table with one site-orbital (one q point)
+    /// reads the indexed target of its single entry as the constant
+    /// target, the form the model is built with, and the drive acts.
+    #[test]
+    fn single_entry_takes_the_indexed_target() {
+        let (spec, diags) = read_spec(
+            "[lattice]\nnk = [2]\nzeeman = 0.1\n[[lattice.drive]]\ntarget = \"zeeman.0\"\nv1 = 0.6\nt0 = 0.0\n",
+        );
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = spec.unwrap();
+        assert_eq!(spec.drives[0].target, Target::Zeeman(None));
+        assert_eq!(spec.lattice().unwrap().zeeman_at(0, 1.0), 0.6);
+        let drive = |target: &str, v1: f64| {
+            format!("[[holstein.drive]]\ntarget = \"{target}\"\nv1 = {v1}\nt0 = 0.0\n")
+        };
+        let root = parse(&format!(
+            "[holstein]\nnk = [1]\ng = 0.2\nomega = 1.0\n{}{}",
+            drive("g.0", 0.4),
+            drive("omega.0", 0.8)
+        ))
+        .unwrap();
+        let table = root.entry("holstein").unwrap().value.as_table().unwrap();
+        let mut diags = Vec::new();
+        let spec = read_lattice(
+            table,
+            "holstein",
+            true,
+            true,
+            crate::config::holstein::HOLSTEIN_APPROXIMATIONS,
+            &mut diags,
+        )
+        .unwrap();
+        assert!(diags.is_empty(), "{diags:?}");
+        assert_eq!(spec.drives[0].target, Target::G(None));
+        assert_eq!(spec.drives[1].target, Target::Omega(None));
     }
 
     /// Case L2: the defaults, also for an empty table.

@@ -11,6 +11,11 @@
 //! and the energies per cell (`docs/theory/migdal.md`, section 5);
 //! `density.txt` carries the occupation of every k point and of the
 //! cell, as the one of the `lattice` table.
+//!
+//! The conserving optical response (`response = "conserving"`) is
+//! written as for the `lattice` table: its probe solves run after every
+//! other output with the approximation of the run released
+//! (`docs/theory/optical.md`, section 12.5).
 
 use kadanoffbaym::types::MATSUBARA;
 
@@ -35,8 +40,9 @@ use crate::observables::{potential_energy, total_kinetic_energy};
 
 use crate::run::execute::{base, drive, one_shot, solve_base};
 use crate::run::grid::LatticeGrid;
-use crate::run::observables::write_all;
+use crate::run::observables::{write_all, write_probed};
 use crate::run::output::{components, failure, prepare_dir, summary, table};
+use crate::run::probe;
 
 use crate::greens::SPIN;
 
@@ -132,8 +138,9 @@ type Step = [f64; 8];
 
 /// The approximation of a Holstein run; the Migdal part is kept alive
 /// until the phonon observables are written. Both variants are on the
-/// heap: the two approximations differ in size.
-enum Part {
+/// heap: the two approximations differ in size. Built anew on the grid
+/// of a probe solve by the conserving optical response (`run::probe`).
+pub(super) enum Part {
     /// The Migdal self-energy alone (`holstein`).
     Migdal(Box<KPointMigdal>),
 
@@ -147,7 +154,7 @@ impl Part {
     /// `[hubbard-holstein]` (with `hubbard`). The configuration layer
     /// admits these names alone, for the approximation of the table and
     /// for the base point of the one-shot mode alike.
-    fn new(
+    pub(super) fn new(
         hubbard: bool,
         name: &str,
         model: &Holstein,
@@ -177,7 +184,7 @@ impl Part {
     }
 
     /// The self-energy object handed to the driver.
-    fn solver(&mut self) -> &mut dyn SelfEnergy {
+    pub(super) fn solver(&mut self) -> &mut dyn SelfEnergy {
         match self {
             Part::Migdal(migdal) => migdal.as_mut(),
             Part::HubbardHolstein(hh) => hh.as_mut(),
@@ -195,10 +202,12 @@ impl Part {
 
 /// The run of the `holstein` table (`migdal`) and of the
 /// `hubbard-holstein` table (`2b+migdal`, or `2b+migdal+cross` with the
-/// cross diagram, with `hubbard`).
+/// cross diagram, with `hubbard`), the memory lines of `summary.txt` at
+/// the budget `budget` (in bytes).
 pub(super) fn run(
     config: &Config,
     hubbard: bool,
+    budget: Option<f64>,
     diagnostics: Diagnostics,
     log: &mut dyn FnMut(&LogEvent),
 ) -> Result<RunReport, RunError> {
@@ -228,7 +237,7 @@ pub(super) fn run(
     // the directory and its first file exist before the solve: a failed
     // solve leaves its diagnostic there
     let dir = prepare_dir(&config.output.dir)?;
-    let mut files = vec![summary(&dir, config)?];
+    let mut files = vec![summary(&dir, config, budget)?];
     // the base point named by `solver.base`: the self-consistent solution
     // of that approximation into `g0`; its events reach `log` and are not
     // counted in the statistics of the evaluation
@@ -453,6 +462,35 @@ pub(super) fn run(
         dt,
         dtau,
     )?);
+    // the conserving optical response: its probe solves come after every
+    // other output, with the self-energy and the approximation of the run
+    // released (`docs/theory/optical.md`, sections 12.2 and 12.5)
+    let mut probe_solves = 0;
+    if probe::conserving(&config.observables).is_some() {
+        drop(g0);
+        drop(sigma);
+        drop(part);
+        drop(sigma_h_series);
+        let (kernels, solves) = probe::holstein(
+            &config.observables,
+            &grid,
+            &config.solver,
+            &g,
+            &model,
+            hubbard,
+            config.approximation(),
+        )?;
+        probe_solves = solves;
+        // a phonon table is never the stationary free reference of the
+        // optical response: no analytic kernel and no Drude row
+        files.extend(write_probed(
+            &dir,
+            &config.observables,
+            &kernels,
+            dt,
+            false,
+        )?);
+    }
     Ok(RunReport {
         files,
         n_matsubara: n_m,
@@ -461,7 +499,7 @@ pub(super) fn run(
         drift_e: drift(&etot, 0, norm),
         fdt_failed,
         drude_estimates,
-        probe_solves: 0,
+        probe_solves,
         double_occupancy_total_rows,
         statistics: diagnostics.on.then_some(statistics),
     })

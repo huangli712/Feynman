@@ -490,8 +490,8 @@ fn spectra(
         .collect()
 }
 
-/// The rows of `ldos.txt`: `# omega site orb A` (the spin sum per
-/// site-orbital of the dense block) for a cluster, `# omega orb A` (the
+/// The rows of `ldos.txt`: `# t omega site orb A` (the spin sum per
+/// site-orbital of the dense block) for a cluster, `# t omega orb A` (the
 /// k average of the spin blocks) for a lattice-type model.
 fn ldos_file_rows(
     input: &ObservableInput,
@@ -527,7 +527,7 @@ fn ldos_file_rows(
     Ok((header, rows))
 }
 
-/// The rows of `dos.txt`: `# omega A`, the trace of the spectra with
+/// The rows of `dos.txt`: `# t omega A`, the trace of the spectra with
 /// the weight `1 / N` of a lattice.
 fn dos_file_rows(input: &ObservableInput, w: &WignerSpec) -> (Vec<&'static str>, Vec<Vec<f64>>) {
     let weight = input.lattice.map_or(1.0, Lattice::weight);

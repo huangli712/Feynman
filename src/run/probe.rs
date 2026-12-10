@@ -15,11 +15,11 @@
 //!
 //! *Remarks* : *The grid*
 //!
-//! A probe solve runs on the grid of the run: the same step to the
-//! rounding, the same start-up block and the same Matsubara component,
-//! the propagation stopping after the last observation. Without the step
-//! the probe is the real-time stages of the main solve, bit for bit when
-//! the steps agree exactly.
+//! A probe solve runs on the grid of the run: the same step, exactly,
+//! the same start-up block and the same Matsubara component, the
+//! propagation stopping after the last observation. Without the step
+//! the probe is the real-time stages of the main solve, bit for bit in
+//! a run without the diagnostics.
 //!
 //! *Remarks* : *Memory*
 //!
@@ -35,11 +35,12 @@ use kadanoffbaym::weights::Integrator;
 use crate::config::{ObservableKind, Observables, OpticalSpec, Response, Solver, WignerSpec};
 use crate::driver::{Diagnostics, DriverError, SolverContext};
 use crate::greens::{GreenSet, HamiltonianSet, SpinLayout};
-use crate::model::{Cluster, Probe};
+use crate::model::{Cluster, Holstein, Probe};
 use crate::observables::ProbedKernel;
 use crate::run::RunError;
 use crate::run::approximation::{ClusterApproximation, LatticeApproximation};
 use crate::run::grid::{ClusterGrid, LatticeGrid};
+use crate::run::holstein::Part;
 use crate::sigma::SelfEnergy;
 
 use crate::driver::{prime_matsubara, real_time_stage};
@@ -137,12 +138,87 @@ pub(super) fn lattice(
     g: &GreenSet,
     approximation: &str,
 ) -> Result<(Vec<ProbedKernel>, usize), RunError> {
+    let analytic = grid.lattice.is_stationary_free() && grid.lattice.has_decoupled_bands();
+    let (lattice, dt) = (&grid.lattice, grid.grid.hstep());
+    of_a_lattice(observables, grid, solver, g, analytic, |steps| {
+        Ok(Box::new(LatticeApproximation::new(
+            approximation,
+            lattice,
+            steps,
+            dt,
+        )?))
+    })
+}
+
+/// The probed kernels of the conserving optical response of a phonon
+/// table, `[holstein]` (`hubbard` unset) or `[hubbard-holstein]`, and
+/// the number of their probe solves: [`lattice`] with the approximation
+/// of the table built anew on the grid of the probe. A phonon table
+/// solves every source: its electronic lattice may be the stationary
+/// free reference while its response is not the analytic kernel
+/// (`docs/theory/optical.md`, section 12.5).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn holstein(
+    observables: &Observables,
+    grid: &LatticeGrid,
+    solver: &Solver,
+    g: &GreenSet,
+    model: &Holstein,
+    hubbard: bool,
+    approximation: &str,
+) -> Result<(Vec<ProbedKernel>, usize), RunError> {
+    let dt = grid.grid.hstep();
+    of_a_lattice(observables, grid, solver, g, false, |steps| {
+        Ok(Box::new(Part::new(
+            hubbard,
+            approximation,
+            model,
+            steps,
+            dt,
+        )?))
+    })
+}
+
+/// The approximation of a run on a lattice as a probe solve needs it:
+/// its self-energy: the approximations of the `lattice` table and of
+/// the phonon tables.
+trait Probed {
+    fn solver(&mut self) -> &mut dyn SelfEnergy;
+}
+
+impl Probed for LatticeApproximation {
+    fn solver(&mut self) -> &mut dyn SelfEnergy {
+        LatticeApproximation::solver(self)
+    }
+}
+
+impl Probed for Part {
+    fn solver(&mut self) -> &mut dyn SelfEnergy {
+        Part::solver(self)
+    }
+}
+
+/// The probed kernels of the conserving optical response of a run on
+/// `grid`, a lattice with its vector potential, and the number of their
+/// probe solves: one kernel per axis of the observable. `analytic`
+/// names the stationary free reference with decoupled bands, whose
+/// kernel is the constant diamagnetic term; `approximation` builds the
+/// approximation of a probe solve for a contour of `steps` steps, the
+/// approximation of the run built anew (`docs/theory/optical.md`,
+/// section 12.2).
+fn of_a_lattice(
+    observables: &Observables,
+    grid: &LatticeGrid,
+    solver: &Solver,
+    g: &GreenSet,
+    analytic: bool,
+    approximation: impl Fn(i64) -> Result<Box<dyn Probed>, RunError>,
+) -> Result<(Vec<ProbedKernel>, usize), RunError> {
     let Some((_, o)) = conserving(observables) else {
         return Ok((Vec::new(), 0));
     };
     let lattice = &grid.lattice;
     let (dt, order) = (grid.grid.hstep(), solver.order);
-    let analytic = lattice.is_stationary_free() && lattice.has_decoupled_bands();
     let (mut kernels, mut solves) = (Vec::new(), 0);
     for plan in ProbePlan::of(observables) {
         let k_term = (0..=solver.nt)
@@ -161,8 +237,8 @@ pub(super) fn lattice(
             k_term,
             |source, amplitude, t_end| {
                 let contour = probe_contour(solver, dt, t_end);
-                let probe = Probe::step(plan.axis, source, amplitude, t_end);
-                let a_field = lattice.vector_potential(order, t_end, dt);
+                let probe = Probe::step(plan.axis, source, amplitude, contour.nt);
+                let a_field = lattice.vector_potential(order, contour.nt, dt);
                 let layout = SpinLayout::Diagonal {
                     n_orb: lattice.n_site_orbitals(),
                 };
@@ -176,7 +252,7 @@ pub(super) fn lattice(
                     integ: &grid.grid.integ,
                     solver,
                 };
-                let mut approx = LatticeApproximation::new(approximation, lattice, t_end, dt)?;
+                let mut approx = approximation(contour.nt).map_err(Failure::Run)?;
                 let mut gp = GreenSet::zeros(&contour, layout, lattice.nk());
                 let mut sigma = GreenSet::zeros(&contour, layout, lattice.nk());
                 propagate(&ctx, approx.solver(), &mut gp, &mut sigma, g, t_end)
@@ -223,8 +299,8 @@ pub(super) fn cluster(
             k_term,
             |source, amplitude, t_end| {
                 let contour = probe_contour(solver, dt, t_end);
-                let probe = Probe::step(plan.axis, source, amplitude, t_end);
-                let a_field = cluster.vector_potential(order, t_end, dt);
+                let probe = Probe::step(plan.axis, source, amplitude, contour.nt);
+                let a_field = cluster.vector_potential(order, contour.nt, dt);
                 let layout = SpinLayout::Dense {
                     n_orb: cluster.n_site_orbitals(),
                 };
@@ -239,7 +315,7 @@ pub(super) fn cluster(
                     solver,
                 };
                 let mut approx =
-                    ClusterApproximation::new(kanamori, approximation, cluster, t_end, dt)?;
+                    ClusterApproximation::new(kanamori, approximation, cluster, contour.nt, dt)?;
                 let mut gp = GreenSet::zeros(&contour, layout, 1);
                 let mut sigma = GreenSet::zeros(&contour, layout, 1);
                 propagate(&ctx, approx.solver(), &mut gp, &mut sigma, g, t_end)
@@ -342,21 +418,54 @@ fn propagate(
     )
 }
 
-/// The contour of the grid of `t_end` steps with the step `h` of the run
-/// and its Matsubara parameters: the library takes the step as
-/// `tmax / t_end`, so `tmax` is the floating-point value around
-/// `h t_end` whose step is the closest to `h`; exactly `h` when one of
-/// these values gives it.
-fn probe_contour(solver: &Solver, h: f64, t_end: i64) -> Contour {
-    let product = h * t_end as f64;
-    let tmax = (-2i64..=2)
+/// The steps a probe contour may carry beyond the last observation of
+/// its solves when the step of the run is not exact on it
+/// ([`probe_steps`]).
+const PROBE_MARGIN: i64 = 16;
+
+/// The floating-point value of `tmax` of `n` steps whose step, which
+/// the library takes as `tmax / n`, is `h` exactly: the product `h n`
+/// or one of its four neighbours in the last place; `None` when none
+/// gives it (`0.05` on `6` steps).
+fn exact_tmax(h: f64, n: i64) -> Option<f64> {
+    let product = h * n as f64;
+    (-2i64..=2)
         .map(|d| f64::from_bits((product.to_bits() as i64 + d) as u64))
-        .min_by(|a, b| {
-            let (da, db) = (a / t_end as f64 - h, b / t_end as f64 - h);
-            da.abs().total_cmp(&db.abs())
-        })
-        .unwrap();
-    Contour::new(t_end, solver.ntau, 4, 4, tmax, solver.beta)
+        .find(|&tmax| tmax / n as f64 == h)
+}
+
+/// The number of steps of the contour of a probe that stops after the
+/// step `t_end`: the smallest number from `t_end` on, up to
+/// `PROBE_MARGIN` more, at which the step `h` of the run is exact
+/// (`docs/theory/optical.md`, section 12.2; at most three more on the
+/// grids measured there), else `t_end` itself. The steps beyond `t_end`
+/// are allocated and not propagated.
+pub(super) fn probe_steps(h: f64, t_end: i64) -> i64 {
+    (t_end..=t_end + PROBE_MARGIN)
+        .find(|&n| exact_tmax(h, n).is_some())
+        .unwrap_or(t_end)
+}
+
+/// The contour of the probe that stops after the step `t_end`: the step
+/// `h` of the run, exactly, and its Matsubara parameters, on the number
+/// of steps of [`probe_steps`]. The step is kept exact for a reason
+/// beyond its size: a drive with its onset on a grid point is read at
+/// `tstp h`, and a step one unit off moves the onset by a row in the
+/// probe alone. Without a grid that carries the step (never met) the
+/// value of `tmax` whose step is the closest to `h` is taken.
+fn probe_contour(solver: &Solver, h: f64, t_end: i64) -> Contour {
+    let steps = probe_steps(h, t_end);
+    let product = h * steps as f64;
+    let tmax = exact_tmax(h, steps).unwrap_or_else(|| {
+        (-2i64..=2)
+            .map(|d| f64::from_bits((product.to_bits() as i64 + d) as u64))
+            .min_by(|a, b| {
+                let (da, db) = (a / steps as f64 - h, b / steps as f64 - h);
+                da.abs().total_cmp(&db.abs())
+            })
+            .unwrap()
+    });
+    Contour::new(steps, solver.ntau, 4, 4, tmax, solver.beta)
 }
 
 #[cfg(test)]
@@ -365,11 +474,14 @@ mod tests {
 
     use kadanoffbaym::complex::Complex;
 
+    use crate::config::{Config, Model, Overrides, Preset};
     use crate::config::{MatsubaraSolver, ObservableSpec, WignerSpec};
+    use crate::config::{parse, resolve};
     use crate::driver::matsubara_stage;
     use crate::driver::solve_with_sigma_diagnostics;
     use crate::model::{Coupling, Lattice, Term};
     use crate::observables::WindowShape;
+    use crate::run::execute::drive;
 
     use crate::observables::response;
 
@@ -460,6 +572,19 @@ mod tests {
             .fold(0.0, f64::max)
     }
 
+    /// Whether two sets on grids of the same step agree bit for bit on
+    /// the Matsubara component and on the rows of the steps `0..=t_end`.
+    fn same_rows(a: &GreenSet, b: &GreenSet, t_end: i64) -> bool {
+        a.as_slice().iter().zip(b.as_slice()).all(|(x, y)| {
+            x.mat.raw() == y.mat.raw()
+                && (0..=t_end).all(|t| {
+                    x.ret.row(t) == y.ret.row(t)
+                        && x.lmix.row(t) == y.lmix.row(t)
+                        && x.less.row(t) == y.less.row(t)
+                })
+        })
+    }
+
     /// The plan covers the sources `T - S..T` of every probe step of its
     /// axis and stops after the furthest observation; nothing at the
     /// bubble level.
@@ -474,10 +599,11 @@ mod tests {
         assert!(ProbePlan::of(&Observables::default()).is_empty());
     }
 
-    /// The grid of a probe is the grid of the run: the step to the
-    /// rounding (`tmax / t_end` is `h` exactly when a neighbouring
-    /// floating-point value of `tmax` gives it, one unit in the last place
-    /// away at worst), the Matsubara parameters unchanged.
+    /// The grid of a probe is the grid of the run: its step exactly and
+    /// its Matsubara parameters. A grid of `t_end` steps that cannot
+    /// carry the step (`3.0 / 200` on `137` steps) takes the next number
+    /// of steps that carries it, the steps beyond `t_end` allocated and
+    /// not propagated (`docs/theory/optical.md`, section 12.2).
     #[test]
     fn the_probe_grid_keeps_the_step() {
         let full = Solver {
@@ -488,14 +614,30 @@ mod tests {
         let h = full.tmax / full.nt as f64;
         for t_end in [1, 7, 64, 137, 200] {
             let contour = probe_contour(&full, h, t_end);
+            assert_eq!(contour.dt(), h, "t_end {t_end}");
             assert!(
-                (contour.dt() - h).abs() <= 2.0 * f64::EPSILON * h,
-                "t_end {t_end}: {} against {h}",
-                contour.dt()
+                (t_end..=t_end + 3).contains(&contour.nt),
+                "t_end {t_end}: {}",
+                contour.nt
             );
-            assert_eq!((contour.nt, contour.ntau, contour.beta), (t_end, 32, 5.0));
+            assert_eq!((contour.ntau, contour.beta), (32, 5.0));
         }
-        assert_eq!(probe_contour(&full, h, 200).dt(), h);
+        assert_eq!(
+            [1, 7, 64, 137, 200].map(|t_end| probe_steps(h, t_end)),
+            [1, 7, 64, 138, 200]
+        );
+        // every grid of a scan like the one of the theory section: the
+        // exact step on the next three numbers of steps at worst
+        for tmax in [1.0, 2.0, 3.0, 5.0, 6.0, 10.0] {
+            for nt in [20, 40, 100, 200, 400] {
+                let h = tmax / nt as f64;
+                for t_end in 1..=nt {
+                    let steps = probe_steps(h, t_end);
+                    assert!(exact_tmax(h, steps).is_some(), "({tmax}, {nt}, {t_end})");
+                    assert!(steps - t_end <= 3, "({tmax}, {nt}, {t_end}): {steps}");
+                }
+            }
+        }
     }
 
     /// Without its step the probe is the real-time stages of the main
@@ -619,6 +761,143 @@ mod tests {
         assert_eq!(distance(&gp, &g, t_end), 0.0);
     }
 
+    /// The configuration of a phonon table with the model keys `keys`,
+    /// on the solver `solver`.
+    fn phonon_config(model: Model, keys: &str, solver: &Solver) -> Config {
+        let text = format!(
+            "{keys}[solver]\nnt = {}\nntau = {}\ntmax = {}\nbeta = {}\norder = {}\nthreads = 1\n[output]\ndir = \"out/probe\"\n",
+            solver.nt, solver.ntau, solver.tmax, solver.beta, solver.order
+        );
+        let mut config = resolve(
+            &parse(&text).unwrap(),
+            model,
+            Preset::Default,
+            &Overrides::default(),
+        )
+        .unwrap();
+        config.solver = solver.clone();
+        config
+    }
+
+    /// The phonon tables of the tests on the ring of four cells (the
+    /// hopping `- 1`, `mu = 1/2`, `g = 0.3`, the frequency `1`): the keys
+    /// of the table, whether it is the `hubbard-holstein` one (`U = 1`)
+    /// and the name of its approximation.
+    fn phonon_tables() -> Vec<(Model, String, bool, &'static str)> {
+        const KEYS: &str = "nk = [4]\nhopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\nmu = 0.5\ng = 0.3\nomega = 1.0\n";
+        [
+            (
+                Model::Holstein,
+                "[holstein]\napproximation = \"migdal\"\n",
+                false,
+                "migdal",
+            ),
+            (
+                Model::HubbardHolstein,
+                "[hubbard-holstein]\napproximation = \"2b+migdal\"\nu = [1.0]\n",
+                true,
+                "2b+migdal",
+            ),
+            (
+                Model::HubbardHolstein,
+                "[hubbard-holstein]\napproximation = \"2b+migdal+cross\"\nu = [1.0]\n",
+                true,
+                "2b+migdal+cross",
+            ),
+        ]
+        .into_iter()
+        .map(|(model, head, hubbard, name)| (model, format!("{head}{KEYS}"), hubbard, name))
+        .collect()
+    }
+
+    /// The main solve of the phonon table on `grid`: the drive of the
+    /// run into its two sets.
+    fn phonon_solve(
+        table: &Holstein,
+        hubbard: bool,
+        name: &str,
+        grid: &LatticeGrid,
+        solver: &Solver,
+    ) -> (GreenSet, GreenSet) {
+        let (mut g, mut sigma) = (grid.greens(), grid.greens());
+        let mut part = Part::new(hubbard, name, table, solver.nt, grid.grid.hstep()).unwrap();
+        drive(
+            &grid.ctx(solver),
+            part.solver(),
+            None,
+            false,
+            &mut g,
+            &mut sigma,
+            Diagnostics::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+        (g, sigma)
+    }
+
+    /// The same for the phonon tables (V19): Migdal on the Holstein ring
+    /// and the second Born with Migdal, with and without the cross
+    /// diagram, on the Hubbard-Holstein ring; on the grid of the run and
+    /// on a grid that stops earlier.
+    #[test]
+    fn the_unperturbed_probe_is_the_main_solve_of_a_phonon_table() {
+        for (model, keys, hubbard, name) in phonon_tables() {
+            let solver = solver(10);
+            let config = phonon_config(model, &keys, &solver);
+            let table = config.holstein.as_ref().unwrap().model().unwrap();
+            let lattice = table.lattice();
+            let grid = LatticeGrid::new(&solver, lattice);
+            let (g, _) = phonon_solve(&table, hubbard, name, &grid, &solver);
+            for t_end in [solver.nt, 6] {
+                let contour = probe_contour(&solver, grid.grid.hstep(), t_end);
+                let probe = Probe::step(0, 0, 0.0, contour.nt);
+                let a_field = lattice.vector_potential(solver.order, contour.nt, grid.grid.hstep());
+                let layout = g.layout();
+                let h = HamiltonianSet::from_fn(&contour, layout, lattice.nk(), |c, k, spin| {
+                    lattice.hamiltonian_in(k, spin, c, grid.mu, &a_field, Some(&probe))
+                });
+                let ctx = SolverContext {
+                    contour: &contour,
+                    mu: grid.mu,
+                    h: &h,
+                    integ: &grid.grid.integ,
+                    solver: &solver,
+                };
+                let mut approx =
+                    Part::new(hubbard, name, &table, contour.nt, grid.grid.hstep()).unwrap();
+                let mut gp = GreenSet::zeros(&contour, layout, lattice.nk());
+                let mut sigma = GreenSet::zeros(&contour, layout, lattice.nk());
+                propagate(&ctx, approx.solver(), &mut gp, &mut sigma, &g, t_end).unwrap();
+                assert!(same_rows(&gp, &g, t_end), "{name}, t_end {t_end}");
+            }
+        }
+    }
+
+    /// The probed kernels of a phonon table (V19): every source is
+    /// solved, also on the free electronic lattice of `[holstein]`, whose
+    /// analytic kernel the phonon table cannot take.
+    #[test]
+    fn the_kernels_of_a_phonon_table() {
+        for (model, keys, hubbard, name) in phonon_tables() {
+            let solver = solver(10);
+            let config = phonon_config(model, &keys, &solver);
+            let table = config.holstein.as_ref().unwrap().model().unwrap();
+            let grid = LatticeGrid::new(&solver, table.lattice());
+            let (g, _) = phonon_solve(&table, hubbard, name, &grid, &solver);
+            let probed = |observables: &Observables| {
+                holstein(observables, &grid, &solver, &g, &table, hubbard, name).unwrap()
+            };
+            assert_eq!(probed(&Observables::default()), (Vec::new(), 0));
+            let (kernels, solves) = probed(&conserving_at(vec![6], 1, 0));
+            assert_eq!((solves, kernels.len()), (4, 1));
+            let kernel = &kernels[0];
+            assert_eq!((kernel.axis, kernel.first, kernel.raw.len()), (0, 5, 2));
+            for (t, s) in [(5, 5), (6, 5), (6, 6), (7, 5)] {
+                assert!(kernel.sample(t, s).is_finite(), "{name} ({t}, {s})");
+            }
+        }
+    }
+
     /// The probed kernels of a run: one per axis, the sources of the plan
     /// with two solves each, finite samples within the plan; nothing at
     /// the bubble level.
@@ -726,26 +1005,24 @@ mod tests {
         g
     }
 
-    /// The errors of the probe kernel against the bubble kernel of the
-    /// same free run at the window samples of the probe step: the raw
-    /// kernel against the bubble kernel at the source, against the middle
-    /// between the bubble kernel at the source and at the step before (the
-    /// raw kernel half a step early), and the combined kernel against the
-    /// bubble kernel; with the change of the bubble kernel per step.
-    fn against_the_bubble(nt: i64, t: i64, window: usize) -> [f64; 4] {
-        let full = Solver {
-            tmax: 2.5,
-            ..solver(nt)
-        };
-        let model = cell();
-        let grid = LatticeGrid::new(&full, &model);
-        let g = solved_lattice(&full, &grid, "hf");
-        let (kernels, _) =
-            lattice(&conserving_at(vec![t], window, 0), &grid, &full, &g, "hf").unwrap();
-        let kernel = &kernels[0];
+    /// The errors of the probe kernel of the lattice `model` on `grid`
+    /// against the bubble kernel of the same free run `g` at the window
+    /// samples of the probe step `t`: the raw kernel against the bubble
+    /// kernel at the source, against the middle between the bubble kernel
+    /// at the source and at the step before (the raw kernel half a step
+    /// early), and the combined kernel against the bubble kernel; with the
+    /// change of the bubble kernel per step.
+    fn kernel_errors(
+        kernel: &ProbedKernel,
+        model: &Lattice,
+        grid: &LatticeGrid,
+        g: &GreenSet,
+        t: i64,
+        window: usize,
+    ) -> [f64; 4] {
         let h = grid.grid.hstep();
         let bubble =
-            |x: i64, s: i64| response(x, s, &model, &g, &grid.a_field, h, 0, &grid.grid.integ).re;
+            |x: i64, s: i64| response(x, s, model, g, &grid.a_field, h, 0, &grid.grid.integ).re;
         let mut worst = [0.0_f64; 4];
         for l in 1..=window as i64 {
             let (x, s) = (t + l, t - l);
@@ -757,6 +1034,49 @@ mod tests {
             worst[3] = worst[3].max((here - before).abs());
         }
         worst
+    }
+
+    /// The errors of the kernels of the Hartree lattice on the reference
+    /// cell, the free reference of `docs/theory/optical.md` (section 6).
+    fn against_the_bubble(nt: i64, t: i64, window: usize) -> [f64; 4] {
+        let full = Solver {
+            tmax: 2.5,
+            ..solver(nt)
+        };
+        let model = cell();
+        let grid = LatticeGrid::new(&full, &model);
+        let g = solved_lattice(&full, &grid, "hf");
+        let (kernels, _) =
+            lattice(&conserving_at(vec![t], window, 0), &grid, &full, &g, "hf").unwrap();
+        kernel_errors(&kernels[0], &model, &grid, &g, t, window)
+    }
+
+    /// The same for the phonon tables (V19): Migdal on the reference cell
+    /// as a phonon table at `g = 0`, its kernels from `holstein`.
+    fn against_the_bubble_phonons(nt: i64, t: i64, window: usize) -> [f64; 4] {
+        let full = Solver {
+            tmax: 2.5,
+            ..solver(nt)
+        };
+        let table = Holstein::new(
+            cell(),
+            vec![Coupling::constant(0.0)],
+            vec![Coupling::constant(1.0)],
+        )
+        .unwrap();
+        let grid = LatticeGrid::new(&full, table.lattice());
+        let g = phonon_solve(&table, false, "migdal", &grid, &full).0;
+        let (kernels, _) = holstein(
+            &conserving_at(vec![t], window, 0),
+            &grid,
+            &full,
+            &g,
+            &table,
+            false,
+            "migdal",
+        )
+        .unwrap();
+        kernel_errors(&kernels[0], table.lattice(), &grid, &g, t, window)
     }
 
     /// At `U = 0` the probe kernel stands against the bubble kernel of the
@@ -803,6 +1123,34 @@ mod tests {
             (2.5..5.0).contains(&(coarse[2] / fine[2])),
             "{:.3}",
             coarse[2] / fine[2]
+        );
+    }
+
+    /// Case S19-5 (V19 of the v5 plan): at `g = 0` the probe kernels of a
+    /// phonon table stand against the bubble kernel as those of the
+    /// lattice table do (the case above): a raw kernel misses the bubble
+    /// kernel at its source by half its change per step, first order in
+    /// the step. Measured `0.490` of the change per step on `h = 0.05`
+    /// and `0.495` on `h / 2`, the raw error `2.524e-2` and `1.256e-2`,
+    /// shrinking by `2.0`: the numbers of the lattice table. Frozen as
+    /// the case above: the ratio within
+    /// `[0.45, 0.55]` and the raw error shrinking by `1.8` to `2.2` under
+    /// the halving of the step.
+    #[test]
+    fn s19_5_the_raw_kernels_of_a_phonon_table_at_g0() {
+        let coarse = against_the_bubble_phonons(50, 25, 6);
+        let fine = against_the_bubble_phonons(100, 50, 12);
+        eprintln!(
+            "S19-5 on h: raw {:.3e}, shifted {:.3e}, combined {:.3e}, per step {:.3e}; on h / 2: raw {:.3e}, shifted {:.3e}, combined {:.3e}, per step {:.3e}",
+            coarse[0], coarse[1], coarse[2], coarse[3], fine[0], fine[1], fine[2], fine[3]
+        );
+        for [raw, _, _, step] in [coarse, fine] {
+            assert!((0.45..=0.55).contains(&(raw / step)), "{:.3}", raw / step);
+        }
+        assert!(
+            (1.8..=2.2).contains(&(coarse[0] / fine[0])),
+            "{:.3}",
+            coarse[0] / fine[0]
         );
     }
 

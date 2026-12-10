@@ -44,7 +44,7 @@
 //!
 //! *Remarks* : *Workspaces*
 //!
-//! One `DysonWorkspace` per thread serves the whole propagation; the
+//! One `DysonWorkspace` per block serves the whole propagation; the
 //! library caches no input blocks in it, so it needs no reset.
 //!
 //! *Remarks* : *Threads*
