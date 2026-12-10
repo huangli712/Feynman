@@ -765,13 +765,25 @@ approximation of the run, primed on that component: one evaluation of
 its Matsubara entry, the state the Matsubara stage leaves on its
 accepted iterate, then the reset the driver performs after the stage.
 Then the start-up block and the propagation up to the step `t`: the
-stages 2 and 3 of the driver alone, with the settings of the solver of
-the run, on the grid of the run: the step of the run to the rounding
-(exactly, when a neighbouring floating-point value of `tmax` has it; one
-unit in the last place off otherwise) and the same start-up block; the
-propagation stops after the last observation. Without the step the probe
-reproduces the real-time stages of the main solve bit for bit. A probe
-solve that does not converge fails the run.
+the run, on the grid of the run: the step of the run, exactly, and the
+same start-up block; the propagation stops after the last observation.
+The library takes the step as `tmax / n`, and on some grids no
+floating-point value of `tmax` gives the step of the run: `t_end` steps
+of `0.05` have none at `t_end = 6`, one unit in the last place off at
+best, and `449` of `5392` probe grids are of that kind (a scan with
+`tmax` from `1` to `20`, `nt` from `20` to `1000` and `t_end` from `5`
+to `nt`). The contour then takes the next number of steps on which a
+value gives it (`probe_contour`; at most three more on those grids),
+which are allocated and not propagated, and the approximation of the
+probe is built for that number. The step is kept exact for a reason
+beyond its size: a drive with its onset on a grid point is read at
+`tstp h`, and a step one unit off moves the onset by a row in the
+probe alone. Without the step the probe reproduces the real-time
+stages of the main solve bit for bit, in a run without the diagnostics:
+under `--diagnostics` the main solve evaluates the self-energy of the
+accepted step once more on every tenth step (`real_time_stage`), which
+the probe does not, and the two differ within the tolerance of the
+corrector. A probe solve that does not converge fails the run.
 
 A probe step `T` and an axis need the raw kernels of the `S + 1`
 sources `T - S..T`: `2 (S + 1)` solves per probe step and axis, the
@@ -887,9 +899,113 @@ No check is exact at a finite coupling: the conserving response is a
 property of the solved approximation on the grid, and its evidence is
 the order in `U` of item 2.
 
+### 12.5 The phonon tables (V19)
+
+The phonon tables take the conserving response: `[holstein]` with the
+Migdal self-energy and `[hubbard-holstein]` with the second Born and the
+Migdal parts, with or without the cross diagram (`migdal.md`, sections
+2 to 4.1). The probe, the kernel of 12.1 and the solves of 12.2 are
+those of the lattice: the approximation of a probe solve is the
+approximation of the run built anew on the grid of the probe
+(`run::holstein::Part::new`) and primed on the Matsubara component of
+the run, and `2 (window + 1)` solves are run per probe step and axis.
+Three things differ from the electronic tables.
+
+*The vector potential enters the electrons alone.* It acts through the
+Peierls phase of the hoppings (12.3), on the one-particle Hamiltonian
+`h` of the solver context. The phonon frequencies, the free propagators
+and the couplings do not depend on it, and the field `g_0 x` of the
+displacement is diagonal in the site-orbitals and in `k`: it carries
+neither a momentum operator nor a curvature. The diamagnetic term is
+the curvature of the electronic bands and the paramagnetic current is
+the electronic current, the functions `diamagnetic` and `current_along`
+of the lattice, unchanged. The self-energy answers the probe through
+`G` alone: the Migdal part through the polarization, the phonon
+propagators and the displacement, the second Born part and the cross
+diagram through their bubbles.
+
+*It is the conserving response.* Section 11.1 takes the derivative of a
+Phi-derivable approximation, and the condition is on the approximation
+as the code solves it. The Migdal part is the skeleton diagram of the
+electron bubble with one phonon line,
+
+```math
+Phi^M = - 1 / 2 sum_q w_q Tr [ D_q Pi_q ],
+```
+
+whose derivative with respect to `G` is the Migdal self-energy of
+`migdal.md`, section 4 (the rule `Sigma = delta Phi / delta G` of
+`born2.md`), and whose derivative with respect to `D_q` is the
+polarization the phonon propagator takes (the rule of section 4.1 of
+that document): one bubble `Pi_q` stands in the self-energy and in the
+-equation of `D_q`, the Baym-Kadanoff consistency. The cross diagram is
+the functional `Phi^{cross}` of section 4.1 with its two derivatives,
+the second Born part the truncation of `born2.md`. The displacement is
+a Hartree term, the phonon analogue of the Hartree block of 11.3: the
+field `g_0 x` of `h_eff`, with `x` solved from its equation of motion
+by the density of the same `G` (`migdal.md`, section 2). A probe solve
+differentiates all of it, the phonon propagators and the displacement
+included, which is the kernel of a Phi-derivable approximation with its
+Hartree terms. The evidence that the pieces form one conserving
+approximation is the energy conservation of the runs (`tests/holstein.rs`,
+H1, H13 and H22); the evidence that the probe is its response is the
+order in `g` of item 3 below.
+
+*No analytic kernel and no Drude row.* The stationary free reference of
+12.1 is an electronic lattice: `is_stationary_free` reads the lattice,
+so the electronic lattice of a phonon table passes the test at any `g`,
+while its response at `g != 0` is not the analytic kernel. The probe of
+a phonon table therefore solves every source, at `g = 0` as well, and
+`write_probed` takes `certified = false`: the file has the rows of the
+windowed kernel at the positive frequencies, as the bubble file of a
+phonon table has, whose Drude row `optical_conductivity_file_rows`
+refuses by the same rule. At `g = 0` on a stationary free lattice with
+decoupled bands the probe kernel then stands against the bubble kernel
+as in 12.4, item 1, where the electronic table solves nothing.
+
+The checks of 12.4 extend to the phonon tables: the cases S19-1 to
+S19-5 of `tests/optical.rs`, the unit tests of `src/run/probe.rs` and
+the golden standard `v5-optical-conserving-holstein`; the numbers are
+in `docs/acceptance/v5-index.md`, section 5.
+
+1. *The unperturbed probe.* Without its step the probe is the
+   real-time stages of the main solve, bit for bit, for `migdal`,
+   `2b+migdal` and `2b+migdal+cross`: on the grid of the run and on a
+   shorter probe grid, whose step is the step of the run (12.2).
+2. *`g = 0`.* (S19-1) `[hubbard-holstein]` at `g = 0` under `2b+migdal`
+   and `[lattice]` under `2b` on the same lattice write the same
+   conserving file: the Migdal part adds zero. (S19-1b) On the free
+   ring the conserving file of `[holstein]` at `g = 0` stands against
+   its bubble file, a check of convergence as S14-11, since the probe
+   solves what the electronic table takes from the analytic kernel.
+3. *The order in `g`.* (S19-2) Under Migdal the conserving file and
+   the bubble file differ already at `g = 0`, by the discretization of
+   item 1 of 12.4. The difference at `g` minus the difference at
+   `g = 0`, row by row, is the vertex correction, of the order `g^2`:
+   its change under the halving of `g` fixes the exponent at `2`, and
+   the files of the main run do not change with the level of the
+   response.
+4. *The smoke cases and the threads.* (S19-3) `2b+migdal` and
+   `2b+migdal+cross` write the file with the rows of their window.
+   (S19-4) One thread and two threads give the same file, byte for
+   byte.
+5. *The raw kernel.* (S19-5) At `g = 0` on the free reference cell the
+   raw kernel misses the bubble kernel by half a step, first order in
+   the step, as in the unit test of item 1: the phonon tables take the
+   probe of the electronic tables unchanged. At `g != 0` the difference
+   carries the vertex correction and does not vanish with the step, so
+   the check is made at `g = 0` alone.
+
 *Status*: the theory of V14 (2026-12-09), written before the
 implementation under the design principle 4 of the v4 plan and revised
 after the Oracle round on blocking problems (five findings, all
 confirmed against the code) and after the onset of 12.1 was derived from
 the solver. Implemented as written; the record is
-`docs/acceptance/v4-index.md`, section 14.
+`docs/acceptance/v4-index.md`, section 14. The theory of V19
+(2026-12-10), the section 12.5 and the step of the probe grid in 12.2,
+was written before its implementation under the design principle 4 of
+the v5 plan and revised after its Oracle round on blocking problems
+(three findings, all confirmed against the code: the step of the probe
+grid, the baseline of the order in `g`, the phonon solver workspaces of
+the cross diagram in the memory estimate); the record is
+`docs/acceptance/v5-index.md`, section 5.

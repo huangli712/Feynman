@@ -297,9 +297,10 @@ Sigma^{HF} + g_0 x`. Both parts are evaluated from the same input; the
 Migdal part accumulates into the `Sigma` the second Born part wrote. The
 two limits are exact: `g = 0` leaves the second Born alone, `U = 0`
 leaves the Migdal approximation alone. A lattice with a non-local `V`
-term is rejected (the second Born in momentum space takes the on-site
-`U` only). This is the approximation `2b+migdal`; it leaves out the
-second-order diagram with one `U` vertex and one phonon line.
+term is rejected (the Migdal part takes the on-site `U` alone; the second
+Born in momentum space takes bonds). This is the approximation `2b+migdal`;
+it leaves out the second-order diagram with one `U` vertex and one phonon
+line.
 
 ### 4.1 The cross diagram
 

@@ -86,8 +86,8 @@ release test suite.
 
 ```
 feynman <cluster|lattice|holstein|hubbard-holstein|kanamori> <config.toml>
-        [--profile quick|release] [--threads N] [--output-dir DIR] [--dry-run]
-        [--diagnostics]
+        [--profile quick|release] [--threads N] [--output-dir DIR]
+        [--memory-budget GiB] [--dry-run] [--diagnostics]
 ```
 
 The binary prints the summary of the effective configuration (appendix C.6 of
@@ -106,6 +106,26 @@ step and of the last one; it costs about `O(nt^3 / 10)` on top of the run. The
 report then carries the wall-clock seconds of the three stages and the
 iteration counts of the solve (`run.time_*`, `run.iter_*`). Without the
 option the output is the same as before.
+
+The summary ends with the estimate of the peak memory of the run, in GB
+(`1e9` bytes): `memory.payload` (the two-time objects alive at the peak),
+`memory.workspaces` (the solver workspaces), `memory.estimated_peak` (their
+sum and the process itself) and `memory.budget`. The budget is the option
+`--memory-budget` in GiB, or else the memory available on the machine
+(`MemAvailable` of `/proc/meminfo`); where neither is known the line
+`memory.budget` is missing and nothing is checked. An estimate above the
+budget prints one warning on stderr before the run and never stops it, so
+a dry run tells whether a configuration fits:
+
+```
+$ feynman lattice configs/lattice-gw.toml --dry-run --profile release --memory-budget 0.15
+...
+memory.payload = 0.15823872
+memory.workspaces = 0.0015257599999999999
+memory.estimated_peak = 0.16426447999999999
+memory.budget = 0.1610612736
+warning: the run is estimated to keep 0.16426447999999999 GB at its peak, above the memory budget of 0.1610612736 GB
+```
 
 Exit codes: 0 success, 1 configuration error (diagnostics with the key path
 and the line), 2 usage error, 3 a failed run (the driver did not converge,
@@ -314,14 +334,14 @@ channel = ["pp", "ph"]          # required for an electronic table: gw, pp, ph, 
 | `momentum_density` | `momentum_density.txt` | `t k spin n` | the occupation of every k point |
 | `continuity` | `continuity.txt` | `t site residual` | the residual of the continuity equation (clusters) |
 | `ldos`, `dos` | `ldos.txt`, `dos.txt` | `t omega site orb A` (cluster), `t omega orb A` (lattice-type), `t omega A` | the local spectral function and its trace at every probe step |
-| `quasiparticle` | `quasiparticle.txt` | `t k orb spin Z ReSigma ImSigma` (a lattice-type model, one row per k point, site-orbital and spin; `orbs` selects the site-orbitals), `t site spin eps height Z ReSigma ImSigma` (a cluster, one row per site-orbital and spin) | the weight and the self-energy at the spectral peak of a block, or at the peak of the local spectrum of a site-orbital and spin; the self-energy carries its instantaneous block (the Hartree-Fock block, the phonon field `g x` included), `Z` comes from the frequency derivative of the two-time part |
+| `quasiparticle` | `quasiparticle.txt` | `t k orb spin Z ReSigma ImSigma` (a lattice-type model, one row per k point, site-orbital and spin; `orbs` selects the site-orbitals), `t site spin eps height Z ReSigma ImSigma` (a cluster, one row per site-orbital and spin) | the weight and the self-energy at the spectral peak of a block, or at the peak of the local spectrum of a site-orbital and spin; the self-energy carries its instantaneous block (the Hartree-Fock block, the phonon field `g x` included), `Z` comes from the frequency derivative of the two-time part; the peak is searched within `omega_max` |
 | `fdt_temperature` | `fdt.txt`, `fdt_peaks.txt` | `t T_eff mu n_fit`, `t eps height occupation` | the effective temperature through the FDT, and the peaks of the spectra it is fitted over |
 | `tr_arpes`, `dos_t` | `tr_arpes.txt`, `dos_t.txt` | `t k orb omega A`, `t omega A` | the time-resolved spectral function per k point and site-orbital (the spin sum; `orbs` selects the site-orbitals) and the time-resolved density of states (the trace of the spectrum, several orbitals per site included, every model) |
 | `self_energy` | `self_energy.txt` | `t k orb spin omega ReSigma ImSigma` | the retarded self-energy per k point, site-orbital and spin: the instantaneous block (the Hartree-Fock block, the phonon field `g x` included) and the Wigner transform of the two-time part (several orbitals per site included, the lattice-type models; `k` and `orbs` select as for `tr_arpes`) |
 | `tr_pes` | `tr_pes.txt` | `t k orb omega I` | the photoemission intensity per k point and site-orbital: the probe-weighted correlation function of the lesser component with the Hann probe envelope of the window, whose frequency integral is the probe-weighted mean of `n_k (t)` (several orbitals per site included, the lattice-type models; `nfft >= 4 window + 2`, the frequency axis `2 pi k / (nfft h)`) |
 | `phonon_occupation`, `phonon_spectrum`, `phonon_fluctuation` | `phonon_occupation.txt`, `phonon_spectrum.txt`, `phonon_fluctuation.txt` | `t q n_ph`, `t q omega A` (every probe step), `t q x2 p2` | the phonon number per mode, the phonon spectral function and the second moments of every mode (Holstein, Hubbard-Holstein) |
 | `energy_terms` | `kinetic_site.txt` or `kinetic_k.txt`, `energy_split.txt` | `t site e_kin` (cluster), `t k e_kin` (lattice-type), `t e_h e_corr` | the kinetic energy per site (the terms of a bond split between its two ends) or per k point, and the potential energy split into its Hartree-Fock part `1/2 Re Tr[Sigma^HF rho]` and the correlation part (every model but Holstein) |
-| `optical_conductivity` | `optical_conductivity.txt` | `t axis omega ReSigma ImSigma` | the optical conductivity at the RPA level: the Kubo bubble of the paramagnetic current and the diamagnetic term, no vertex correction, or with `response = "conserving"` the conserving response of the solved approximation by finite differences of a probe of the vector potential (`docs/theory/optical.md` section 12; written after every other file); one block of rows per axis of `axis` at every probe step; a lattice-type model (several orbitals per site included, the first axis by default) or a cluster or Kanamori table (`axis` required, the hoppings carry `r`: the real-space kernel, `docs/theory/optical.md` section 10); the Drude row for the stationary free lattice with decoupled bands alone, and `drude = true` adds the unverified estimate `run.drude_estimate` |
+| `optical_conductivity` | `optical_conductivity.txt` | `t axis omega ReSigma ImSigma` | the optical conductivity at the RPA level: the Kubo bubble of the paramagnetic current and the diamagnetic term, no vertex correction, or with `response = "conserving"` the conserving response of the solved approximation by finite differences of a probe of the vector potential (`docs/theory/optical.md` section 12; every table, the phonon tables included (`docs/theory/optical.md` section 12.5); written after every other file); one block of rows per axis of `axis` at every probe step; a lattice-type model (several orbitals per site included, the first axis by default) or a cluster or Kanamori table (`axis` required, the hoppings carry `r`: the real-space kernel, `docs/theory/optical.md` section 10); the Drude row for the stationary free lattice with decoupled bands alone, and `drude = true` adds the unverified estimate `run.drude_estimate` |
 | `matsubara_spectrum` | `matsubara_spectrum.txt` | `site orb spin omega A` (cluster), `k orb omega A` (lattice-type) | the equilibrium spectral function of the Matsubara component by Pade continuation: `A = - Im G (omega + i eta) / pi`, `G` the Vidberg-Serene continued fraction of the lowest 64 Matsubara frequencies of the Fourier transform of `G^M (tau)`, `eta` four output spacings; the two spins of every site-orbital apart on a cluster, the spin sum on a lattice-type model; every model |
 | `two_particle` | `two_particle.txt` | `t quantity channel i j omega re im` (a cluster, Kanamori included), `t quantity channel q spin i j omega re im` (the electronic blocks of a lattice-type model), `t quantity q omega re im` (the phonon polarization) | the Wigner transform of the retarded component of the auxiliary two-time blocks the approximation keeps: `chi` (`quantity` 0), the solution of its ladder or GW equation (the truncated ladder of TOA, the phonon polarization of Migdal), and `screened` (`quantity` 1), the dynamic screened interaction `V chi V` without the bare vertex; `channel` is the code of `gw` (0), `pp` (1), `ph` (2), `charge` (3) or `spin` (4); `q` and `spin` are `-1` where the model has no such index or the block does not depend on it; `quantity`, `channel`, `q` and `elements` select the rows; every model, the channels of the approximation (`docs/acceptance/v4-contracts.md`, section 5) |
 
@@ -593,7 +613,7 @@ with 17 significant digits, the first column is the time `t` on the steps
 
 | file | columns | written by |
 |---|---|---|
-| `summary.txt` | the summary of the dry run and `feynman.version`; the first file | every run |
+| `summary.txt` | the summary of the dry run with its memory lines and `feynman.version`; the first file | every run |
 | `density.txt` | `t`, `n{i}` per site-orbital (cluster) or `n_k{i}` per k point and `n_cell` (lattice, phonons) | every run |
 | `energy.txt` | `t`, `e_kin`, `e_pot`, `e_tot` (electrons); `t`, `e_0`, `e_ep`, `e_ph`, `e_tot` (Holstein); `t`, `e_0`, `e_u`, `e_ep`, `e_ph`, `e_tot` (Hubbard-Holstein) | every run |
 | `current.txt` | `t`, `j_{i}_{j}` per bond (cluster, when the cluster has a hopping); `t`, `j_plain`, `j_peierls` (lattice) | clusters with bonds, lattices |
@@ -614,48 +634,66 @@ lattice and phonon energies are per cell.
 
 The memory is dominated by the two-time functions: one scalar contour (one
 `ret` and one `less` triangle, `lmix` and the Matsubara blocks) takes
-`16 B` bytes with `B = (nt + 1)(nt + 2) + (ntau + 1)(nt + 2)`. Per k point
-the driver keeps `G` and `Sigma` for the two spins (four contours) and the
-approximation its own bosonic contours (GW: seven, the ladders: five, Migdal:
-seven, Hubbard-Holstein: nine), plus the Dyson workspaces; the memory grows
-linearly in the number of k points and quadratically in `nt`. The lower
-bounds of `PLAN.md` section 6.4 (five and six contours per k point, `ntau =
-400`, without the workspaces):
+`16 B` bytes with `B = (nt + 1)(nt + 2) + (ntau + 1)(nt + 2)`. The dry run
+counts them (`memory.*`, `src/run/memory.rs`): per k point of a one-orbital
+model the driver keeps `G`, `Sigma` and the buffer of the previous iterate
+(six contours) and the approximation its own objects, `30` contours for GW,
+`18` for the on-site ladders and for Migdal, `24` for Hubbard-Holstein and
+`42` with the cross diagram, so the memory grows linearly in the number of
+k points and quadratically in `nt`. The two-time objects alone
+(`memory.payload` of the dry run):
 
-| k points | `nt` | GW (five contours) | Migdal (six contours) |
+| k points | `nt = ntau` | GW | TPP, TPH, Migdal |
 |---|---|---|---|
-| 16 x 16 | 400 | 6.6 GB | 7.9 GB |
-| 16 x 16 | 1000 | 28.8 GB | 34.5 GB |
-| 16 x 16 | 2000 | 98.5 GB | 118.2 GB |
-| 32 x 32 | 400 | 26.4 GB | 31.7 GB |
-| 32 x 32 | 1000 | 115.1 GB | 138.1 GB |
-| 64 x 64 | 400 | 105.7 GB | 126.8 GB |
+| 16 x 16 | 400 | 39.6 GB | 23.8 GB |
+| 16 x 16 | 1000 | 246.5 GB | 147.9 GB |
+| 32 x 32 | 400 | 158.5 GB | 95.1 GB |
+| 64 x 64 | 400 | 633.9 GB | 380.3 GB |
 
 The conserving optical response (`response = "conserving"`) costs solves,
 not memory: `2 (window + 1)` probe solves per probe step and axis, each the
 real-time stages of the driver on a grid that stops at the last observation.
 They run after every other output, with the self-energy and the approximation
-of the run released, so the peak stays that of the main solve: measured on the
+of the run released, so the peak stays close to that of the main solve (the
+estimate counts the objects of one probe solve on the grid that stops at the
+last observation): measured on the
 Hartree ring of 16 cells at `nt = 400`, `ntau = 200`, four threads (26 probe
 solves), 374.5 MB against 375.0 MB for the bubble, in 9 min 11 s against
 39 s (`docs/acceptance/v4-index.md`, section 14).
 
-Measured configurations (release build, order 4, single thread unless
-stated; `PLAN.md` section 6.4 has the full table):
+A phonon table solves every source, on a free electronic lattice too,
+whose analytic kernel it cannot take (`docs/theory/optical.md`, section
+12.5), and its probe stage holds one set of `G` more than the main solve
+when the last probe step with its window ends near the end of the run:
+`holstein-migdal` at `4 x 4` k points on its release grid with the probe
+step `T = 90` and the window `8` (18 probe solves) takes 2 min 22 s
+against 3 s at the bubble level, 114.8 MB (estimate 108.0 MB) against
+106.8 MB; the three phonon examples take 2.0 to 2.6 min
+(`docs/acceptance/v5-index.md`, section 5).
 
-| approximation | size | `nt`/`ntau` | time | peak memory |
+Measured configurations (release build, order 4, single thread unless
+stated; the peak memories re-measured on 2026-12-10 with the estimate of the
+dry run in brackets, `docs/acceptance/v5-index.md`, section 4, where the
+calibration of 41 cases never finds the estimate above the measured peak;
+`PLAN.md` section 6.4 has the earlier table):
+
+| approximation | size | `nt`/`ntau` | time | peak memory (estimate) |
 |---|---|---|---|---|
-| GW, TPP, TPH, 2B (`U` and `V`) | cluster dimer (`d = 4`) | 40/64 | 0.6-2.3 s | 14-25 MB |
-| TPP, TPH with `U` and `V` (pair basis) | cluster dimer (`m` = 6 and 12 pairs) | 40/64 | 1.9 s, 9.1 s | 22 MB, 64 MB |
-| TPH with `U` and `V` (pair basis) | four-site chain (`m` = 32 pairs) | 40/64 | 176 s | 415 MB |
-| GW, TPP, TPH Kanamori (pair basis) | two-orbital atom (`m` = 6 and 12 pairs) | 40/64 | 2.8 s, 3.0 s, 13.5 s | 14-63 MB |
-| TPP, TPH Kanamori (pair basis) | two-orbital dimer (`m` = 12 and 24 pairs) | 40/64 | 15.6 s, 102 s | 77 MB, 243 MB |
+| the cluster examples of `configs/` (`hf`, `2b`, GW, TPP, TPH, TOA, FLEX) | cluster dimer (`d = 4`) | 40/48 | 0.1-0.7 s | 8.0-26.9 MB (7.6-26.3 MB) |
+| the Kanamori examples of `configs/` (`hf`, `2b`, TPP, `tph-full`, TOA) | two-orbital atom | 10/48 | 0.5-9.5 s | 5.6-28.7 MB (5.2-21.6 MB) |
+| TPP, TPH with `U` and `V` (pair basis) | cluster dimer (`m` = 6 and 12 pairs) | 40/64 | 1.5 s, 9.3 s | 22.6 MB, 66.2 MB (21.2 MB, 60.7 MB) |
+| TPP, TPH with `U` and `V` (pair basis) | four-site chain (`m` = 16 and 32 pairs) | 40/64 | 28 s, 227 s | 121.5 MB, 431.1 MB (112.4 MB, 392.7 MB) |
+| GW, TPP, TPH Kanamori (pair basis) | two-orbital atom (`m` = 6 and 12 pairs) | 40/64 | 3.0 s, 3.3 s, 17.4 s | 14.5 MB, 22.5 MB, 66.0 MB (13.9 MB, 21.2 MB, 60.7 MB) |
+| GW, TPP, TPH Kanamori (pair basis) | two-orbital dimer (`d = 8`; `m` = 12 and 24 pairs) | 40/64 | 26.6 s, 14.3 s, 190 s | 44.8 MB, 76.8 MB, 250.7 MB (42.3 MB, 71.5 MB, 229.2 MB) |
+| TPP, TPH Kanamori (pair basis) | four-site Kanamori chain (`m` = 24 and 48 pairs) | 20/24 | 24 s, 162 s | 75.4 MB, 245.8 MB (66.9 MB, 213.2 MB) |
 | 2B Kanamori | two-orbital dimer (`d = 8`) | 40/64 | 7.5 s | 24.5 MB |
 | FLEX | ring of 2 cells with 2 orbitals (`d = 8`) | 40/64 | 16.4 s | not measured |
 | FLEX | ring of 4 cells with 2 orbitals (`d = 16`) | 40/64 | 230 s | not measured |
-| GW | 8 x 8 k points | 400/400 | 17.8 min (7.1 min with 4 threads, 2.51x) | 5.84 GB |
-| GW | 12 x 12 k points | 400/400 | > 1 h single thread | 13.1 GB |
-| TPP, TPH, Migdal, Hubbard-Holstein | 4 x 4 k points | 100/100 | 9.6-12.1 s | 91-121 MB |
+| FLEX | the dimer of `configs/cluster-flex.toml` (`d = 4`) | 200/200 | 46.9 s | 466.5 MB (463.8 MB) |
+| GW | 6 x 6 k points | 400/400 | 8.4 min with 4 threads (machine loaded) | 5.60 GB (5.58 GB) |
+| GW | 8 x 8 k points | 400/400 | 17.8 min (7.1 min with 4 threads, 2.51x) | 5.84 GB, measured 2026-12-02 with thirteen contours per k point; the GW of the current code keeps thirty, 9.9 GB by the estimate |
+| GW | 12 x 12 k points | 400/400 | not completed (step 195 of 400 after 34.5 min, single thread; the corrector stalls at the rounding floor, `docs/acceptance/p9-cases.md`, section 4) | 13.1 GB, same date; 22.3 GB by the estimate of the current code |
+| TPP, TPH, Migdal, 2B, TOA, FLEX, Hubbard-Holstein with and without the cross diagram, the one-shot mode and the conserving response | 4 x 4 k points | 100/100 | 4-33 s, 2.0-2.6 min for the phonon tables with the conserving response at `T = 90` | 58.6-334.3 MB (57.9-332.2 MB) |
 
 The ladders with bonds and the Kanamori ladders run in the pair basis,
 whose cost grows as the cube of the number of pairs `m` per Matsubara
@@ -665,9 +703,11 @@ section 5, where the four-site Kanamori chains with 24 and 48 pairs take
 files of `configs/scale/`.
 
 The first target of the plan, 16 x 16 k points at `nt` about 1000, needs
-about 29 GB for the contours alone and has not been run here (the machine
-had 18 GB available); the threading over the k points shortens the time and
-does not change the memory.
+about 148 GB for the ladders and for Migdal and 247 GB for GW for the
+contours alone by the count of the current code (the 29 GB of the first
+estimate took five contours per k point) and has not been run here; the
+threading over the k points shortens the time and does not change the
+memory.
 
 The solver items of v4 were measured before and after they were built
 (2026-12-08, `docs/acceptance/v4-index.md`, section 4), with bit-identical
@@ -744,7 +784,10 @@ the multi-orbital FLEX and TOA (`multi_orbital`;
 output (`two_particle`), the Zeeman field (`zeeman`), the second axis, the
 cluster form, the Drude estimate and the conserving response of the
 optical conductivity against the bubble file and the exact Lehmann kernel
-(`optical`; `docs/acceptance/v4-index.md`, sections 11 and 14), the
+(`optical`; `docs/acceptance/v4-index.md`, sections 11 and 14), the conserving
+response of the phonon tables against the lattice table at `g = 0` and in
+the order of the correction in the coupling (`optical`, cases S19;
+`docs/acceptance/v5-index.md`, section 5), the
 third-order coefficient of the multi-orbital FLEX and TOA (`multi_orbital`,
 M6), the scale inputs (`scale`),
 the golden standards

@@ -51,6 +51,20 @@ was byte for byte that of the loose crates on the archived inputs
 compiled since V3; on that occasion the eight runs were taken again and
 reproduce the numbers of this table at the printed precision.
 
+Since V17 of the v5 plan (2026-12-09) the pointwise cases can be
+checked: `chain-2b-vs-kb`, `lattice-gw-vs-kb` (the free case `U = V = 0`
+alone) and `ed-vs-nqist` (the exact-diagonalization reference against
+nQIST, `docs/acceptance/p3-cases.md` and `docs/acceptance/p12-cases.md`)
+take `--check`, compare their deviations with a tolerance (`1e-9`,
+`1e-9` and `1e-12`: far above the round-off of the recorded numbers, far
+below the change of an equation, of the discretization or of an
+observable) and exit with the code `1` when one exceeds it. Without the
+flag the scripts are report-only as before; the commands and the
+measured deviations of the checks are in `docs/acceptance/v5-index.md`,
+section 3. The scripts do not enter the test suites: a change of
+KadanoffBaym that moves a deviation past its tolerance is reported first
+and fixed afterwards (`PLAN.md`, section 7).
+
 Outcome: the equations, the discretization and the observables of the
 second Born and of the particle-particle ladder agree pointwise with the
 library on both parameter sets; the GW comparisons are documented
