@@ -252,3 +252,165 @@ asserted in `tests/properties.rs` without a new function: the spectral
 functions at two probe steps of an undriven run agree element by element
 (time-translation invariance), and the moment of section 3 equals one on
 the diagonal.
+
+## 7. The equal-time two-particle correlations (V20)
+
+The auxiliary two-time blocks an approximation keeps after its solve
+(`SelfEnergy::auxiliaries`, `docs/acceptance/v4-contracts.md`, section 5)
+are two-time functions on the contour. The observable `two_particle`
+writes the Wigner transform of their retarded component on a window; the
+observable `equal_time` writes their lesser component on the diagonal,
+at every step of the run, with the selection of `two_particle` and no
+Wigner parameter. The file `equal_time.txt` has one row per step, block
+and element:
+
+| model | columns |
+|---|---|
+| a cluster, a Kanamori vertex | `# t quantity channel i j re im` |
+| a lattice-type model, the electronic blocks | `# t quantity channel q spin i j re im` |
+| a lattice-type model, the phonon polarization | `# t quantity q re im` |
+
+with the codes of section 5.2 of the contract (`quantity` is `0`, `chi`
+alone: `screened` is not a correlation function), `t = j hstep` on the
+library steps `j = 0 .. nt` like `phonon_occupation.txt`, and the order
+of the rows that of `two_particle.txt` without its frequencies: the
+steps, then the blocks in the order the approximation lists them, then
+the elements of a block in the order of the key `elements` (every
+diagonal element when the key is absent). The Matsubara slot has no
+row. The blocks are read after the main solve, at the entry of
+`two_particle_file_rows` (`src/run/observables.rs`): the contour keeps
+the whole history, so no callback of the driver is needed. The
+approximations available are those of `two_particle`, the table costs
+the reading of the stored blocks alone, and the memory estimate of the
+run is unchanged.
+
+*Remarks* : *The component and its normalization*
+
+A block is a bosonic two-time function in the units of the bubbles of
+`vertex.md`: its source is a product of two lines,
+`Q (1, 2) = - i G (1, 2) G (2, 1)` element by element, and `chi`, the
+solution of its ladder or GW equation, has the same units. For two
+bosonic operators the function
+
+```math
+chi (1, 2) = - i < T_c O (1) O' (2) >
+```
+
+has the lesser component `chi^< (t, t') = - i < O' (t') O (t) >`. On the
+diagonal of a Hermitian channel, `O' = O`, the two operators commute and
+
+```math
+i chi^< (t, t) = < O (t)^2 >,
+```
+
+a real number. The observable writes the element as stored,
+`chi^< (t, t)`, without the factor `i`: a diagonal element of a
+Hermitian block lies in `im` alone, an off-diagonal element is `- i`
+times a complex number.
+
+This is the convention of the density bubbles, the polarization of GW,
+the particle-hole sources and the phonon polarization of `migdal.md`,
+whose second line is read at the reversed element (`bubble1_step` of
+`src/kernels/bubble.rs`). The particle-particle source has the other
+sign: `Phi^{pp}_{a b, c d} (1, 2) = - i [ G_{a c} G_{b d} - G_{a d}
+G_{b c} ] (1, 2)`, two lines at the same element (`bubble2_lines_step`
+with the weight `-1`), is `i < T_c (c_a c_b) (1) (c^dag_d c^dag_c) (2)
+>`, and at equal times, with `G^< (t, t) = i rho` on both lines,
+
+```math
+- i Phi^{pp,<}_{a b, c d} (t, t) = < c^dag_d c^dag_c c_a c_b >
+    = rho_{a c} rho_{b d} - rho_{a d} rho_{b c},
+```
+
+Wick's form on a free trajectory, the pair number `< n_a n_b >` on the
+diagonal element `[a b], [a b]` of two distinct spin-orbitals. The row
+of a `pp` block is read with `- i`, that of the other channels with
+`i`; a ladder keeps the sign of its source.
+
+For the polarization of GW on a cluster,
+`P_{a b} (1, 2) = - i G_{a b} (1, 2) G_{b a} (2, 1)` (`gw.md`, section 2),
+the operators are the densities `n_a` of the spin-orbitals. Wick's
+theorem gives `< T_c n_a (1) n_b (2) >_c = G_{a b} (1, 2) G_{b a} (2, 1)`
+at distinct arguments, and at equal times `G^< (t, t) = i rho` and
+`G^> (t, t) = - i (1 - rho)`, with `rho_{a b} = < c^dag_b c_a >`, give
+
+```math
+i P^<_{a b} (t, t) = rho_{a b} (t) [ delta_{a b} - rho_{b a} (t) ]
+    = < n_a (t) n_b (t) > - < n_a (t) > < n_b (t) >.
+```
+
+On the diagonal `i P^<_{a a} = n_a (1 - n_a)`, the fluctuation of the
+occupation of a fermionic mode, and a free mode of energy `xi` gives
+`f (xi) [ 1 - f (xi) ]`: the single pole fixes the factor. The unit
+test of the module asserts that the rows are the elements of the block.
+When the vertex vanishes, `chi` of GW is its source `P` and
+`i chi^< (t, t)` is the connected density-density correlation of the
+free trajectory; the cases of `tests/two_particle.rs` assert the formula
+through the rows of the file of the GW dimer at `U = 0`, against the
+density matrix of the same solve, and the single-mode value on a free
+atom: `f (1 - f)` at the first step, and `rho (1 - rho)` at every step
+with the occupation `rho` of the propagated state (the real-time
+propagation of a free mode is not exactly stationary: the occupation of
+the atom drifts by `4.4e-5` over the run at the order 2 on the grid of
+the case). With the vertex on, `chi` is the solution of
+the GW equation on the dressed lines and `i chi^< (t, t)` is the
+equal-time value of that response: it has no form in terms of the
+density matrix of the correlated state.
+
+*Remarks* : *What the series is, per approximation*
+
+- `gw`: the susceptibility of the density channel on the dressed lines
+  (`gw.md`, section 2); on a lattice the blocks `chi^{sigma sigma'}`
+  per q point and spin (`lattice.md`, section 6). Read with `i`.
+- `tph`: the resummed particle-hole ladder (`tph.md`). Its source is a
+  density bubble, `- i G_{p q} (1, 2) G_{s r} (2, 1)` (`vertex.md`,
+  section 5), and `i chi^< (t, t)` is the equal-time value of the
+  correlation function of the pair `c^dag_p c_r` that the ladder
+  approximates.
+- `tpp`: the resummed particle-particle ladder (`tpp.md`), in the
+  convention of its source: `- i chi^< (t, t)` is the equal-time value
+  of the pair correlation function the ladder approximates.
+- `migdal`, `2b+migdal`: the polarization `Pi_q` of the phonon mode
+  `q`, scaled by the coupling at its two times,
+  `g_q (t) g_q (t') Pi_q (t, t')`; `i chi^< (t, t)` is `g_q (t)^2` times
+  the equal-time value of the density bubble of the cell (`migdal.md`).
+  `2b+migdal+cross` adds the cross polarization to the same block,
+  `g_q (t) g_q (t') Pi_q + Pi_q^{cross}`, the phonon factor of its
+  Migdal self-energy; the reading of the bubble alone holds for the
+  first two.
+- `toa`: the truncated ladder `T = Q - Q V Q` (`toa.md`, section 4) in
+  the channels `pp` and `ph`, on a cluster, on a Kanamori table and on
+  a lattice; its equal-time value carries the first two terms of the
+  ladder series alone, in the sign of its source, and is not a positive
+  quantity.
+- `flex`: the GW solution and the resummed `pp` and `ph` ladders on a
+  cluster and on a lattice (`flex.md`), the resummed `pp` ladder and the
+  full-vertex particle-hole ladder of a Kanamori table; no truncated
+  block.
+- `hf`, `2b` and every approximation that keeps no block: the
+  observable is a configuration error, as `two_particle` is.
+
+*Remarks* : *A diagnostic of an instability alone*
+
+In a stationary state `i chi^< (t, t)` does not depend on `t`. After a
+quench it moves: a stable mode oscillates between bounds, and a mode of
+imaginary frequency `i gamma` grows as `e^{2 gamma t}` where its growth
+is exponential. A growth sustained over the whole run is compatible with
+an unstable mode of the state the approximation propagates; it is not a
+proof of one, since a bounded oscillation also grows over a part of its
+period (a free dimer whose hopping `J` is switched on at `t = 0` with
+both spins on one site: the bubble value `n (1 - n)` of that site grows
+as `sin^2 (2 J t) / 4` up to `t = pi / (4 J)` and returns, with a real
+spectrum). The series is used as a diagnostic alone: no threshold is
+asserted on it, no growth rate is extracted from it, and the value is
+that of the two-time function of the approximation. The truncated
+ladders of `toa` stop at the second rung, and a resummed ladder is not
+the exact correlation function of the state. Where an exact value exists
+it is reached through the acceptance cases of the approximation, not
+through this table.
+
+*Status*: theory written before the implementation (V20c of the v5
+plan, 2026-12-11), revised after one round of Oracle on blocking
+problems alone (2026-12-11): the sign of the particle-particle source,
+the blocks of `flex`, the cross polarization of `2b+migdal+cross` and
+the diagnostic of an instability.

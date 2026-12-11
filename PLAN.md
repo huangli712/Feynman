@@ -35,7 +35,7 @@ Feynman 是一个独立的 Rust 库，做非平衡多体微扰论计算：在 Ka
 | 电场约定 | `A(t)` 只进色散，相互作用顶角按动量守恒近似 |
 | 初态 | 热平衡（Matsubara 轴） |
 | 时间网格 | 均匀步长，积分阶数 1–5 |
-| 观测量 | 密度、动量分布、双占据数、自旋分辨密度；动能、势能、总能量及守恒诊断；k 空间总电流与实空间键电流；含非对角分量的谱函数；声子数、声子位移、声子能量、声子谱。v2–v4 经 `[observables]` 表另加：局域与时间分辨的谱（`ldos`、`dos`、`dos_t`、`tr_arpes`）、准粒子权重、自能谱、FDT 有效温度、光电子谱强度 `tr_pes`、光学电导：RPA 水平（v4 的 V11 起任意笛卡尔轴、团簇形式与未验证的 Drude 估计）与守恒响应（V14：矢势探测的有限差分，`response = "conserving"`，自洽近似精确到 `U` 的各阶；v5 的 V19 起包括声子表）、Matsubara 分量的 Padé 平衡谱、近似保留的两粒子辅助量（χ 与动态屏蔽部分）、能量项拆分、总双占据数、连续性方程残差与声子涨落 |
+| 观测量 | 密度、动量分布、双占据数、自旋分辨密度；动能、势能、总能量及守恒诊断；k 空间总电流与实空间键电流；含非对角分量的谱函数；声子数、声子位移、声子能量、声子谱。v2–v4 经 `[observables]` 表另加：局域与时间分辨的谱（`ldos`、`dos`、`dos_t`、`tr_arpes`）、准粒子权重、自能谱、FDT 有效温度、光电子谱强度 `tr_pes`、光学电导：RPA 水平（v4 的 V11 起任意笛卡尔轴、团簇形式与未验证的 Drude 估计）与守恒响应（V14：矢势探测的有限差分，`response = "conserving"`，自洽近似精确到 `U` 的各阶；v5 的 V19 起包括声子表）、Matsubara 分量的 Padé 平衡谱、近似保留的两粒子辅助量（χ 与动态屏蔽部分）、能量项拆分、总双占据数、连续性方程残差与声子涨落；v5 的 V20 起团簇表与 Kanamori 表的 `self_energy` 与 `tr_pes`、等时两粒子关联 `equal_time`、Hubbard-Holstein 表的总双占据数。报告行 `run.drift_sz`（`S^z` 的漂移）自 v5 的 V20 起 |
 | 并行 | k 空间按 k 点多线程（`std::thread`）；实空间团簇单线程。v4 的 V5 实测后记为已知限制：每个并行区重新起线程并按块静态分块，4 线程下起线程占运行的 12–14 %、分块不均衡另占 12–19 %，不做常驻线程池；运行的 97.4 % 在 KadanoffBaym 的代码里，不做块内并行 |
 | 示例程序 | 团簇淬火（HF/2B/GW/TPP/TPH；v2 起 FLEX 与 TOA）；k 空间 GW 加激光脉冲；晶格 Holstein Migdal；Hubbard-Holstein（v3 起含交叉图）；多轨道 Kanamori 团簇（v3 起 TOA，v4 起 `tph-full`）；晶格的 FLEX、TOA 与谱观测量示例（v2、v3） |
 
@@ -575,19 +575,21 @@ table = [0.0, 0.5, 1.0]                # shape = "table" 必填：包络 s(t) �
 
 site-orbital 指标为 `site * orbitals + orbital`；`hopping.k`、`v.k` 按文件顺序计数。`onsite`、`u`、`zeeman` 的长度与键的指标范围在同一张表内对照 `sites * orbitals` 校验；行内表里不允许混入其它键。各子命令的模型表已由 P7、P8、P9、P12 与 v2–v4 补齐，键登记在各自的表里。
 
-`[kanamori]` 表（P8 登记；`kanamori` 子命令的模型表，键与 `[cluster]` 相同，另加下面的列表与两个表数组；`[cluster]` 不接受它们和 `up.i`、`j.i` 两个驱动目标；`[kanamori]` 的 Zeeman 驱动目标是 `zeeman.i`，没有 `field`）：
+`[kanamori]` 表（P8 登记；`kanamori` 子命令的模型表，键与 `[cluster]` 相同，另加下面的列表与两个表数组；`[cluster]` 不接受它们和 `up.i`、`j.i`、`jp.i` 三个驱动目标；`[kanamori]` 的 Zeeman 驱动目标是 `zeeman.i`，没有 `field`）：
 
 ```toml
 [kanamori]
 approximation = "hf"                     # 可选：hf | 2b | gw | tpp | tph | tph-full | flex | toa；缺省 hf（P15；gw、tpp、tph 为 P8 补全；flex 与 toa 为 v3；tph-full 为 v4 的 V10a）
 up = [1.2, 1.2]                          # 可选，每个 site-orbital 一个浮点；缺省全 0
 j = [0.3, 0.3]                           # 可选，每个 site-orbital 一个浮点；缺省全 0
+jp = [0.3, 0.3]                          # 可选，每个 site-orbital 一个浮点的对跃迁耦合 J'；缺省等于 j（v5 的 V21）
 zeeman = [0.0, 0.0]                      # 可选，每个 site-orbital 一个浮点的 Zeeman 场；缺省全 0（v4 的 V9）
 up_pair = [{ a = 0, b = 1, up = 1.0 }]   # 可选，表数组 { a, b, up }：同一 site 的一对 site-orbital a < b 专属的 U'，每个对只列一次，不随时间变（v4 的 V8d）
 j_pair = [{ a = 0, b = 1, j = 0.25 }]    # 可选，表数组 { a, b, j }：同一对专属的 J
+jp_pair = [{ a = 0, b = 1, jp = 0.25 }]   # 可选，表数组 { a, b, jp }：同一对专属的 J'，未列出时取该对的 J（v5 的 V21）
 ```
 
-同一格点的一对轨道 `(m, m')` 取两个轨道 `U'`、`J` 的平均值，除非 `up_pair`、`j_pair` 列出了这个对（v4 的 V8d）；标准关系 `U' = U − 2J` 不强制，三者都是输入。`up`、`j`、`zeeman` 的长度与 `onsite`、`u` 一样对照 `sites * orbitals` 校验；空表等价于没有 Kanamori 项的单个自由格点，所以 C.5 的最小输入仍有效。
+同一格点的一对轨道 `(m, m')` 取两个轨道 `U'`、`J` 的平均值，除非 `up_pair`、`j_pair` 列出了这个对（v4 的 V8d）；标准关系 `U' = U − 2J` 不强制，三者都是输入。对跃迁的耦合 `J'` 取 `jp` 的平均值，除非 `jp_pair`（否则 `j_pair`）列出了这个对；`J' = J` 同样不强制（v5 的 V21）。`up`、`j`、`zeeman` 的长度与 `onsite`、`u` 一样对照 `sites * orbitals` 校验；空表等价于没有 Kanamori 项的单个自由格点，所以 C.5 的最小输入仍有效。
 
 `[lattice]` 表（P9 登记；`lattice` 子命令的模型表，平移不变的晶格在动量空间描述，约定见 `docs/theory/lattice.md`；每个键都可选，空表等价于 `mu = 0` 的单个自由格点（一个 k 点、一个基矢、一个轨道），所以 C.5 的最小输入仍有效）：
 
@@ -627,10 +629,11 @@ k 网格是均匀网格，`k = Σ_i m_i b_i / N_i`（`m_i = 0..N_i − 1`，Γ �
 
 ```toml
 [holstein]
-approximation = "migdal"                       # 可选，唯一取值 migdal；缺省 migdal（P15）；[hubbard-holstein] 表的取值为 2b+migdal | 2b+migdal+cross（交叉图为 v3）
+approximation = "migdal"                       # 可选，唯一取值 migdal；缺省 migdal（P15）；[hubbard-holstein] 表的取值为 2b+migdal | 2b+migdal+cross（交叉图为 v3）；`2b+migdal` 自 v5 的 V21 起接受键 `v`，`2b+migdal+cross` 仍只取在位 U
 nk = [4]                                    # 可选，同 [lattice]
 hopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]
 u = [1.0]                                   # 可选，同 [lattice]；hubbard-holstein 的在位 Hubbard 相互作用
+v = [{ oi = 0, oj = 0, r = [1], v = 0.5 }]  # 可选，同 [lattice]；仅 2b+migdal 接受（v5 的 V21）
 mu = 1.0
 g = 0.3                                     # 可选，浮点或每个 q 点一个浮点；缺省 0
 omega = 1.0                                 # 可选，浮点 > 0 或每个 q 点一个 > 0 的浮点；缺省 1

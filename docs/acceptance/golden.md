@@ -31,6 +31,14 @@ V6 changed in content (`v2-dos-ring`, `v2-ldos-ring`, `v2-tr-arpes-ring`,
 the probe steps and the orbital column changed; their comparison cases
 are unchanged.
 
+Update of 2026-12-11 (V19 and V20 of the v5 plan): four standards on a
+fixed grid (one file for both profiles, byte for byte): the conserving
+optical response of the phonon tables (`v5-optical-conserving-holstein`,
+V19; `docs/acceptance/v5-contracts.md`, section 1) and the observables
+of V20 (`v5-self-energy-dimer`, `v5-tr-pes-atom`,
+`v5-equal-time-gw-dimer`; section 2). They are the last four rows of the
+table.
+
 Environment of the re-check: KadanoffBaym `9ba596d` (clean tree), Feynman
 at the close of P15; every comparison case below passes in the quick and in
 the release suite (`docs/acceptance/p*-cases.md` carry the measured values).
@@ -53,6 +61,10 @@ the release suite (`docs/acceptance/p*-cases.md` carry the measured values).
 | `v4-multi-orbital-flex-quench.txt` and `-release.txt` | V10b | the cluster of the ring of two cells with two orbitals each: the hoppings `- 2` and `- 1.6` between the orbitals `0` and `1` of the two cells, `- 0.3` between the orbitals of a cell, `eps = [0, 0.1]`, `mu = 1`; the quench `U: 1 -> 2` at `t = 0` on the orbital `0` with `U = 1` on the orbital `1`; FLEX, the order of the profile (`2` quick, `4` release), the grid of the profile (`nt = 20` in the quick profile, `40` in the release one) | as above | `tests/multi_orbital.rs::write_golden_multi_orbital_flex_quench` (one file per profile, the command of the row above) | multi_orbital M5 (`m5_golden_multi_orbital_flex_quench`) | `1e-12` in both profiles (written on 2026-12-08) |
 | `v4-kanamori-tph-full-atom-quench.txt` and `-release.txt` | V10a | the two-orbital atom with the hopping `t = 0.5`, the quench `U: 0.5 -> 1` at `t = 0` with `U' = 0.3` and `J = 0.15` constant, `mu = 0.5`, `tph-full`, order 4, the grid of the profile (`nt = 20` in the quick profile, `40` in the release one) | as above | `tests/kanamori_third.rs::write_golden_tph_full_atom_quench` (one file per profile: `cargo test --test kanamori_third write_golden_tph_full_atom_quench -- --ignored` and `FEYNMAN_TEST_PROFILE=release cargo test --release --test kanamori_third write_golden_tph_full_atom_quench -- --ignored`) | kanamori_third G (`g_golden_tph_full_atom_quench`) | `1e-12` in both profiles; written on 2026-12-08 |
 | `v4-two-particle-gw-dimer.txt` | V6e | the Hubbard dimer at equilibrium (`t = 1`, `u = 2`, `mu = 1`), GW, order 2, a fixed grid (20 steps of `0.05`, `ntau = 128`), the probe step `T = 10`, the window 8, `nfft = 512`, the two quantities of the `gw` channel, the four diagonal elements | `t`, `quantity`, `channel`, `i`, `j`, `omega`, `re`, `im` (4096 rows) | `tests/two_particle.rs::write_golden_two_particle` | two_particle T1 | the whole file, byte for byte, in both profiles |
+| `v5-optical-conserving-holstein.txt` | V19 | the Migdal phonon ring (`g = 0.3`), the conserving optical conductivity at the probe step `T = 25` on the window `12`, a fixed grid (`docs/acceptance/v5-contracts.md`, section 1) | `t`, `axis`, `omega`, `ReSigma`, `ImSigma` | `tests/optical.rs::write_golden_optical_conserving_holstein` | optical S19-4 | byte for byte |
+| `v5-self-energy-dimer.txt` | V20 | the asymmetric Hubbard dimer (`onsite = [-0.4, 0.6]`, the hopping `1`, `mu = 0.1`) with the quench `U: 0 -> 0.5` at `t = 0`, 2B, order 4, a fixed grid (40 steps of `0.05`, `ntau = 64`), the probe step `T = 20`, the window `10`, `nfft = 256` | `t`, `site`, `orb`, `spin`, `omega`, `ReSigma`, `ImSigma` | `tests/self_energy.rs::write_golden_self_energy` | self_energy W1-7 | byte for byte |
+| `v5-tr-pes-atom.txt` | V20 | the free atom (`onsite = [-0.5]`, `mu = 0`) on the `[cluster]` table, order 4, a fixed grid (100 steps of `0.05`, `ntau = 128`), the probe step `T = 50`, the window `20`, `nfft = 256` | `t`, `site`, `orb`, `omega`, `I` | `tests/tr_pes.rs::write_golden_tr_pes_atom` | tr_pes P4 | byte for byte |
+| `v5-equal-time-gw-dimer.txt` | V20 | the Hubbard dimer at equilibrium (`t = 1`, `u = 2`, `mu = 1`), GW, order 2, the fixed grid of `v4-two-particle-gw-dimer`, the `gw` channel of the equal-time correlations, the four diagonal elements at the 21 steps | `t`, `quantity`, `channel`, `i`, `j`, `re`, `im` | `tests/two_particle.rs::write_golden_equal_time` | two_particle T10 (T11 and T12 read the same configuration) | byte for byte |
 
 The commands of a comparison and of a regeneration (the latter only with
 the consent of the owner; the regenerated file is reviewed in the diff

@@ -297,37 +297,49 @@ Sigma^{HF} + g_0 x`. Both parts are evaluated from the same input; the
 Migdal part accumulates into the `Sigma` the second Born part wrote. The
 two limits are exact: `g = 0` leaves the second Born alone, `U = 0`
 leaves the Migdal approximation alone. A lattice with a non-local `V`
-term is rejected (the Migdal part takes the on-site `U` alone; the second
-Born in momentum space takes bonds). This is the approximation `2b+migdal`;
-it leaves out the second-order diagram with one `U` vertex and one phonon
-line.
+term is taken since V21 of the v5 plan (until V21 it was rejected): the
+second Born part takes the bonds as `lattice.md`, section 5, does, and
+the Migdal part takes no electron-electron interaction at all. The
+approximation `2b+migdal+cross` still rejects it: with bonds the mixed
+order of section 4.1 has a second diagram that the approximation does
+not take. This is the approximation `2b+migdal`; it leaves out the
+second-order diagram with one interaction vertex and one phonon line.
 
 ### 4.1 The cross diagram
 
 The approximation `2b+migdal+cross` (`src/sigma/cross.rs`) adds the
 diagram of the order `U g^2`: the sunset with three fermion lines and
 one phonon line, the mixed term of the second order in the effective
-electron-electron interaction `U delta (1 - 2) + g^2 D (1, 2)` whose pure
-terms are the second Born self-energy `i U U P G` and the Migdal
-self-energy `i g^2 D G`. The vertices are diagonal in the site-orbitals
-(`U` on one site-orbital, the phonon on the density of the cell), so the
-lines join in the pairwise bubbles of `lattice.md`, section 5. The
-closed diagram, the two electron bubbles of the spins `s` and `- s`
-joined at the on-site `U` with the phonon line between their other
-vertices, is the skeleton functional
+electron-electron interaction `V^{s s'}_q delta (1 - 2) + g^2 D (1, 2)`
+whose pure terms are the second Born self-energy of `lattice.md`,
+section 5, and the Migdal self-energy `i g^2 D G`. The electron-electron
+vertex is the one of the second Born with bonds,
+`V^{s s'}_q (t) = V (q, t) + U (t) delta_{s, -s'}`: a real symmetric
+matrix over the site-orbitals at every step, the on-site `U` between
+opposite spins alone, the bonds `V (q)` between every pair of spins; the
+phonon vertex is the density of the cell. With bonds the mixed order has
+two diagrams: the two-bubble one below and a same-spin exchange one, a
+fermion line through the bond vertex and the two phonon vertices, of the
+order `V g^2`, which vanishes for the on-site `U` alone (its two legs
+carry opposite spins) and which the approximation does not take. The
+closed two-bubble diagram, two electron bubbles joined at the interaction
+vertex with the phonon line between their other vertices, is the
+skeleton functional
 
 ```math
-Phi^{cross} = - g^2 / 2 sum_q w_q sum_s sum_{a b c} int U_a (1) P^{s, a b}_q (1, 2) P^{-s, a c}_{-q} (1, 3) D_{-q} (2, 3),
+Phi^{cross} = - g^2 / 2 sum_q w_q sum_{s s'} sum_{a b c d} int V^{s s', a d}_q (1) P^{s, d b}_q (1, 2) P^{s', a c}_{-q} (1, 3) S_{-q} (2, 3),
     P^{s, a b}_q (1, 2) = - i sum_k w_k G^{a b}_{k s} (1, 2) G^{b a}_{k - q, s} (2, 1),
 ```
 
-with `D_{-q}` the phonon propagator of the Migdal part: the bubble `P_q`
+with `S_{-q} (2, 3) = g_{-q} (2) D_{-q} (2, 3) g_{-q} (3)` the phonon line
+with its coupling at its two ends and `D_{-q}` the phonon propagator of
+the Migdal part: the bubble `P_q`
 joins the phonon operator `X_{-q}` at its second argument (as the line
 `G_{k - q}` joins the mode `- q` below), so the phonon line between the
 two bubbles carries the index `- q` (until the re-review of 2026-12-05
 the line carried the index `q`, from which the derivative with respect
 to `G` gives two terms of the mode `q` and the rule of the polarization
-gives `P_q * U * P_q`; the couplings are even in `q`, `g_q = g_{-q}`, so
+gives `P_q * V * P_q`; the couplings are even in `q`, `g_q = g_{-q}`, so
 the vertex product at the two ends of the line is the same in either
 mode). Its derivative with
 respect to `G` is the cross self-energy, the two orderings of the
@@ -335,13 +347,23 @@ vertices on the external line,
 
 ```math
 Sigma^{cross, a b}_{k sigma} (1, 2) = i sum_q w_q G^{a b}_{k - q, sigma} (1, 2)
-    [ U_a (1) g_{-q}^2 sum_c ( P^{-sigma, a c}_q * D_{-q} ) (1, 2)
-    + U_b (2) g_{-q}^2 sum_c ( D_{-q} * P^{-sigma, c b}_q ) (1, 2) ],
+    sum_r [ ( V^{sigma r}_q (1) ( P^{r}_q * S_{-q} ) (1, 2) J )_a
+    + ( J ( S_{-q} * P^{r}_q ) (1, 2) V^{r sigma}_q (2) )_b ],
 ```
 
-the convolutions element by element: the site-orbital of `U` is the row
-`a` of the first bubble and the column `b` of the second, both summed
-over the site-orbital `c` of the phonon vertex, and the line `G_{k - q}`
+the matrix products over the site-orbitals, `J` the column of ones over
+the site-orbital (the density of the cell at a phonon vertex; its
+transpose, the row, in the second term): the
+first term has the interaction vertex at the first time argument, on
+the row `a` of the external line, and the phonon vertex at the second,
+where it meets the end of that line; the second has the phonon vertex
+at the first argument and the interaction vertex at the second, on the
+column `b`; the column `J` sums the site-orbital at which the phonon
+vertex meets the bubble, and `r` runs over the spin of the bubble, both
+spins through the bonds, the opposite spin alone through the on-site
+`U`. The phonon line `S_{-q}` carries its coupling at its two ends, so a
+driven `g` is taken at the time arguments of the blocks, as `V^{s s'}_q`
+is. The line `G_{k - q}`
 goes with the mode `-q` as in the Migdal self-energy (until the review
 of 2026-12-05 the second term took the row `b` and both terms the mode
 `q`; H20); the second term is the adjoint of the first, and `Sigma`
@@ -352,19 +374,28 @@ polarization, added to `Pi_q` before the phonon propagator is solved
 (`[ 1 - D0_q * ( Pi_q + Pi^{cross}_q ) ] D_q = D0_q`):
 
 ```math
-Pi^{cross}_q (1, 2) = g_q (1) g_q (2) sum_s sum_{c d} ( P^{s}_{-q} * U * P^{-s}_{-q} )^{c d} (1, 2),
+Pi^{cross}_q (1, 2) = g_q (1) g_q (2) sum_{s s'} J ( P^{s}_{-q} * V^{s s'}_{-q} * P^{s'}_{-q} ) (1, 2) J,
 ```
 
-the total sum of the elements of the matrix convolution, `U` at the
-internal argument: the phonon vertex at the first argument carries the
-density `n_{-q}`, the one at the second `n_q`, which fixes the transfer
-`- q` of both bubbles (the first enters as the transpose of
-`P^{s}_q (1, 2)`, which is `P^{s}_{-q} (2, 1)`). For one site-orbital per
-cell the bubbles are scalar and a lattice with inversion symmetry has
-`P_{-q} = P_q`: both equations reduce to those with `P_q` alone. The
-convolutions take each operand as its own hermitian-conjugate partner;
-no symmetry of the lattice is assumed. Until 2026-12-05 the diagram
-was restricted to one site-orbital per cell.
+the matrix convolution with the vertex `V^{s s'}_{-q}` at the internal
+argument, between the two phonon vertices: the one at the first
+argument carries the density `n_{-q}`, the one at the second `n_q`,
+which fixes the transfer `- q` of both bubbles (the first enters as
+the transpose of `P^{s}_q (1, 2)`, which is `P^{s}_{-q} (2, 1)`), and
+the row and the column `J` sum the site-orbital of each bubble at its
+phonon vertex. The four pairs of spins give four convolutions, two
+with the on-site `U` added to the bonds (`s' = - s`) and two with the
+bonds alone (`s' = s`). With `V = 0` the same-spin pairs vanish and
+both equations are those of the on-site `U` alone,
+`U_a (1) sum_c ( P^{-sigma, a c}_q * S_{-q} ) (1, 2)` and
+`sum_s sum_{c d} ( P^{s}_{-q} * U * P^{-s}_{-q} )^{c d} (1, 2)`. For
+one site-orbital per cell the bubbles are scalar and a lattice with
+inversion symmetry has `P_{-q} = P_q`: both equations reduce to those
+with `P_q` alone. The convolutions take each operand as its own
+hermitian-conjugate partner; no symmetry of the lattice is assumed.
+Until 2026-12-05 the diagram was restricted to one site-orbital per
+cell; it is still restricted to the on-site `U` alone in the code (the
+status below).
 
 *The energy of the diagram* is split between the two interaction
 columns. `E_ep` is evaluated with the total polarization `Pi_q +
@@ -405,16 +436,29 @@ it, against the exact diagonalization of the shared oscillator (H14).
 
 *Remarks* :
 
-`U = 0` or `g = 0` gives zero exactly (H12). The vertices sit at the time
-arguments of the blocks they belong to: `U` and `g_q` at the two time
-arguments of the self-energy and of the polarization, `U` at the internal
-argument of the polarization convolution. The diagram takes every
-lattice of the model, several site-orbitals per cell included (H14 to
-H16). The
-approximation stays what its parts are (the second Born in `U`, the
-Migdal part for the phonons): the error of the order `U^3` of the second
-Born part and that of the Migdal part remain, the diagram removes the
-term of the order `U g^2` alone.
+`U = 0` or `g = 0` gives zero exactly (H12). The vertices sit at the
+time arguments of the blocks they belong to: `U` and `g_q` at the two
+time arguments of the self-energy and of the polarization, `U` at the
+internal argument of the polarization convolution. The diagram takes
+every lattice of the model, several site-orbitals per cell included
+(H14 to H16), without bonds. The approximation stays what its parts
+are (the second Born in `U`, the Migdal part for the phonons): the
+error of the order `U^3` of the second Born part and that of the Migdal
+part remain, the diagram removes the term of the order `U g^2` alone.
+
+*Status*: the equations with bonds above are those of V21 of the v5 plan
+(2026-12-11), the two-bubble term alone. They are not implemented. The
+Oracle round of V21 found the same-spin exchange diagram of the mixed
+order, of the order `V g^2`, which the approximation would leave out
+with bonds; the owner decides whether the two-bubble term alone is
+taken (then the configuration accepts bonds for `2b+migdal+cross`, and
+the acceptance has no exact-diagonalization reference with bonds and
+phonons: the limit `V = 0` without the key `v`, the files byte for
+byte, the limit `g = 0`, the second Born with bonds of `lattice.md`,
+the conservation of `N` and `E`, and the scaling at fixed propagators,
+linear in `U` and `V` and quadratic in `g`) or whether the exchange
+diagram is derived and implemented first. `2b+migdal` takes bonds since
+V21.
 
 ## 5. The energies and the phonon observables
 
@@ -501,9 +545,15 @@ preset (`tests/holstein.rs` H22), as after the ramp of `g` (H1).
 ## 6. The workspace and the threads
 
 One bosonic set with a `1 x 1` block per q point for each of `D0_q`,
-`Pi_q`, `F_q`, `F_q^{cc}`, `D_q`, `g_q g_q D_q`, `D_q * Pi_q` and, when
-an extra polarization is given, `D_q * Pi^{cross}_q` of section 4.1, and
-the cell-periodic copy of the step of `G`. The time stepping of a mode
+`Pi_q`, `F_q`, `F_q^{cc}`, `D_q` and `g_q g_q D_q`, and the scratch of the
+self-energy. The correlation terms `D_q * Pi_q` of section 5 and
+`D_q * Pi^{cross}_q` of section 4.1 are not sets (V23 of the v5 plan):
+the solve reads them nowhere and the energy reads the lesser component on
+the diagonal alone, which is kept per step record; the whole term of a
+step is one scratch contour per chunk. The cell-periodic copy of the step
+of `G` exists for a basis of several positions alone: when every site of
+the basis has the same position the phase is `1` and the approximation
+reads `G` itself. The time stepping of a mode
 needs the whole history of its own kernels and solution, so the q points
 run in parallel in chunks (`threading.rs`), one VIE2 workspace and three
 convolution workspaces of the library per chunk (`D0 * Pi`, `Pi * D0`,

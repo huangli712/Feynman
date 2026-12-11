@@ -210,7 +210,8 @@ E^{a b}_{k sigma}(1, 2) = sum_{c, d} sum_{k_1, k_2} w_{k_1} w_{k_2} V^{a c}(k - 
 ```
 
 the matrix products over the site-orbitals; the external line is
-spin-diagonal, so the screened block of its own spin enters alone. The
+spin-diagonal, so the screened block of its own spin enters alone, and
+alone is built (V23 of the v5 plan). The
 exchange term `E` is the second term of the real-space sunset of the
 second Born (`born2.rs`, `vertex.md`), the exchange kernel of
 `kernels::exchange` on three k points; it vanishes with `V` (the
@@ -393,3 +394,95 @@ channels, `W`) on a block contour of the block size; the `VIE2`
 workspace is shared and reset per `q`; every block of a `q` carries its
 own history, the polarization, the kernels and the solutions of a `q`
 are never shared with another `q`.
+
+## 10. The spin `S^z` and its drift (V20)
+
+The total spin along the axis of the two spin blocks, with spin `0` the
+up one (a positive Zeeman field lowers the energy of spin `0`, section
+1),
+
+```math
+S^z = (1 / 2) ( N_up - N_down ),
+```
+
+per cell on a lattice, `N_sigma = sum_k w_k Tr rho_{k sigma}`, and on a
+cluster `N_sigma = sum_i < n_{i sigma} >` over the site-orbitals, from
+the dense density matrix whose spin-orbital `(i sigma)` sits at
+`2 i + sigma` (`hf.md`, section 5). The report line `run.drift_sz`
+carries its drift over the run.
+
+*Remarks* : *Why it is conserved*
+
+Every model table commutes with `N_up` and with `N_down` separately:
+no term changes a spin. The one-particle terms are spin-diagonal, the
+hoppings with the Peierls phase, the on-site energies, the chemical
+potential and the phonon field `g_0 x`; the Zeeman field shifts the
+on-site energy of spin `0` by `- h_i (t)` and mixes no spins. The
+interactions are products of densities, the on-site `U n_up n_down`, the
+bonds `V_{i j}` and the Kanamori `U'`, or move a spin from one orbital
+to another without changing either number: the spin flip `S^+_m S^-_{m'}`
+exchanges the spins of the orbitals `m` and `m'`, the pair hopping
+`P^dag_{m m'}` moves a pair (`kanamori.md`, section 1). So
+`[ H, N_sigma ] = 0` at every time, under every drive and every field of
+the tables, which change couplings and phases and create no term that
+flips a spin: the exact evolution keeps `S^z (t) = S^z (0)`.
+
+In the self-consistent mode the approximations of the registry keep
+both numbers as well. Each is built from the spin-conserving parts of
+its table alone: the Hartree-Fock block, the bubbles and the ladders
+that couple a line of one spin with the line of the spin the vertex
+connects, the spin-independent phonon propagator of `migdal.md`. A
+self-energy that is the derivative of a functional built from these
+parts is spin-conserving, and the Dyson equation with a
+spin-conserving self-energy keeps `N_up` and `N_down` (the statement on
+`N` and its reason in `toa.md`, section 2). `run.drift_sz` is therefore
+a residual of the solve on a par with `run.drift_n`. The one-shot mode
+is not conserving and no conservation law is checked there
+(`oneshot.md`), as for `run.drift_n`.
+
+*Remarks* : *The definition*
+
+```math
+drift_sz = max_{0 <= j <= nt} | S^z (t_j) - S^z (0) | / N,
+    N = N^M when N^M > 0, 1 otherwise,
+```
+
+on the library steps `j = 0 .. nt`, with `N^M` the equilibrium particle
+number of the Matsubara slot (`run.n_matsubara`, per cell on a
+lattice): the normalization of `run.drift_e` (`observables::energy::
+drift` with the base `0`), so that an unpolarized state, `S^z = 0`,
+divides by no small number. The reference is `S^z (0)`, the first step
+of the real axis; its distance from the Matsubara value is a residual of
+the start-up, as `run.n_initial` is for the particle number, and is not
+part of `drift_sz`. The line is printed after `run.drift_e` for every
+model.
+
+`run.drift_e` is a diagnostic of the conservation only in a run without
+a drive and without a field; `S^z` is conserved under every drive and
+every field of the tables, so `drift_sz` remains one in a driven run.
+It is independent of `run.drift_n`, which follows the sum `N_up +
+N_down`: an error that moves a particle from one spin block into the
+other leaves `drift_n` unchanged and raises `drift_sz`. In the present
+registry both are residuals of the solver; the acceptance freezes
+`drift_sz` on the Kanamori atom and dimer, whose spin-flip term is the
+one that could break the rule, on a ring with a bond `V`, and on the
+lattices. Without a Zeeman field the equilibrium state is unpolarized and
+the two spin blocks are mirror images: the line is `0` to the rounding; a
+case that carries a residual polarizes the state with a field (measured
+2026-12-11 at the order 2 on a grid of 20 steps: `2.4e-5` on the Kanamori
+atom, `7.4e-5` on the Kanamori dimer, `6.7e-5` on the ring with `V`, each
+below the `run.drift_n` of its run).
+
+*Remarks* : *What is not a conservation law*
+
+The total momentum `sum_k w_k k n_k` is not conserved on a lattice. The
+crystal momentum is conserved modulo the reciprocal lattice vectors and
+an Umklapp scattering changes the weighted sum: `Lattice::k_point`
+returns the representative of the first Brillouin zone fixed by the grid
+and every transferred momentum is folded back on the grid (section 1);
+in Migdal the electrons and the phonons exchange momentum. No drift of
+the momentum is reported.
+
+*Status*: theory written before the implementation (V20d of the v5
+plan, 2026-12-11), reviewed by one round of Oracle on blocking problems
+alone (2026-12-11): no blocking issue.

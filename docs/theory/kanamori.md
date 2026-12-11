@@ -26,32 +26,36 @@ H_int = \sum_m U_m\, n_{m up} n_{m down}
 
 ```math
 H_J = - \sum_{m < m'} J\, (S^+_m S^-_{m'} + S^-_m S^+_{m'})
-    + \sum_{m < m'} J\, (P^\dag_{m m'} + P_{m m'}),
+    + \sum_{m < m'} J'\, (P^\dag_{m m'} + P_{m m'}),
 ```
 
 with `S^+_m = c^dag_{m up} c_{m down}` the spin-flip and
 `P^dag_{m m'} = c^dag_{m up} c^dag_{m down} c_{m' down} c_{m' up}` the
-pair hopping from the orbital `m'` to `m`. The couplings are properties of
-the site-orbitals: `U_m`, `U'_m` and `J_m` are the three lists of the
-cluster, and a pair `(m, m')` takes the averages
-`U' = (U'_m + U'_{m'}) / 2` and `J = (J_m + J'_{m}) / 2`, so that uniform
-lists give the standard form. The standard relation `U' = U - 2 J` is not
-enforced; the three lists are input, `U'` and `J` default to zero. Every
-coupling is time-dependent, `U_m(t)`, `U'_m(t)`, `J_m(t)`, and multiplies
-at the time argument of its vertex.
+pair hopping from the orbital `m'` to `m`, which has its own coupling
+`J'` (V21 of the v5 plan; until V21 the pair hopping carried `J`). The
+couplings are properties of the site-orbitals: `U_m`, `U'_m`, `J_m` and
+`J'_m` are the four lists of the cluster, and a pair `(m, m')` takes the
+averages `U' = (U'_m + U'_{m'}) / 2`, `J = (J_m + J_{m'}) / 2` and
+`J' = (J'_m + J'_{m'}) / 2`, so that uniform lists give the standard
+form. The two relations of the interaction invariant under a rotation
+of the orbitals, `U' = U - 2 J` and `J' = J`, are not enforced; the four
+lists are input, `U'` and `J` default to zero and `J'` to `J`. Every
+coupling is time-dependent, `U_m(t)`, `U'_m(t)`, `J_m(t)`, `J'_m(t)`,
+and multiplies at the time argument of its vertex.
 
 *Remarks* : *Couplings of a listed pair*
 
 A pair `(m, m')` may take its own couplings instead of the averages: the
-keys `up_pair = [{ a, b, up }]` and `j_pair = [{ a, b, j }]` of
-`[kanamori]` list pairs of site-orbitals `a < b` of one site with their
-`U'` and `J`, each pair once (`Cluster::with_kanamori_pairs`); the listed
-values are constant in time and are not driven. The bare vertex of
-section 2 takes the listed values of a pair and the averages of every
-other pair (`Link::Fixed` of `src/model/kanamori.rs`), and the
-exact-diagonalization reference of section 5 the same pair values
-(`ed::KanamoriModel::with_pairs`). With every pair listed at the
-averages of its two orbitals the vertex is the one of the lists. Checks:
+keys `up_pair = [{ a, b, up }]`, `j_pair = [{ a, b, j }]` and
+`jp_pair = [{ a, b, jp }]` of `[kanamori]` list pairs of site-orbitals
+`a < b` of one site with their `U'`, `J` and `J'`, each pair once
+(`Cluster::with_kanamori_pairs`); the listed values are constant in
+time and are not driven. The bare vertex of section 2 takes the listed
+values of a pair and the averages of every other pair (`Link::Fixed` of
+`src/model/kanamori.rs`), and the exact-diagonalization reference of
+section 5 the same pair values (`ed::KanamoriModel::with_pairs` and
+`with_pair_hopping`). With every pair listed at the averages of its two
+orbitals the vertex is the one of the lists. Checks:
 `model::kanamori::tests::listed_pairs_take_their_couplings`,
 `ed::kanamori::tests::listed_pairs_reproduce_the_averaged_model`,
 `tests/kanamori.rs` K5 (a listed pair equal to the lists: `G` to
@@ -62,14 +66,18 @@ with a listed pair against the exact diagonalization).
 
 With constant and uniform couplings, two electrons in the orbitals `m` and
 `m'` of one site have the energies `U' - J` (the triplet, threefold),
-`U' + J`, `U + J` and `U - J` (three singlets); with `U' = U - 2 J` these
-are `U - 3 J`, `U - J`, `U - J` and `U + J`. The spectrum is the check of
-the vertex below (`ed::KanamoriModel`, section 5).
+`U' + J`, `U + J'` and `U - J'` (three singlets): the triplet and the
+first singlet are the states of one electron per orbital, which the
+spin flip alone joins, the two others the states of the pair on one
+orbital, which the pair hopping joins with `J'`. With `U' = U - 2 J`
+and `J' = J` these are `U - 3 J`, `U - J`, `U - J` and `U + J`. The
+spectrum is the check of the vertex below (`ed::KanamoriModel`,
+section 5).
 
 *Remarks* : *Single orbital*
 
-With `n_orb = 1` no pair exists, `U'` and `J` are inert and the
-interaction is the Hubbard `U` of `born2.md`; with `J = 0` the interaction
+With `n_orb = 1` no pair exists, `U'`, `J` and `J'` are inert and the
+interaction is the Hubbard `U` of `born2.md`; with `J = J' = 0` the interaction
 is the density-density form of `vertex.md` with the interaction matrix
 `W_{m m'} = U'` between two orbitals of a site and `U_m` on its diagonal.
 
@@ -96,8 +104,8 @@ and `(b, a, d, c)` with the same sign:
   `v_{(m up)(m' down), (m down)(m' up)} = -J` and
   `v_{(m down)(m' up), (m up)(m' down)} = -J`;
 - the pair hopping
-  `v_{(m up)(m down), (m' up)(m' down)} = J` and
-  `v_{(m' up)(m' down), (m up)(m down)} = J`.
+  `v_{(m up)(m down), (m' up)(m' down)} = J'` and
+  `v_{(m' up)(m' down), (m up)(m down)} = J'`.
 
 The signs follow from the operator ordering of section 1:
 `S^+_m S^-_{m'} = c^dag_{m up} c^dag_{m' down} c_{m' up} c_{m down}` and
@@ -105,14 +113,14 @@ The signs follow from the operator ordering of section 1:
 each `c^dag_a c^dag_b c_d c_c` on one tuple, and the four images of a
 tuple are one and the same operator, so a term `x c^dag_a c^dag_b c_d c_c`
 is the vertex `v_{a b, c d} = x` with its images: the spin flip enters
-with `-J` and the pair hopping with `J`. The vertex is recorded per time step (`BareVertex::at`), the
+with `-J` and the pair hopping with `J'`. The vertex is recorded per time step (`BareVertex::at`), the
 Matsubara slot carrying the values of the initial state.
 
 *Remarks* : *Checks*
 
 With `n_orb = 1` the list holds the Hubbard tuples only and the Hartree-Fock
 block and the second Born below are those of `hf.md` and `born2.md`; with
-`J = 0` the list is the density-density vertex of `vertex.md` with the
+`J = J' = 0` the list is the density-density vertex of `vertex.md` with the
 interaction matrix `W` above. Both reductions are checked elementwise in
 the unit tests of `sigma/kanamori.rs` and `ed/kanamori.rs`.
 
@@ -128,14 +136,16 @@ instantaneous and follows from the equation of motion of `c_p`,
 the sum over the tuples `(p, r, q, s)` of the list. The density part gives
 the Hartree term on the diagonal and the Fock term `- W_{p q} rho_{p q}` of
 `vertex.md`, with the exchange `(U' - J) rho_{(m sigma)(m' sigma)}`
-between the equal spins of two orbitals. The spin-flip and the
-pair-hopping terms carry `rho` between the opposite spins of one orbital,
-which vanishes for a spin-block-diagonal `rho`, and between the two
-orbitals with equal spin: they add
-`J (rho_{(m' -sigma)(m -sigma)} + rho_{(m -sigma)(m' -sigma)})` to
-`Sigma^{HF}_{(m sigma)(m' sigma)}`, the Hund coupling of the block, and
-vanish only when the equal-spin coherences between the orbitals vanish as
-well. The block is added to `h_eff` and
+The spin-flip terms carry `rho` between the opposite spins of one
+orbital and the pair-hopping terms between the two orbitals with
+opposite spins, elements that vanish for a spin-block-diagonal `rho`,
+and both terms between the two orbitals with equal spin: there the
+pair hopping adds `J' rho_{(m' -sigma)(m -sigma)}` and the spin flip
+`J rho_{(m -sigma)(m' -sigma)}` to
+`Sigma^{HF}_{(m sigma)(m' sigma)}`, the Hund coupling of the block
+(`J (rho + rho)` until V21, when the two couplings were one), and they
+vanish only when the equal-spin coherences between the orbitals vanish
+as well. The block is added to `h_eff` and
 recorded as the instantaneous self-energy, as every approximation of
 `vertex.md` does; the two-time self-energy handed to the library is zero.
 
@@ -183,7 +193,7 @@ of the same bare vertex, `c^dag_a c^dag_b c_d c_c` with the Jordan-Wigner
 signs of `ed::basis`, so the reference and the approximations share one
 definition of the interaction. The thermal state and the real-time
 evolution are those of `ed::hubbard` through the `SectorModel` trait; with
-`U' = J = 0` and one orbital per site the model is `HubbardModel`.
+`U' = J = J' = 0` and one orbital per site the model is `HubbardModel`.
 
 ## 6. The GW, TPP and TPH channels
 
@@ -213,7 +223,7 @@ full vertex (section 3). The spin-flip and pair-hopping terms do not
 enter the polarization and act through the Hartree-Fock block. With one
 orbital per site (`U'` and `J` inert) this is the GW of the
 density-density vertex `U + V_ij` of `vertex.md`, and `gw.md` when
-`V_ij = 0`; with `J = 0` it is that GW with the interaction matrix
+`V_ij = 0`; with `J = J' = 0` it is that GW with the interaction matrix
 `W_{m m'} = U'` between the orbitals of a site.
 
 *TPP*: the particle-particle ladder of `vertex.md`, section 5, with the
@@ -234,7 +244,7 @@ and the self-energy
 are those of the particle-particle channel; at order `v^2` the second
 Born of section 4. With one orbital per site this is the
 particle-particle ladder of `vertex.md`, and `tpp.md` when `V_ij = 0`;
-with `J = 0` that ladder with the diagonal rung `W_{a b}`.
+with `J = J' = 0` that ladder with the diagonal rung `W_{a b}`.
 
 *TPH*: the particle-hole ladder of `vertex.md`, section 5, `T = Phi -
 Phi v T` (the alternating series since 2026-12-03, `tph.md`, section 2),
@@ -244,7 +254,7 @@ pair-hopping terms connect different particle-hole pairs and are no
 diagonal rungs; they stay out of the ladder and act through the
 Hartree-Fock block of section 3. With one orbital per site this is the
 particle-hole ladder of `vertex.md`, and `tph.md` when `V_ij = 0`; with
-`J = 0` that ladder with the diagonal rung `W_{a b}`.
+`J = J' = 0` that ladder with the diagonal rung `W_{a b}`.
 
 *Remarks* : *Alternatives not taken*
 
@@ -261,14 +271,17 @@ approximation, left for a later decision. It is the ladder
 `KanamoriGW`, `KanamoriTPP` and `KanamoriTPH` are the keys `gw`, `tpp`
 and `tph` of `[kanamori]`; the approximations defined for the
 density-density vertex (`gw.md`, `tpp.md` and `tph.md`) still reject a
-cluster with a non-zero `U'` or `J`; the Hartree-Fock and the second Born
+cluster with a non-zero `U'`, `J` or `J'`; the Hartree-Fock and the second Born
 of the Kanamori vertex are `KanamoriHartreeFock` and `KanamoriSecondBorn`.
 
 ## 7. Implementation notes
 
 - `src/model/kanamori.rs`: `BareVertex`, the tuple list of a `Cluster`
   and its per-step values; `Cluster` carries the lists `j` and `up` next
-  to `u` (`with_kanamori`), both zero by default.
+  to `u` (`with_kanamori`), both zero by default, and `jp`
+  (`with_pair_hopping`), `J'` by default; `has_kanamori` sees `jp` and
+  `jp_pair` too, so that a cluster with `J'` alone is not taken for a
+  density-density one.
 - `src/kernels/sunset.rs`: the three-line kernel at one time step.
 - `src/sigma/kanamori.rs`: `KanamoriHartreeFock` and `KanamoriSecondBorn`
   as `SelfEnergy`; the two-time self-energy of the second Born is
@@ -276,8 +289,9 @@ of the Kanamori vertex are `KanamoriHartreeFock` and `KanamoriSecondBorn`.
 - `src/ed/kanamori.rs`: `KanamoriModel`; `src/ed/model.rs`: the
   `SectorModel` trait shared with `HubbardModel`.
 - `[kanamori]` of the configuration: the keys of `[cluster]` and the
-  optional lists `up` and `j` per site-orbital (default zero), with the
-  drive targets `up.i` and `j.i`; `[cluster]` does not know them.
+  optional lists `up`, `j` and `jp` per site-orbital (default zero,
+  `jp` equal to `j`), with the drive targets `up.i`, `j.i` and `jp.i`;
+  `[cluster]` does not know them.
 - `src/sigma/pairs.rs`: the pair basis of the ladders (the canonical
   pairs `a < b`, the ladder matrices of the three channels and the
   contraction lists); `src/sigma/kanamori_ladder.rs`:
@@ -295,7 +309,7 @@ of the Kanamori vertex are `KanamoriHartreeFock` and `KanamoriSecondBorn`.
 
 The Zeeman field (`hf.md`, section 1) enters the one-particle
 Hamiltonian alone; the Kanamori vertex and the equations of this document
-are unchanged and are evaluated spin-resolved. With `U' = J = 0` and the
+are unchanged and are evaluated spin-resolved. With `U' = J = J' = 0` and the
 same field on the two orbitals of every site the model is the Hubbard
 one (Z6 of `tests/zeeman.rs`, under Hartree-Fock, the second Born, GW and
 the two ladders).

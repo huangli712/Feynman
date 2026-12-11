@@ -723,12 +723,6 @@ answer a potential applied at the same step (`[ J_x, J_x ] = 0`), so no
 probe is needed there. A probe step keeps its sources out of the start-up
 block, where the polynomial differentiation of the block handles the
 onset differently: `T >= S + k + 1`.
-of the main run, as for the bubble kernel: in the continuum the
-density matrix does not answer a potential applied at the same step
-(`[ J_x, J_x ] = 0`), so no probe is needed there. A probe step keeps
-its sources out of the start-up block, where the polynomial
-differentiation of the block handles the onset differently:
-`T >= S + k + 1`.
 
 What the kernel is, section 11.4 states: the derivative of the solve as
 the code performs it, on the time grid. In the self-consistent mode,

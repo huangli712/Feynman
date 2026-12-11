@@ -13,15 +13,16 @@ the acceptance evidence.
 | Kanamori cluster (`[kanamori]`) | dense block, explicit spins and orbitals | `hf`, `2b` (density-density, spin-flip and pair-hopping terms), `gw`, `tpp`, `tph` (`gw` and `tph` screen the density part of the vertex, `tpp` the full vertex), `tph-full` (the particle-hole ladder of the full antisymmetrized vertex alone, one of the two channels of `toa` and `flex`), `toa`, `flex` (the second Born with the two third-order chains of the particle-particle and particle-hole ladders of the full vertex, `docs/theory/kanamori-third-order.md`) |
 | Lattice (`[lattice]`) | momentum space, one block per k point and spin | `hf`, `2b`, `gw`, `tpp`, `tph`, all with the non-local bonds `v` (the ladders in the pair basis, `docs/theory/kpoint_ladder.md`, section 6); `toa` and `flex`, the on-site `U` alone, a basis of several sites and several orbitals per site |
 | Holstein lattice (`[holstein]`) | momentum space plus one bosonic mode per q point | `migdal` |
-| Hubbard-Holstein lattice (`[hubbard-holstein]`) | as above | `2b+migdal` (second Born for `U`, Migdal for the phonons), `2b+migdal+cross` (plus the cross diagram of the order `U g^2`) |
+| Hubbard-Holstein lattice (`[hubbard-holstein]`) | as above | `2b+migdal` (second Born for `U` and the bonds `v`, Migdal for the phonons), `2b+migdal+cross` (plus the cross diagram of the order `U g^2`, the on-site `U` alone) |
 
 Every approximation is documented in `docs/theory/` (equations, index
 conventions, `i` factors) and validated in `docs/acceptance/` (case tables
 with the measured numbers and the frozen thresholds).
 
-An approximation that takes the on-site `U` alone (`toa` and `flex`) is
-rejected by the configuration when the table carries a non-local `v`
-bond (the list of bonds counts, a bond of value zero included, also when
+An approximation that takes the on-site `U` alone (`toa`, `flex` and
+`2b+migdal+cross`, whose cross diagram leaves out the exchange term of a
+bond) is rejected by the configuration when the table carries a non-local
+`v` bond (the list of bonds counts, a bond of value zero included, also when
 it comes from a preset): the diagnostic names the line of `v`. On the
 lattice, `tpp` and `tph` also reject a bond between a site-orbital and
 itself whose cell vector and its reverse join the same two cells (the
@@ -140,6 +141,7 @@ run.n_matsubara = <N^M>        # equilibrium particle number, per cell on a latt
 run.n_initial = <N(0)>         # particle number of the first step of the real axis
 run.drift_n = <|dN|/N>         # max_t |N(t) - N^M| / N^M (absolute when N^M <= 0)
 run.drift_e = <|dE|/N>         # max_t |E_tot(t) - E_tot(0)| / N^M
+run.drift_sz = <|dS^z|/N>       # max_t |S^z(t) - S^z(0)| / N^M with S^z = (N_up - N_down) / 2 (per cell on a lattice): a residual under every drive and field (docs/theory/lattice.md, section 10)
 run.fdt_failed = <probe steps> # only when the FDT fit of a probe step has no solution
 run.drude_estimate = <t> <axis> <eta> <value> <half>   # only with drude = true of optical_conductivity, one line per probe step
                                  #   and axis: the unverified Drude estimate of the time grid at eta = 1 / (T h) and at its half
@@ -234,7 +236,10 @@ closed forms and the golden standards are unchanged.
 `[kanamori]` takes `up_pair = [{ a, b, up }]` and `j_pair = [{ a, b, j }]`:
 a pair of site-orbitals `a < b` of one site gets its own `U'` and `J`
 instead of the averages of the two orbitals (constant in time;
-`docs/theory/kanamori.md`, section 1).
+`docs/theory/kanamori.md`, section 1). The pair hopping has its own
+coupling `J'`: the list `jp` per site-orbital (default `j`), the drive
+target `jp.i`, and `jp_pair = [{ a, b, jp }]` for a listed pair (default
+the `J` of the pair).
 
 Every model table takes a Zeeman field: `zeeman = [h_0, …]` on `[cluster]`
 and `[kanamori]` (one entry per site-orbital), a constant `zeeman = h` or
@@ -247,8 +252,8 @@ solver's and the physical one alike. The drive targets are `zeeman.i` on
 site-orbital) or `zeeman.i` on the lattice tables, under the rules of
 `g` and `omega` (`docs/theory/hf.md`, section 1). Every approximation is
 spin-resolved: `spin_density.txt`, `momentum_density.txt`, the cluster
-`matsubara_spectrum.txt`, the cluster `quasiparticle.txt` and the lattice
-`self_energy.txt` carry the two spins apart
+`matsubara_spectrum.txt`, the cluster `quasiparticle.txt` and the
+`self_energy.txt` of every table carry the two spins apart
 (`docs/acceptance/v4-contracts.md`, section 8).
 
 The Matsubara solver of the Dyson equation is `solver.method`: `fixpoint`
@@ -324,26 +329,30 @@ quantity = ["chi", "screened"]  # chi alone when absent
 channel = ["pp", "ph"]          # required for an electronic table: gw, pp, ph, charge, spin as the approximation keeps them; absent for the phonon polarization
 # q = [0, 1]                     # the q points of a lattice (every one when absent)
 # elements = [{ i = 0, j = 1 }]  # the elements of a block (every diagonal one when absent)
+
+[observables.equal_time]        # the equal-time correlations of the same blocks: no Wigner parameter, the quantity chi alone
+channel = ["gw"]                # the selection keys of two_particle (channel, q, elements)
 ```
 
 | name | file | columns | content |
 |---|---|---|---|
 | `spin_density` | `spin_density.txt` | `t site orb spin n` (cluster), `t spin n` (lattice-type) | the spin-resolved density of a site-orbital or of the cell |
 | `double_occupancy` | `double_occupancy.txt` | `t site orb d` (cluster), `t d` (lattice-type) | the determinant of the `2 x 2` spin block of the density matrix: the Wick double occupancy, the Hartree-Fock value and the one of a free trajectory, not the one of a correlated trajectory |
-| `double_occupancy_total` | `double_occupancy_total.txt` | `t d_U` | the total double occupancy of a correlated trajectory, `sum_i < n_iup n_idown > = e_pot / U (t)`: a row for every step with a uniform, non-zero on-site `U` alone (the cluster and lattice tables without bonds `v`, without Kanamori couplings), no file when there is none; the report prints `run.double_occupancy_total_rows` |
+| `double_occupancy_total` | `double_occupancy_total.txt` | `t d_U` | the total double occupancy of a correlated trajectory, `sum_i < n_iup n_idown > = e_pot / U (t)`: a row for every step with a uniform, non-zero on-site `U` alone (the cluster and lattice tables without bonds `v`, without Kanamori couplings, and the Hubbard-Holstein table), no file when there is none; the report prints `run.double_occupancy_total_rows` |
 | `momentum_density` | `momentum_density.txt` | `t k spin n` | the occupation of every k point |
 | `continuity` | `continuity.txt` | `t site residual` | the residual of the continuity equation (clusters) |
 | `ldos`, `dos` | `ldos.txt`, `dos.txt` | `t omega site orb A` (cluster), `t omega orb A` (lattice-type), `t omega A` | the local spectral function and its trace at every probe step |
 | `quasiparticle` | `quasiparticle.txt` | `t k orb spin Z ReSigma ImSigma` (a lattice-type model, one row per k point, site-orbital and spin; `orbs` selects the site-orbitals), `t site spin eps height Z ReSigma ImSigma` (a cluster, one row per site-orbital and spin) | the weight and the self-energy at the spectral peak of a block, or at the peak of the local spectrum of a site-orbital and spin; the self-energy carries its instantaneous block (the Hartree-Fock block, the phonon field `g x` included), `Z` comes from the frequency derivative of the two-time part; the peak is searched within `omega_max` |
 | `fdt_temperature` | `fdt.txt`, `fdt_peaks.txt` | `t T_eff mu n_fit`, `t eps height occupation` | the effective temperature through the FDT, and the peaks of the spectra it is fitted over |
 | `tr_arpes`, `dos_t` | `tr_arpes.txt`, `dos_t.txt` | `t k orb omega A`, `t omega A` | the time-resolved spectral function per k point and site-orbital (the spin sum; `orbs` selects the site-orbitals) and the time-resolved density of states (the trace of the spectrum, several orbitals per site included, every model) |
-| `self_energy` | `self_energy.txt` | `t k orb spin omega ReSigma ImSigma` | the retarded self-energy per k point, site-orbital and spin: the instantaneous block (the Hartree-Fock block, the phonon field `g x` included) and the Wigner transform of the two-time part (several orbitals per site included, the lattice-type models; `k` and `orbs` select as for `tr_arpes`) |
-| `tr_pes` | `tr_pes.txt` | `t k orb omega I` | the photoemission intensity per k point and site-orbital: the probe-weighted correlation function of the lesser component with the Hann probe envelope of the window, whose frequency integral is the probe-weighted mean of `n_k (t)` (several orbitals per site included, the lattice-type models; `nfft >= 4 window + 2`, the frequency axis `2 pi k / (nfft h)`) |
+| `self_energy` | `self_energy.txt` | `t k orb spin omega ReSigma ImSigma` (a lattice-type model), `t site orb spin omega ReSigma ImSigma` (a cluster, Kanamori included: `k` is refused there) | the retarded self-energy per k point or site-orbital, and spin: the instantaneous block (the Hartree-Fock block, the phonon field `g x` included) and the Wigner transform of the two-time part (several orbitals per site included, every model; `k` and `orbs` select as for `tr_arpes`) |
+| `tr_pes` | `tr_pes.txt` | `t k orb omega I` (a lattice-type model), `t site orb omega I` (a cluster, Kanamori included: `k` is refused there) | the photoemission intensity per k point or site-orbital: the probe-weighted correlation function of the lesser component with the Hann probe envelope of the window, whose frequency integral is the probe-weighted mean of `n_k (t)` (several orbitals per site included, every model; `nfft >= 4 window + 2`, the frequency axis `2 pi k / (nfft h)`) |
 | `phonon_occupation`, `phonon_spectrum`, `phonon_fluctuation` | `phonon_occupation.txt`, `phonon_spectrum.txt`, `phonon_fluctuation.txt` | `t q n_ph`, `t q omega A` (every probe step), `t q x2 p2` | the phonon number per mode, the phonon spectral function and the second moments of every mode (Holstein, Hubbard-Holstein) |
 | `energy_terms` | `kinetic_site.txt` or `kinetic_k.txt`, `energy_split.txt` | `t site e_kin` (cluster), `t k e_kin` (lattice-type), `t e_h e_corr` | the kinetic energy per site (the terms of a bond split between its two ends) or per k point, and the potential energy split into its Hartree-Fock part `1/2 Re Tr[Sigma^HF rho]` and the correlation part (every model but Holstein) |
 | `optical_conductivity` | `optical_conductivity.txt` | `t axis omega ReSigma ImSigma` | the optical conductivity at the RPA level: the Kubo bubble of the paramagnetic current and the diamagnetic term, no vertex correction, or with `response = "conserving"` the conserving response of the solved approximation by finite differences of a probe of the vector potential (`docs/theory/optical.md` section 12; every table, the phonon tables included (`docs/theory/optical.md` section 12.5); written after every other file); one block of rows per axis of `axis` at every probe step; a lattice-type model (several orbitals per site included, the first axis by default) or a cluster or Kanamori table (`axis` required, the hoppings carry `r`: the real-space kernel, `docs/theory/optical.md` section 10); the Drude row for the stationary free lattice with decoupled bands alone, and `drude = true` adds the unverified estimate `run.drude_estimate` |
 | `matsubara_spectrum` | `matsubara_spectrum.txt` | `site orb spin omega A` (cluster), `k orb omega A` (lattice-type) | the equilibrium spectral function of the Matsubara component by Pade continuation: `A = - Im G (omega + i eta) / pi`, `G` the Vidberg-Serene continued fraction of the lowest 64 Matsubara frequencies of the Fourier transform of `G^M (tau)`, `eta` four output spacings; the two spins of every site-orbital apart on a cluster, the spin sum on a lattice-type model; every model |
 | `two_particle` | `two_particle.txt` | `t quantity channel i j omega re im` (a cluster, Kanamori included), `t quantity channel q spin i j omega re im` (the electronic blocks of a lattice-type model), `t quantity q omega re im` (the phonon polarization) | the Wigner transform of the retarded component of the auxiliary two-time blocks the approximation keeps: `chi` (`quantity` 0), the solution of its ladder or GW equation (the truncated ladder of TOA, the phonon polarization of Migdal), and `screened` (`quantity` 1), the dynamic screened interaction `V chi V` without the bare vertex; `channel` is the code of `gw` (0), `pp` (1), `ph` (2), `charge` (3) or `spin` (4); `q` and `spin` are `-1` where the model has no such index or the block does not depend on it; `quantity`, `channel`, `q` and `elements` select the rows; every model, the channels of the approximation (`docs/acceptance/v4-contracts.md`, section 5) |
+| `equal_time` | `equal_time.txt` | `t quantity channel i j re im` (a cluster, Kanamori included), `t quantity channel q spin i j re im` (the electronic blocks of a lattice-type model), `t quantity q re im` (the phonon polarization) | the lesser component of the auxiliary two-time blocks of `two_particle` on the equal-time diagonal, at every step of the real axis (no Matsubara row), as stored: `i chi^< (t, t)` is the equal-time value of the correlation function of the channel (`docs/theory/spectrum.md`, section 7), a diagnostic of an instability alone; `quantity` is `0` (`chi` alone: `screened` is not a correlation function), `channel` and `q` are the codes of `two_particle`; `channel`, `q` and `elements` select the rows and there is no Wigner parameter; the approximations of `two_particle` (`docs/acceptance/v5-contracts.md`, section 2) |
 
 The files are written after the model files; an observable that cannot be
 evaluated fails the run with the code 3 and names the cause. A probe step
@@ -384,6 +393,16 @@ the screened interaction alone), the phonon polarization has no
 `screened` part, no channel and no elements; a `q` point is in range and
 a cluster has none; `hf` and `2b` keep no block. The acceptance is
 `tests/two_particle.rs` and `docs/acceptance/v4-contracts.md`, section 5.
+
+`equal_time` writes the lesser component of the same blocks on the
+equal-time diagonal, at every step of the real axis: `equal_time.txt` has
+the columns of `two_particle.txt` without the frequency, the selection
+keys of `two_particle` without its Wigner parameters, and the quantity
+`chi` alone. The rows are the stored elements: `i chi^< (t, t)` is the
+equal-time value of the correlation function of the channel
+(`docs/theory/spectrum.md`, section 7), a diagnostic of an instability
+alone. The acceptance is the cases T10 to T14 of `tests/two_particle.rs`
+and `docs/acceptance/v5-contracts.md`, section 2.
 
 ## Examples
 
@@ -637,18 +656,20 @@ The memory is dominated by the two-time functions: one scalar contour (one
 `16 B` bytes with `B = (nt + 1)(nt + 2) + (ntau + 1)(nt + 2)`. The dry run
 counts them (`memory.*`, `src/run/memory.rs`): per k point of a one-orbital
 model the driver keeps `G`, `Sigma` and the buffer of the previous iterate
-(six contours) and the approximation its own objects, `30` contours for GW,
-`18` for the on-site ladders and for Migdal, `24` for Hubbard-Holstein and
-`42` with the cross diagram, so the memory grows linearly in the number of
-k points and quadratically in `nt`. The two-time objects alone
-(`memory.payload` of the dry run):
+(six contours) and the approximation its own objects, `28` contours for GW,
+`16` for the on-site ladders, `14` for Migdal, `18` for Hubbard-Holstein
+and `32` with the cross diagram, the six of the driver included (since V23
+of the v5 plan an approximation reads `G` itself instead of a
+cell-periodic copy when every site of the basis has the same position), so
+the memory grows linearly in the number of k points and quadratically in
+`nt`. The two-time objects alone (`memory.payload` of the dry run):
 
-| k points | `nt = ntau` | GW | TPP, TPH, Migdal |
-|---|---|---|---|
-| 16 x 16 | 400 | 39.6 GB | 23.8 GB |
-| 16 x 16 | 1000 | 246.5 GB | 147.9 GB |
-| 32 x 32 | 400 | 158.5 GB | 95.1 GB |
-| 64 x 64 | 400 | 633.9 GB | 380.3 GB |
+| k points | `nt = ntau` | GW | TPP, TPH | Migdal |
+|---|---|---|---|---|
+| 16 x 16 | 400 | 37.0 GB | 21.1 GB | 18.5 GB |
+| 16 x 16 | 1000 | 230.1 GB | 131.5 GB | 115.0 GB |
+| 32 x 32 | 400 | 147.9 GB | 84.5 GB | 74.0 GB |
+| 64 x 64 | 400 | 591.6 GB | 338.1 GB | 295.8 GB |
 
 The conserving optical response (`response = "conserving"`) costs solves,
 not memory: `2 (window + 1)` probe solves per probe step and axis, each the
@@ -690,10 +711,10 @@ calibration of 41 cases never finds the estimate above the measured peak;
 | FLEX | ring of 2 cells with 2 orbitals (`d = 8`) | 40/64 | 16.4 s | not measured |
 | FLEX | ring of 4 cells with 2 orbitals (`d = 16`) | 40/64 | 230 s | not measured |
 | FLEX | the dimer of `configs/cluster-flex.toml` (`d = 4`) | 200/200 | 46.9 s | 466.5 MB (463.8 MB) |
-| GW | 6 x 6 k points | 400/400 | 8.4 min with 4 threads (machine loaded) | 5.60 GB (5.58 GB) |
-| GW | 8 x 8 k points | 400/400 | 17.8 min (7.1 min with 4 threads, 2.51x) | 5.84 GB, measured 2026-12-02 with thirteen contours per k point; the GW of the current code keeps thirty, 9.9 GB by the estimate |
-| GW | 12 x 12 k points | 400/400 | not completed (step 195 of 400 after 34.5 min, single thread; the corrector stalls at the rounding floor, `docs/acceptance/p9-cases.md`, section 4) | 13.1 GB, same date; 22.3 GB by the estimate of the current code |
-| TPP, TPH, Migdal, 2B, TOA, FLEX, Hubbard-Holstein with and without the cross diagram, the one-shot mode and the conserving response | 4 x 4 k points | 100/100 | 4-33 s, 2.0-2.6 min for the phonon tables with the conserving response at `T = 90` | 58.6-334.3 MB (57.9-332.2 MB) |
+| GW | 6 x 6 k points | 400/400 | 8.4 min with 4 threads (machine loaded) | 5.60 GB measured before V23 of the v5 plan (estimate then 5.58 GB, 5.21 GB since) |
+| GW | 8 x 8 k points | 400/400 | 17.8 min (7.1 min with 4 threads, 2.51x) | 5.84 GB, measured 2026-12-02 with thirteen contours per k point; the GW of the current code keeps twenty-eight, 9.26 GB by the estimate |
+| GW | 12 x 12 k points | 400/400 | not completed (step 195 of 400 after 34.5 min, single thread; the corrector stalls at the rounding floor, `docs/acceptance/p9-cases.md`, section 4) | 13.1 GB, same date; 20.8 GB by the estimate of the current code |
+| TPP, TPH, Migdal, 2B, TOA, FLEX, Hubbard-Holstein with and without the cross diagram, the one-shot mode and the conserving response | 4 x 4 k points | 100/100 | 4-33 s, 2.0-2.6 min for the phonon tables with the conserving response at `T = 90` | 48.0-292.4 MB (47.3-290.0 MB) after V23 of the v5 plan, 58.6-334.3 MB (57.9-332.2 MB) before it |
 
 The ladders with bonds and the Kanamori ladders run in the pair basis,
 whose cost grows as the cube of the number of pairs `m` per Matsubara
@@ -703,8 +724,8 @@ section 5, where the four-site Kanamori chains with 24 and 48 pairs take
 files of `configs/scale/`.
 
 The first target of the plan, 16 x 16 k points at `nt` about 1000, needs
-about 148 GB for the ladders and for Migdal and 247 GB for GW for the
-contours alone by the count of the current code (the 29 GB of the first
+about 132 GB for the ladders, 115 GB for Migdal and 230 GB for GW
+(`memory.payload`, by the count of the current code; the 29 GB of the first
 estimate took five contours per k point) and has not been run here; the
 threading over the k points shortens the time and does not change the
 memory.
@@ -787,7 +808,11 @@ optical conductivity against the bubble file and the exact Lehmann kernel
 (`optical`; `docs/acceptance/v4-index.md`, sections 11 and 14), the conserving
 response of the phonon tables against the lattice table at `g = 0` and in
 the order of the correction in the coupling (`optical`, cases S19;
-`docs/acceptance/v5-index.md`, section 5), the
+`docs/acceptance/v5-index.md`, section 5), the self-energy and the
+photoemission of a cluster against its reference cell and the free atom,
+the equal-time correlations against the density matrix and the drift of
+`S^z` (`self_energy`, `tr_pes`, `two_particle`, `cli`;
+`docs/acceptance/v5-index.md`, section 6), the
 third-order coefficient of the multi-orbital FLEX and TOA (`multi_orbital`,
 M6), the scale inputs (`scale`),
 the golden standards

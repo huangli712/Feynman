@@ -25,8 +25,11 @@ as the cluster ladders with explicit spin.
 
 With the momentum-space Green's function `G^{a b}_{k sigma}` in the
 cell-periodic gauge (`lattice.md`, section 4; the copy of the step is
-made by `Core::cell_periodic_step` and `Sigma` is restored by
-`Core::restore_step`), the grid weights `w_k` and the elementwise
+made by `Core::cell_periodic_step` for a basis of several positions
+alone and `Sigma` is restored by `Core::restore_step`; when every site
+of the basis has the same position the phase is `1` and the
+approximations read `G` itself, `Core::gauge_is_identity`, V23 of the
+v5 plan), the grid weights `w_k` and the elementwise
 products in the site-orbitals `a b` of a cell,
 
 ```math
@@ -241,9 +244,11 @@ transform to `1e-14` and better, component by component
 channel, and the conservation after a quench of `V` is that of the
 cases R6 and R11 of `tests/lattice.rs`. The bond channels are exact in
 the cell-periodic gauge for a basis of single-orbital sites: the phases
-of `Core::cell_periodic_step` are built per basis site, and every
-momentum-space approximation beyond the Hartree-Fock stops with an
-index out of bounds on a lattice with several orbitals per site. The
+of `Core::cell_periodic_step` are built per site, the orbitals of one
+site sharing theirs; the Hartree-Fock, the second Born and GW run on a
+lattice with several orbitals per site (R16 of `tests/lattice.rs`,
+decoupled orbitals), and a bond between the orbitals of one site is
+validated by no test. The
 Fock term of the Hartree-Fock (`lattice.md`, section 4) takes `V(q)`
 with the positions of the basis, which is the real-space interaction
 for coincident positions alone: a bond between two site-orbitals of a
