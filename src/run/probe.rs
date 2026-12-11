@@ -550,6 +550,7 @@ mod tests {
                 }),
                 pade: None,
                 two_particle: None,
+                equal_time: None,
                 optical: Some(OpticalSpec {
                     axes: vec![axis],
                     response: Response::Conserving,

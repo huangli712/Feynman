@@ -24,7 +24,7 @@ use crate::run::RunReport;
 use crate::run::observables::ObservableInput;
 
 use crate::observables::{
-    bond_currents, drift, drift_from, energy, orbital_density, particle_number,
+    bond_currents, drift, drift_from, energy, orbital_density, particle_number, spin_density,
 };
 
 use crate::run::approximation::ClusterApproximation;
@@ -103,6 +103,7 @@ pub(super) fn run(
     let norm = if n_m > 0.0 { n_m } else { 1.0 };
     let mut n = Vec::new();
     let mut etot = Vec::new();
+    let mut sz = Vec::new();
     let mut e_pot = Vec::new();
     let mut density = Vec::new();
     let mut energies = Vec::new();
@@ -126,6 +127,13 @@ pub(super) fn run(
         sigma_h_series.push(vec![sigma_h]);
         let t = tstp as f64 * dt;
         let number = particle_number(&rho);
+        // `S^z = (N_up - N_down) / 2` from the spin-orbitals `2 i + s`
+        sz.push(
+            (0..n_orb)
+                .map(|i| spin_density(&rho, 2 * i) - spin_density(&rho, 2 * i + 1))
+                .sum::<f64>()
+                / 2.0,
+        );
         n.push(number);
         etot.push(e);
         e_pot.push(epot);
@@ -244,6 +252,7 @@ pub(super) fn run(
         n_initial: n[0],
         drift_n,
         drift_e: drift(&etot, 0, norm),
+        drift_sz: drift(&sz, 0, norm),
         fdt_failed,
         drude_estimates,
         probe_solves,

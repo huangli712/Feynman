@@ -135,8 +135,11 @@ struct Workspace {
     /// The VIE2 workspaces of the library, one per chunk of k points.
     vie2: Vec<Vie2Workspace>,
 
-    /// The step blocks of `g` in the cell-periodic gauge.
-    cell: GreenSet,
+    /// The step blocks of `g` in the cell-periodic gauge, for a basis of
+    /// several positions alone: with coincident positions
+    /// (`Core::gauge_is_identity`) the approximation reads `g` itself and
+    /// allocates no copy (V23 of the v5 plan).
+    cell: Option<GreenSet>,
 }
 
 impl Workspace {
@@ -171,7 +174,7 @@ impl Workspace {
             vie2: (0..n_chunks(ctx.solver.threads, core.nk()))
                 .map(|_| vie2())
                 .collect(),
-            cell: core.cell_set(ctx.contour),
+            cell: None,
         }
     }
 
@@ -182,6 +185,7 @@ impl Workspace {
     /// both for its step alone). On the Matsubara stage every solve is
     /// repeated until its residual meets `residual_tol`
     /// (`solve_vie2_mat`).
+    #[allow(clippy::too_many_arguments)]
     fn channels(
         &mut self,
         tstps: RangeInclusive<i64>,
@@ -190,6 +194,7 @@ impl Workspace {
         core: &Core,
         pairs: &[Vec<Pair>],
         vertex: &[Vec<DenseMat>],
+        g: &GreenSet,
     ) -> Result<(), SolveError> {
         let Workspace {
             p,
@@ -202,7 +207,8 @@ impl Workspace {
             vie2,
             cell,
         } = self;
-        let (cell, threads) = (&*cell, ctx.solver.threads);
+        let cell = core.cell_view(g, cell);
+        let threads = ctx.solver.threads;
         // the blocks of every k point, k point by k point
         let (same, _) = chi_same.as_mut_slice().as_chunks_mut::<SPIN>();
         let (opp, _) = chi_opp.as_mut_slice().as_chunks_mut::<SPIN>();
@@ -417,7 +423,7 @@ impl KPointGW {
         } = self;
         let ws = workspace.as_mut().expect("the workspace is allocated");
         let threads = ctx.solver.threads;
-        core.cell_periodic_step(MATSUBARA, threads, g, &mut ws.cell);
+        core.fill_cell_steps(MATSUBARA..=MATSUBARA, threads, g, &mut ws.cell, ctx.contour);
         ws.channels(
             MATSUBARA..=MATSUBARA,
             Solve::Matsubara,
@@ -425,16 +431,10 @@ impl KPointGW {
             core,
             polarization,
             vertex.as_slice(),
+            g,
         )?;
-        contract(
-            MATSUBARA,
-            core,
-            threads,
-            contraction,
-            &ws.cell,
-            sigma,
-            &ws.w,
-        );
+        let cell = core.cell_view(g, &ws.cell);
+        contract(MATSUBARA, core, threads, contraction, cell, sigma, &ws.w);
         core.restore_step(MATSUBARA, threads, sigma);
         instantaneous(core, ctx, MATSUBARA, g, h_eff, sigma_h);
         Ok(())
@@ -460,9 +460,7 @@ impl KPointGW {
         } = self;
         let ws = workspace.as_mut().expect("the workspace is allocated");
         let threads = ctx.solver.threads;
-        for tstp in 0..=k {
-            core.cell_periodic_step(tstp, threads, g, &mut ws.cell);
-        }
+        core.fill_cell_steps(0..=k, threads, g, &mut ws.cell, ctx.contour);
         ws.channels(
             0..=k,
             Solve::Start,
@@ -470,9 +468,11 @@ impl KPointGW {
             core,
             polarization,
             vertex.as_slice(),
+            g,
         )?;
+        let cell = core.cell_view(g, &ws.cell);
         for tstp in 0..=k {
-            contract(tstp, core, threads, contraction, &ws.cell, sigma, &ws.w);
+            contract(tstp, core, threads, contraction, cell, sigma, &ws.w);
             core.restore_step(tstp, threads, sigma);
             instantaneous(core, ctx, tstp, g, h_eff, sigma_h);
         }
@@ -499,7 +499,7 @@ impl KPointGW {
         } = self;
         let ws = workspace.as_mut().expect("the workspace is allocated");
         let threads = ctx.solver.threads;
-        core.cell_periodic_step(tstp, threads, g, &mut ws.cell);
+        core.fill_cell_steps(tstp..=tstp, threads, g, &mut ws.cell, ctx.contour);
         ws.channels(
             tstp..=tstp,
             Solve::Step,
@@ -507,8 +507,10 @@ impl KPointGW {
             core,
             polarization,
             vertex.as_slice(),
+            g,
         )?;
-        contract(tstp, core, threads, contraction, &ws.cell, sigma, &ws.w);
+        let cell = core.cell_view(g, &ws.cell);
+        contract(tstp, core, threads, contraction, cell, sigma, &ws.w);
         core.restore_step(tstp, threads, sigma);
         instantaneous(core, ctx, tstp, g, h_eff, sigma_h);
         Ok(())

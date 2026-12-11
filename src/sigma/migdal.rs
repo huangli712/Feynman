@@ -45,13 +45,16 @@
 //!
 //! *Remarks* : *Workspace*
 //!
-//! Eight bosonic sets with a `1 x 1` block per q point: the free
-//! propagator, the polarization, the two kernels, the solution, the
-//! screened propagator `g_q g_q D_q`, the correlation term `D_q * Pi_q`
-//! of the interaction energy, its part `D_q * Pi_q` of an extra
-//! polarization (the cross polarization of the Hubbard-Holstein
-//! combination, `hubbard_holstein.rs`), and the cell-periodic copy of the
-//! step of `G`. The time stepping of a mode needs the whole history of
+//! Six bosonic sets with a `1 x 1` block per q point: the free
+//! propagator, the polarization, the two kernels, the solution and the
+//! screened propagator `g_q g_q D_q`, and the cell-periodic copy of the
+//! step of `G`. The correlation term `D_q * Pi_q` of the interaction
+//! energy and its part of an extra polarization (the cross polarization
+//! of the Hubbard-Holstein combination, `hubbard_holstein.rs`) are not
+//! sets (V23 of the v5 plan): the solve reads them nowhere, the energy
+//! reads the lesser component on the diagonal alone, which is kept per
+//! step record; the whole term of a step is the scratch contour of its
+//! chunk. The time stepping of a mode needs the whole history of
 //! its own kernels and solution, so nothing is shared between the modes:
 //! the q points run in parallel, one chunk per thread with its own VIE2
 //! workspace and its own three convolution workspaces of the library
@@ -63,7 +66,7 @@ use std::ops::RangeInclusive;
 
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::convolution::ConvWorkspace;
-use kadanoffbaym::types::{ContourGreen, Sign};
+use kadanoffbaym::types::{Contour, ContourGreen, Sign};
 use kadanoffbaym::vie2::Vie2Workspace;
 
 use kadanoffbaym::types::MATSUBARA;
@@ -117,6 +120,24 @@ struct Tools {
 
     /// The convolution workspace of `D * Pi`.
     mixed: ConvWorkspace,
+
+    /// The scratch contour of the correlation terms `D * Pi` of a step:
+    /// their lesser component on the diagonal alone is kept.
+    scratch: ContourGreen,
+}
+
+/// A bosonic `1 x 1` contour on the grid of the solver: the scratch of a
+/// term of which the lesser component on the diagonal alone is kept.
+fn scalar_contour(ctx: &SolverContext) -> ContourGreen {
+    let block = Contour::new(
+        ctx.contour.nt,
+        ctx.contour.ntau,
+        1,
+        1,
+        ctx.contour.tmax(),
+        ctx.contour.beta,
+    );
+    ContourGreen::new(&block, Sign::Bose, Complex::ZERO)
 }
 
 /// The bosonic sets of every q point and the cell-periodic copy of the
@@ -140,18 +161,21 @@ struct Workspace {
     /// The screened propagators `g_q g_q D_q`.
     screened: GreenSet,
 
-    /// The correlation terms `D_q * Pi_q` of the interaction energy.
-    correlation: GreenSet,
+    /// The lesser component on the diagonal of the correlation terms
+    /// `D_q * Pi_q` of the interaction energy, per step record.
+    correlation: Vec<Vec<Complex>>,
 
-    /// The correlation terms `D_q * Pi_q` of the extra polarization (zero
-    /// without one).
-    extra_correlation: GreenSet,
+    /// The same of the extra polarization; empty without one.
+    extra_correlation: Vec<Vec<Complex>>,
 
     /// The workspaces of the library, one group per chunk of q points.
     tools: Vec<Tools>,
 
-    /// The step blocks of `g` in the cell-periodic gauge.
-    cell: GreenSet,
+    /// The step blocks of `g` in the cell-periodic gauge, for a basis of
+    /// several positions alone: with coincident positions
+    /// (`Core::gauge_is_identity`) the approximation reads `g` itself and
+    /// allocates no copy (V23 of the v5 plan).
+    cell: Option<GreenSet>,
 
     /// The classical propagators of the modes, one per q point, when the
     /// frequency is driven; empty otherwise.
@@ -164,7 +188,7 @@ impl Workspace {
     /// driven frequency their real-time components are the phase-space
     /// propagation by the classical propagators of the modes
     /// (`free_driven`).
-    fn new(ctx: &SolverContext, core: &Core, model: &Holstein) -> Workspace {
+    fn new(ctx: &SolverContext, core: &Core, model: &Holstein, extra: bool) -> Workspace {
         let build = || {
             GreenSet::from_fn(
                 ctx.contour,
@@ -207,8 +231,12 @@ impl Workspace {
                 forward: ConvWorkspace::new(1, 1, 1, 1),
                 backward: ConvWorkspace::new(1, 1, 1, 1),
                 mixed: ConvWorkspace::new(1, 1, 1, 1),
+                scratch: scalar_contour(ctx),
             })
             .collect();
+        // the step records of the diagonal of the correlation terms: the
+        // library steps `0..=nt`, then the Matsubara slot
+        let records = || vec![vec![Complex::ZERO; ctx.contour.nt as usize + 2]; core.nk()];
         Workspace {
             free,
             polarization: build(),
@@ -216,10 +244,10 @@ impl Workspace {
             kernel_cc: build(),
             solution: build(),
             screened: build(),
-            correlation: build(),
-            extra_correlation: build(),
+            correlation: records(),
+            extra_correlation: if extra { records() } else { Vec::new() },
             tools,
-            cell: core.cell_set(ctx.contour),
+            cell: None,
             propagators,
         }
     }
@@ -242,6 +270,7 @@ impl Workspace {
         ctx: &SolverContext,
         core: &Core,
         g: &[Vec<f64>],
+        green: &GreenSet,
         pairs: &[Pair],
         extra: Option<&[ContourGreen]>,
     ) -> Result<(), SolveError> {
@@ -258,7 +287,7 @@ impl Workspace {
             cell,
             propagators: _,
         } = self;
-        let (free, cell) = (free.as_slice(), cell.as_slice());
+        let (free, cell) = (free.as_slice(), core.cell_view(green, cell).as_slice());
         let mut blocks: Vec<_> = polarization
             .as_mut_slice()
             .iter_mut()
@@ -266,8 +295,13 @@ impl Workspace {
             .zip(kernel_cc.as_mut_slice())
             .zip(solution.as_mut_slice())
             .zip(screened.as_mut_slice())
-            .zip(correlation.as_mut_slice())
-            .zip(extra_correlation.as_mut_slice())
+            .zip(correlation.iter_mut())
+            .zip(
+                extra_correlation
+                    .iter_mut()
+                    .map(Some)
+                    .chain(std::iter::repeat_with(|| None)),
+            )
             .collect();
         let (threads, tol) = (ctx.solver.threads, ctx.solver.residual_tol);
         try_for_chunks_with(threads, &mut blocks, tools, |q0, chunk, tools| {
@@ -293,9 +327,21 @@ impl Workspace {
                 )?;
                 for tstp in tstps.clone() {
                     screen(tstp, d, g, q, wd);
-                    correlation_step(tstp, ctx, d, p, cd, &mut tools.mixed);
-                    if let Some(extra) = extra {
-                        correlation_step(tstp, ctx, d, &extra[q], xd, &mut tools.mixed);
+                    // the whole term of the step is the scratch of the
+                    // chunk; its lesser component on the diagonal is kept
+                    let i = index(tstp, cd.len());
+                    correlation_step(tstp, ctx, d, p, &mut tools.scratch, &mut tools.mixed);
+                    cd[i] = diagonal(&tools.scratch, tstp);
+                    if let (Some(extra), Some(xd)) = (extra, xd.as_deref_mut()) {
+                        correlation_step(
+                            tstp,
+                            ctx,
+                            d,
+                            &extra[q],
+                            &mut tools.scratch,
+                            &mut tools.mixed,
+                        );
+                        xd[i] = diagonal(&tools.scratch, tstp);
                     }
                 }
             }
@@ -355,11 +401,18 @@ impl KPointMigdal {
     /// `KPointHubbardHolstein` hands the Migdal part a lattice with
     /// `U != 0`).
     pub fn new(model: &Holstein, nt: i64, hstep: f64) -> KPointMigdal {
-        assert!(nt >= 1, "KPointMigdal: at least one real-time step");
         assert!(
             !model.lattice().has_v(),
             "KPointMigdal: no non-local V term"
         );
+        Self::with_bonds(model, nt, hstep)
+    }
+
+    /// The same for a lattice that may carry a non-local bond, which this
+    /// part leaves to the second Born part of `KPointHubbardHolstein`
+    /// (`2b+migdal` with bonds).
+    pub(crate) fn with_bonds(model: &Holstein, nt: i64, hstep: f64) -> KPointMigdal {
+        assert!(nt >= 1, "KPointMigdal: at least one real-time step");
         let core = Core::new(model.lattice());
         let nq = core.nk();
         let mut g: Vec<Vec<f64>> = (0..=nt)
@@ -487,17 +540,16 @@ impl KPointMigdal {
     /// of the Migdal self-energy with the screened propagator (the term
     /// of the free propagator does not conserve the energy).
     pub fn interaction_correlation_at(&self, tstp: i64) -> f64 {
+        let records = &self
+            .workspace
+            .as_ref()
+            .expect("KPointMigdal: no entry has been called")
+            .correlation;
+        let i = index(tstp, records[0].len());
         let w = self.core.weight();
-        (0..self.core.nk())
-            .map(|q| {
-                let c = self
-                    .workspace
-                    .as_ref()
-                    .expect("KPointMigdal: no entry has been called")
-                    .correlation
-                    .get(KPointIdx(q), 0);
-                (Complex::new(0.0, 1.0) * diagonal(c, tstp)).re
-            })
+        records
+            .iter()
+            .map(|c| (Complex::new(0.0, 1.0) * c[i]).re)
             .sum::<f64>()
             * w
     }
@@ -508,17 +560,19 @@ impl KPointMigdal {
     /// interaction energy that the `e_ep` column carries through the total
     /// polarization; zero without an extra polarization.
     pub fn extra_correlation_at(&self, tstp: i64) -> f64 {
+        let records = &self
+            .workspace
+            .as_ref()
+            .expect("KPointMigdal: no entry has been called")
+            .extra_correlation;
+        if records.is_empty() {
+            return 0.0;
+        }
+        let i = index(tstp, records[0].len());
         let w = self.core.weight();
-        (0..self.core.nk())
-            .map(|q| {
-                let c = self
-                    .workspace
-                    .as_ref()
-                    .expect("KPointMigdal: no entry has been called")
-                    .extra_correlation
-                    .get(KPointIdx(q), 0);
-                (Complex::new(0.0, 1.0) * diagonal(c, tstp)).re
-            })
+        records
+            .iter()
+            .map(|c| (Complex::new(0.0, 1.0) * c[i]).re)
             .sum::<f64>()
             * w
     }
@@ -542,7 +596,12 @@ impl KPointMigdal {
     ) -> Result<(), SolveError> {
         check_layout(&self.core, g, "KPointMigdal");
         if self.workspace.is_none() {
-            self.workspace = Some(Workspace::new(ctx, &self.core, &self.model));
+            self.workspace = Some(Workspace::new(
+                ctx,
+                &self.core,
+                &self.model,
+                extra.is_some(),
+            ));
         }
         if stage == Solve::Matsubara {
             self.n0 = cell_particle_number(MATSUBARA, self.core.lattice(), g);
@@ -573,8 +632,8 @@ impl KPointMigdal {
         let g0 = model.g_initial(0);
         // the sources of the steps of the entry first: the start-up rows of
         // the displacement read the sources up to the order of the solver
+        core.fill_cell_steps(tstps.clone(), threads, g, &mut ws.cell, ctx.contour);
         for tstp in tstps.clone() {
-            core.cell_periodic_step(tstp, threads, g, &mut ws.cell);
             if tstp != MATSUBARA {
                 let gt = model.g_at(0, tstp as f64 * h);
                 let n = cell_particle_number(tstp, core.lattice(), g);
@@ -603,9 +662,11 @@ impl KPointMigdal {
             ctx,
             core,
             couplings,
+            g,
             polarization,
             extra.map(GreenSet::as_slice),
         )?;
+        let cell = core.cell_view(g, &ws.cell);
         for tstp in tstps {
             // the self-energy in the cell-periodic gauge into the scratch,
             // the scratch back into the gauge of the solver, then added to
@@ -616,7 +677,7 @@ impl KPointMigdal {
                 core,
                 threads,
                 contraction,
-                &ws.cell,
+                cell,
                 &ws.screened,
                 scratch,
                 false,
@@ -1281,7 +1342,7 @@ mod tests {
         };
         let m = model(4, Coupling::constant(0.3), 1.2);
         let core = Core::new(m.lattice());
-        let mut ws = Workspace::new(&ctx, &core, &m);
+        let mut ws = Workspace::new(&ctx, &core, &m, false);
         let mut state = 7u64;
         for p in ws.polarization.iter_mut() {
             randomize(p, &mut state, 0.02);
@@ -1291,6 +1352,7 @@ mod tests {
             forward: ConvWorkspace::new(1, 1, 1, 1),
             backward: ConvWorkspace::new(1, 1, 1, 1),
             mixed: ConvWorkspace::new(1, 1, 1, 1),
+            scratch: scalar_contour(&ctx),
         };
         let (mut worst, mut residual) = (0.0f64, 0.0f64);
         for q in 0..4 {
@@ -1421,15 +1483,15 @@ mod tests {
                 convolution(&mut c1, d0, d0, None, p, p, &integ, 5.0, 0.1);
                 convolution(&mut c2, p, p, None, d0, d0, &integ, 5.0, 0.1);
                 // the correlation term against the convolutions `D * Pi`
-                // and `D0 * Pi`
-                let (d, cd) = (
-                    ws.solution.get(KPointIdx(q), 0),
-                    ws.correlation.get(KPointIdx(q), 0),
-                );
+                // and `D0 * Pi`, on the diagonal it keeps
+                let (d, cd) = (ws.solution.get(KPointIdx(q), 0), &ws.correlation[q]);
                 let mut c3 = ContourGreen::new(&contour, Sign::Bose, Complex::ZERO);
                 convolution(&mut c3, d, d, None, p, p, &integ, 5.0, 0.1);
-                worst = worst.max(distance(cd, &c3));
-                bare = bare.max(distance(cd, &c1));
+                for tstp in MATSUBARA..=nt {
+                    let i = index(tstp, cd.len());
+                    worst = worst.max((cd[i] - diagonal(&c3, tstp)).abs());
+                    bare = bare.max((cd[i] - diagonal(&c1, tstp)).abs());
+                }
                 for c in [&mut c1, &mut c2] {
                     for z in c
                         .mat
@@ -1497,6 +1559,7 @@ mod tests {
                 forward: ConvWorkspace::new(1, 1, 1, 1),
                 backward: ConvWorkspace::new(1, 1, 1, 1),
                 mixed: ConvWorkspace::new(1, 1, 1, 1),
+                scratch: scalar_contour(&ctx),
             };
             let (mut f, mut fcc, mut d) = (new(), new(), new());
             for tstp in MATSUBARA..=6 {

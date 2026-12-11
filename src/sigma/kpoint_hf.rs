@@ -20,6 +20,8 @@
 //! `k * 2 + spin`, and so is the index of the blocks `Core` returns.
 //!
 
+use std::ops::RangeInclusive;
+
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::linalg::DenseMat;
 
@@ -162,6 +164,49 @@ impl Core {
                 }
             }
         });
+    }
+
+    /// Whether the cell-periodic gauge is the identity: every site of
+    /// the basis at the position of the first one, so the phase of every
+    /// k point is `1`.
+    pub(crate) fn gauge_is_identity(&self) -> bool {
+        let tau = self.lattice.basis();
+        tau.iter().all(|t| t == &tau[0])
+    }
+
+    /// Writes the steps `tstps` of `g` into the cell-periodic copy `cell`
+    /// of an approximation, allocated when it is absent; nothing is
+    /// written when the gauge is the identity, where the approximation
+    /// reads `g` itself through `cell_view` (V23 of the v5 plan: no copy
+    /// is allocated then).
+    pub(crate) fn fill_cell_steps(
+        &self,
+        tstps: RangeInclusive<i64>,
+        threads: usize,
+        g: &GreenSet,
+        cell: &mut Option<GreenSet>,
+        contour: &Contour,
+    ) {
+        if !self.gauge_is_identity() {
+            let cell = cell.get_or_insert_with(|| self.cell_set(contour));
+            for tstp in tstps {
+                self.cell_periodic_step(tstp, threads, g, cell);
+            }
+        }
+    }
+
+    /// The steps of `g` in the cell-periodic gauge: `g` itself when the
+    /// gauge is the identity, the copy of the approximation otherwise.
+    pub(crate) fn cell_view<'a>(
+        &self,
+        g: &'a GreenSet,
+        cell: &'a Option<GreenSet>,
+    ) -> &'a GreenSet {
+        if self.gauge_is_identity() {
+            g
+        } else {
+            cell.as_ref().expect("the cell-periodic copy is allocated")
+        }
     }
 
     /// Scales the step `tstp` of every block of `sigma` by the inverse

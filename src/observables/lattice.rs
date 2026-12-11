@@ -63,6 +63,17 @@ pub fn cell_particle_number(tstp: i64, lattice: &Lattice, g: &GreenSet) -> f64 {
         * lattice.weight()
 }
 
+/// The total spin per cell of a lattice, `S^z = (N_up - N_down) / 2`
+/// with `N_sigma = sum_k w_k Tr rho_{k sigma}` (`docs/theory/lattice.md`,
+/// section 10).
+pub fn cell_spin(tstp: i64, lattice: &Lattice, g: &GreenSet) -> f64 {
+    (0..lattice.nk())
+        .map(|k| occupation(tstp, g, k, 0) - occupation(tstp, g, k, 1))
+        .sum::<f64>()
+        * lattice.weight()
+        / 2.0
+}
+
 /// The real-space density matrix of the spin `spin` of a cell,
 /// `rho^loc_sigma = sum_k w_k rho_{k sigma}`, an `n_so x n_so` block.
 pub fn local_density_matrix(tstp: i64, lattice: &Lattice, g: &GreenSet, spin: usize) -> DenseMat {

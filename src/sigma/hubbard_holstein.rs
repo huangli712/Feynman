@@ -33,9 +33,11 @@
 //! `g = 0` leaves the second Born approximation alone
 //! (`KPointSecondBorn`) and `U = 0` leaves the Migdal approximation alone
 //! (`KPointMigdal`); the cross diagram vanishes at `U = 0` and at `g = 0`. A
-//! lattice with a non-local `V` term is rejected by the configuration and
-//! by `new` (the Migdal part has no `V`); the second Born part takes
-//! bonds.
+//! lattice with a non-local `V` term is taken by `2b+migdal` (the second
+//! Born part takes the bonds, the Migdal part has no `V`; V21 of the v5
+//! plan) and rejected for `2b+migdal+cross` by the configuration and by
+//! `with_cross` (the cross diagram leaves out the exchange term of a
+//! bond).
 //!
 
 use std::ops::RangeInclusive;
@@ -86,28 +88,31 @@ pub struct KPointHubbardHolstein {
 
 impl KPointHubbardHolstein {
     /// The approximation for `model` on a grid with `nt` real-time steps
-    /// of `hstep`; panics when the lattice carries a non-local bond (the
-    /// configuration rejects it before).
+    /// of `hstep`: the second Born part takes the non-local bonds of the
+    /// lattice (`docs/theory/lattice.md`, section 5), the Migdal part no
+    /// electron-electron interaction at all.
     pub fn new(model: &Holstein, nt: i64, hstep: f64) -> KPointHubbardHolstein {
         assert!(
             nt >= 1,
             "KPointHubbardHolstein: at least one real-time step"
         );
-        assert!(
-            !model.lattice().has_v(),
-            "KPointHubbardHolstein: the Migdal part takes the on-site U alone, no non-local V term"
-        );
         KPointHubbardHolstein {
             born: KPointSecondBorn::new(model.lattice(), nt, hstep),
-            migdal: KPointMigdal::new(model, nt, hstep),
+            migdal: KPointMigdal::with_bonds(model, nt, hstep),
             sigma_born: None,
             cross: None,
         }
     }
 
     /// The approximation with the cross diagram of the order `U g^2`
-    /// added to the Migdal part (`docs/theory/migdal.md`, section 4).
+    /// added to the Migdal part (`docs/theory/migdal.md`, section 4.1);
+    /// panics when the lattice carries a non-local bond, which the cross
+    /// diagram does not take (the configuration rejects it before).
     pub fn with_cross(model: &Holstein, nt: i64, hstep: f64) -> KPointHubbardHolstein {
+        assert!(
+            !model.lattice().has_v(),
+            "KPointHubbardHolstein::with_cross: the cross diagram takes the on-site U alone, no non-local V term"
+        );
         let mut hh = KPointHubbardHolstein::new(model, nt, hstep);
         hh.cross = Some(Cross::new(model, nt, hstep));
         hh

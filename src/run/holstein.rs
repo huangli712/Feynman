@@ -31,7 +31,7 @@ use crate::run::observables::ObservableInput;
 use crate::sigma::{KPointHubbardHolstein, KPointMigdal, SelfEnergy};
 
 use crate::observables::{
-    cell_particle_number, current_peierls, current_plain, drift, drift_from, occupation,
+    cell_particle_number, cell_spin, current_peierls, current_plain, drift, drift_from, occupation,
 };
 use crate::observables::{
     interaction_energy, mode_energy_driven, momentum_fluctuation, phonon_energy, phonon_number,
@@ -346,6 +346,10 @@ pub(super) fn run(
     let norm = if n_m > 0.0 { n_m } else { 1.0 };
     let n: Vec<f64> = series.iter().map(|s| s[0]).collect();
     let etot: Vec<f64> = series.iter().map(total).collect();
+    // `S^z` per cell on the library steps
+    let sz: Vec<f64> = (0..=nt)
+        .map(|tstp| cell_spin(tstp, &grid.lattice, &g))
+        .collect();
     let currents: Vec<Vec<f64>> = (0..=nt)
         .map(|tstp| {
             vec![
@@ -435,7 +439,16 @@ pub(super) fn run(
             phonons: Some(part.migdal()),
             a_field: &grid.a_field,
             e_pot: &e_pot,
-            uniform_u: &|_| None,
+            // the total double occupancy of the Hubbard column, from the
+            // uniform on-site `U` alone: `None` otherwise, and for a
+            // Holstein run, whose potential energy is zero
+            uniform_u: &|t| {
+                if hubbard {
+                    grid.lattice.uniform_hubbard_u(t)
+                } else {
+                    None
+                }
+            },
             approximation: match &part {
                 Part::Migdal(migdal) => migdal.as_ref(),
                 Part::HubbardHolstein(hubbard_holstein) => hubbard_holstein.as_ref(),
@@ -497,6 +510,7 @@ pub(super) fn run(
         n_initial: n[0],
         drift_n,
         drift_e: drift(&etot, 0, norm),
+        drift_sz: drift(&sz, 0, norm),
         fdt_failed,
         drude_estimates,
         probe_solves,

@@ -66,7 +66,7 @@ use std::ops::RangeInclusive;
 
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::convolution::ConvWorkspace;
-use kadanoffbaym::types::{ContourGreen, Sign, TimeFunction};
+use kadanoffbaym::types::{Contour, ContourGreen, Sign, TimeFunction};
 
 use kadanoffbaym::types::MATSUBARA;
 
@@ -98,7 +98,9 @@ struct SpinSets {
 
     /// The Matsubara component of `mirror` scaled by the initial `U` on
     /// the rows, `U^{M} P_{-q}`: the operand of the Matsubara
-    /// polarization convolution.
+    /// polarization convolution. It is written on the Matsubara entry
+    /// alone, so it lives on a contour of one real-time step (V23 of the
+    /// v5 plan).
     scaled: GreenSet,
 
     /// The polarization convolutions `P^{-s}_{-q} * U * P^s_{-q}` of
@@ -135,8 +137,11 @@ struct Workspace {
     /// The workspaces of the library, one group per chunk of q points.
     tools: Vec<Tools>,
 
-    /// The step blocks of `g` in the cell-periodic gauge.
-    cell: GreenSet,
+    /// The step blocks of `g` in the cell-periodic gauge, for a basis of
+    /// several positions alone: with coincident positions
+    /// (`Core::gauge_is_identity`) the approximation reads `g` itself and
+    /// allocates no copy (V23 of the v5 plan).
+    cell: Option<GreenSet>,
 
     /// The cross polarizations `Pi^{cross}_q`, one scalar per q point.
     mixed: GreenSet,
@@ -153,10 +158,25 @@ impl Workspace {
                 |c, _, _| ContourGreen::new(c, Sign::Bose, Complex::ZERO),
             )
         };
+        // the scaled Matsubara operand on a contour of one real-time step:
+        // only its Matsubara component is ever written or read
+        let mat_only = Contour::new(
+            1,
+            ctx.contour.ntau,
+            s as i64,
+            s as i64,
+            ctx.contour.tmax(),
+            ctx.contour.beta,
+        );
         let sets = || SpinSets {
             bubble: build(s),
             mirror: build(s),
-            scaled: build(s),
+            scaled: GreenSet::from_fn(
+                &mat_only,
+                SpinLayout::Bosonic { n_orb: s },
+                core.nk(),
+                |c, _, _| ContourGreen::new(c, Sign::Bose, Complex::ZERO),
+            ),
             forward: build(s),
             backward: build(s),
             combined: build(s),
@@ -171,7 +191,7 @@ impl Workspace {
             spins: [sets(), sets()],
             screened: build(s),
             tools,
-            cell: core.cell_set(ctx.contour),
+            cell: None,
             mixed: build(1),
         }
     }
@@ -554,9 +574,7 @@ impl Cross {
         } = self;
         let ws = self.workspace.as_mut().expect("the workspace is allocated");
         let (s, threads) = (core.lattice().n_site_orbitals(), ctx.solver.threads);
-        for tstp in tstps.clone() {
-            core.cell_periodic_step(tstp, threads, g, &mut ws.cell);
-        }
+        core.fill_cell_steps(tstps.clone(), threads, g, &mut ws.cell, ctx.contour);
         let Workspace {
             spins,
             screened,
@@ -564,6 +582,7 @@ impl Cross {
             cell,
             mixed,
         } = ws;
+        let cell = core.cell_view(g, cell);
         let cell = cell.as_slice();
         let mut blocks = Workspace::blocks(spins, screened, mixed);
         for_chunks_with(threads, &mut blocks, tools, |q0, chunk, tools| {
@@ -686,7 +705,7 @@ impl Cross {
             }
         });
         drop(blocks);
-        let cell = &ws.cell;
+        let cell = core.cell_view(g, &ws.cell);
         for tstp in tstps.clone() {
             for (spin_of, set) in ws.spins.iter().enumerate() {
                 contract(

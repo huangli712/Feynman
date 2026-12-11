@@ -37,7 +37,7 @@ use crate::greens::{GreenSet, KPointIdx, SpinLayout};
 use crate::model::{Cluster, Lattice};
 use crate::observables::{ProbedKernel, Spectrum, WindowShape};
 use crate::run::{DrudeEstimate, RunError};
-use crate::sigma::{AuxChannel, KPointMigdal, SelfEnergy};
+use crate::sigma::{AuxChannel, AuxQuantity, KPointMigdal, SelfEnergy};
 
 use crate::greens::{SPIN, cluster_index};
 
@@ -229,6 +229,7 @@ fn write_one(
         ObservableKind::TrPes => tr_pes_file_rows(input, spec)?,
         ObservableKind::MatsubaraSpectrum => matsubara_spectrum_file_rows(input, spec)?,
         ObservableKind::TwoParticle => two_particle_file_rows(input, spec)?,
+        ObservableKind::EqualTime => equal_time_file_rows(input, spec)?,
         ObservableKind::DosTime => dos_t_file_rows(input, parameters(spec)?)?,
         ObservableKind::PhononOccupation => phonon_occupation_file_rows(input)?,
         ObservableKind::PhononFluctuation => phonon_fluctuation_file_rows(input)?,
@@ -449,6 +450,111 @@ fn two_particle_file_rows(
     if blocks == 0 {
         return Err(RunError::Observable(
             "`two_particle`: the approximation keeps no block of the selection".to_string(),
+        ));
+    }
+    Ok((header, rows))
+}
+
+/// The rows of `equal_time.txt` (V20 of the v5 plan;
+/// `docs/theory/spectrum.md`, section 7): the lesser component of the
+/// auxiliary two-time blocks of the approximation (`SelfEnergy::auxiliaries`)
+/// on the equal-time diagonal, at every step of the run, for the quantity
+/// `chi` and the channels and the q points of the selection: `# t quantity
+/// channel i j re im` for a cluster, `# t quantity channel q spin i j re
+/// im` for the electronic blocks of a lattice-type model and `# t quantity
+/// q re im` for the phonon polarization of the phonon tables; the columns
+/// are those of `two_particle.txt` without its frequency, in the codes of
+/// `AuxQuantity::code` and `AuxChannel::code`. The steps come first, then
+/// the blocks in the order the approximation lists them, then the
+/// elements of a block: the diagonal ones unless `elements` selects them.
+fn equal_time_file_rows(
+    input: &ObservableInput,
+    spec: &ObservableSpec,
+) -> Result<(Vec<&'static str>, Vec<Vec<f64>>), RunError> {
+    let Some(tp) = &spec.equal_time else {
+        return Err(RunError::Observable(
+            "`equal_time` needs its selection".to_string(),
+        ));
+    };
+    let phonons = input.phonons.is_some();
+    let (header, width) = match (input.lattice.is_none(), phonons) {
+        // the electronic blocks of a lattice-type model
+        (false, false) => (
+            vec![
+                "t", "quantity", "channel", "q", "spin", "i", "j", "re", "im",
+            ],
+            9,
+        ),
+        // the phonon polarization
+        (false, true) => (vec!["t", "quantity", "q", "re", "im"], 5),
+        // a cluster
+        (true, _) => (vec!["t", "quantity", "channel", "i", "j", "re", "im"], 7),
+    };
+    let mut rows: Vec<Vec<f64>> = Vec::new();
+    let mut blocks = 0usize;
+    for auxiliary in input.approximation.auxiliaries() {
+        // the quantity `chi` alone
+        if auxiliary.quantity != AuxQuantity::Chi {
+            continue;
+        }
+        let channel = match auxiliary.channel {
+            Some(c) => tp.channels.contains(&c),
+            // a phonon mode: the selection names no channel
+            None => tp.channels.is_empty(),
+        };
+        let q = auxiliary
+            .q
+            .is_none_or(|q| tp.qs.is_empty() || tp.qs.contains(&q));
+        if !(channel && q) {
+            continue;
+        }
+        blocks += 1;
+        let gb = auxiliary.green;
+        let d = gb.size1;
+        if let Some(&(i, j)) = tp.elements.iter().find(|&&(i, j)| i >= d || j >= d) {
+            let of_channel = auxiliary
+                .channel
+                .map_or(String::new(), |c| format!(" of the `{}` channel", c.name()));
+            return Err(RunError::Observable(format!(
+                "`equal_time`: the element ({i}, {j}) is outside the {d} x {d} block of `{}`{of_channel}",
+                auxiliary.quantity.name()
+            )));
+        }
+        let elements: Vec<(usize, usize)> = if tp.elements.is_empty() {
+            (0..d).map(|a| (a, a)).collect()
+        } else {
+            tp.elements.clone()
+        };
+        // the steps of the real axis; the Matsubara slot has no row
+        for t in 0..=input.nt {
+            let time = t as f64 * input.dt;
+            // the stored block of the lesser component at the equal times
+            let block = gb.less.block(gb.less.idx(t, t));
+            for &(i, j) in &elements {
+                let value = block[i * gb.size2 + j];
+                let mut row = Vec::with_capacity(width);
+                row.extend([time, AuxQuantity::Chi.code()]);
+                if !phonons {
+                    row.push(auxiliary.channel.map_or(-1.0, AuxChannel::code));
+                }
+                if input.lattice.is_some() {
+                    row.push(auxiliary.q.map_or(-1.0, |q| q as f64));
+                }
+                if !phonons && input.lattice.is_some() {
+                    row.push(auxiliary.spin.map_or(-1.0, |s| s as f64));
+                }
+                // a phonon mode is a block of one element: no `i`, `j`
+                if !phonons {
+                    row.extend([i as f64, j as f64]);
+                }
+                row.extend([value.re, value.im]);
+                rows.push(row);
+            }
+        }
+    }
+    if blocks == 0 {
+        return Err(RunError::Observable(
+            "`equal_time`: the approximation keeps no block of the selection".to_string(),
         ));
     }
     Ok((header, rows))
@@ -782,17 +888,16 @@ fn instantaneous(input: &ObservableInput, t: i64, k: usize, spin: usize, orb: us
 /// probe step: the instantaneous block of the probe step (the recorded
 /// Hartree-Fock block, the phonon field `g_0 x` included) and the Wigner
 /// transform of the retarded two-time part on the window of the
-/// sub-table, one row per spin.
+/// sub-table, one row per spin; on a cluster `# t site orb spin omega
+/// ReSigma ImSigma` for its dense block (`cluster_self_energy_rows`).
 fn self_energy_file_rows(
     input: &ObservableInput,
     spec: &ObservableSpec,
 ) -> Result<(Vec<&'static str>, Vec<Vec<f64>>), RunError> {
-    let Some(lattice) = input.lattice else {
-        return Err(RunError::Observable(
-            "`self_energy` is not defined for a cluster".to_string(),
-        ));
-    };
     let w = parameters(spec)?;
+    let Some(lattice) = input.lattice else {
+        return Ok(cluster_self_energy_rows(input, w, &spec.orbs));
+    };
     let selected: Vec<usize> = if spec.ks.is_empty() {
         (0..lattice.nk()).collect()
     } else {
@@ -854,6 +959,73 @@ fn self_energy_file_rows(
         vec!["t", "k", "orb", "spin", "omega", "ReSigma", "ImSigma"],
         rows,
     ))
+}
+
+/// The rows of `self_energy.txt` of a cluster: `# t site orb spin omega
+/// ReSigma ImSigma`, the retarded self-energy
+/// `Sigma^R (i, sigma, omega, t) = Sigma^inst_{a a} (t) + Sigma~^R_{a a} (t, omega)`
+/// with `a = 2 i + sigma` the spin-orbital of the site-orbital
+/// `i = site * orb + orb`: the diagonal element of the instantaneous
+/// block of the probe step and the Wigner transform of the diagonal
+/// element of the retarded two-time part of the dense block on the
+/// window of the sub-table, at every probe step, one row per
+/// site-orbital of the selection `orbs` (every one when empty), spin and
+/// frequency.
+fn cluster_self_energy_rows(
+    input: &ObservableInput,
+    w: &WignerSpec,
+    orbs: &[usize],
+) -> (Vec<&'static str>, Vec<Vec<f64>>) {
+    let sb = input.sigma.get(KPointIdx(0), 0);
+    let n = input.sites * input.orb;
+    let diagonal: Vec<(usize, usize)> = (0..SPIN * n).map(|a| (a, a)).collect();
+    let omegas = frequencies(w.nfft, input.dt);
+    let mut rows = Vec::new();
+    for &t in &w.t {
+        let time = t as f64 * input.dt;
+        let sigma = wigner_elements_shaped(
+            w.window_shape,
+            SPIN * n,
+            &diagonal,
+            |a, b| sb.ret.block(sb.ret.idx(a, b)),
+            t,
+            w.window,
+            w.nfft,
+            input.dt,
+        );
+        for i in 0..n {
+            if !orbs.is_empty() && !orbs.contains(&i) {
+                continue;
+            }
+            for spin in 0..SPIN {
+                let a = SPIN * i + spin;
+                // the diagonal element of the instantaneous block
+                let inst = input
+                    .sigma_h
+                    .get(t as usize)
+                    .filter(|blocks| !blocks.is_empty())
+                    .map_or(0.0, |blocks| blocks[0].get(a, a).re);
+                for (p, &omega) in omegas.iter().enumerate() {
+                    if within(omega, w.omega_max) {
+                        let value = sigma[p].get(a, a);
+                        rows.push(vec![
+                            time,
+                            (i / input.orb) as f64,
+                            (i % input.orb) as f64,
+                            spin as f64,
+                            omega,
+                            inst + value.re,
+                            value.im,
+                        ]);
+                    }
+                }
+            }
+        }
+    }
+    (
+        vec!["t", "site", "orb", "spin", "omega", "ReSigma", "ImSigma"],
+        rows,
+    )
 }
 
 /// The rows of `tr_arpes.txt`: `# t k orb omega A`, the spin-summed
@@ -927,17 +1099,17 @@ fn pes_diagonal(gb: &ContourGreen, t: i64, window: usize, nfft: usize, hstep: f6
 /// The rows of `tr_pes.txt`: `# t k orb omega I`, the spin sum of the
 /// photoemission intensity `I_oo` of the selected k points and
 /// site-orbitals at every probe step (`observables::pes_spectrum`, the
-/// probe-weighted correlation function of the lesser component).
+/// probe-weighted correlation function of the lesser component); on a
+/// cluster `# t site orb omega I` for its dense block
+/// (`cluster_pes_rows`).
 fn tr_pes_file_rows(
     input: &ObservableInput,
     spec: &ObservableSpec,
 ) -> Result<(Vec<&'static str>, Vec<Vec<f64>>), RunError> {
-    if input.lattice.is_none() {
-        return Err(RunError::Observable(
-            "`tr_pes` is not defined for a cluster".to_string(),
-        ));
-    }
     let w = parameters(spec)?;
+    if input.lattice.is_none() {
+        return Ok(cluster_pes_rows(input, w, &spec.orbs));
+    }
     let mut rows = Vec::new();
     for &t in &w.t {
         // the intensities of the selected k points and site-orbitals alone
@@ -964,6 +1136,45 @@ fn tr_pes_file_rows(
         ));
     }
     Ok((vec!["t", "k", "orb", "omega", "I"], rows))
+}
+
+/// The rows of `tr_pes.txt` of a cluster: `# t site orb omega I`, the
+/// spin sum `I_aa + I_(a+1)(a+1)` of the photoemission intensity of the
+/// dense block at the site-orbital `i = site * orb + orb` (`a = 2 i`,
+/// `pes_diagonal` on the block), within the cutoff, at every probe
+/// step: one row per site-orbital of the selection `orbs` (every one
+/// when empty) and frequency, the frequency innermost.
+fn cluster_pes_rows(
+    input: &ObservableInput,
+    w: &WignerSpec,
+    orbs: &[usize],
+) -> (Vec<&'static str>, Vec<Vec<f64>>) {
+    let mut rows = Vec::new();
+    for &t in &w.t {
+        let time = t as f64 * input.dt;
+        let s = pes_diagonal(input.g.get(KPointIdx(0), 0), t, w.window, w.nfft, input.dt);
+        for i in 0..input.sites * input.orb {
+            if !orbs.is_empty() && !orbs.contains(&i) {
+                continue;
+            }
+            let a = SPIN * i;
+            for (p, &omega) in s.omega.iter().enumerate() {
+                if within(omega, w.omega_max) {
+                    let value: f64 = (0..SPIN)
+                        .map(|sigma| s.a[p].get(a + sigma, a + sigma).re)
+                        .sum();
+                    rows.push(vec![
+                        time,
+                        (i / input.orb) as f64,
+                        (i % input.orb) as f64,
+                        omega,
+                        value,
+                    ]);
+                }
+            }
+        }
+    }
+    (vec!["t", "site", "orb", "omega", "I"], rows)
 }
 
 /// The rows of `dos_t.txt`: `# t omega A`, the trace of the spectra at
@@ -1490,11 +1701,11 @@ mod tests {
 
     use kadanoffbaym::complex::Complex;
 
-    use crate::config::{ObservableSpec, OpticalSpec, WignerSpec};
+    use crate::config::{ObservableSpec, OpticalSpec, TwoParticleSpec, WignerSpec};
     use crate::driver::SolverContext;
     use crate::greens::{HamiltonianSet, SpinLayout};
     use crate::model::{Cluster, Coupling, Term};
-    use crate::sigma::SolveError;
+    use crate::sigma::{AuxBasis, Auxiliary, SolveError};
 
     use crate::observables::{one_particle_block, total_kinetic_energy};
 
@@ -1527,6 +1738,7 @@ mod tests {
                 wigner: w,
                 pade: None,
                 two_particle: None,
+                equal_time: None,
                 optical: None,
                 ks: Vec::new(),
                 orbs: Vec::new(),
@@ -1724,26 +1936,6 @@ mod tests {
             error.to_string(),
             "observable: `phonon_fluctuation` needs the phonon propagators of a Holstein model"
         );
-        let error = write_all(
-            &dir,
-            &single(ObservableKind::SelfEnergy, Some(wigner_spec(10))),
-            &cluster,
-        )
-        .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "observable: `self_energy` is not defined for a cluster"
-        );
-        let error = write_all(
-            &dir,
-            &single(ObservableKind::TrPes, Some(wigner_spec(10))),
-            &cluster,
-        )
-        .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "observable: `tr_pes` is not defined for a cluster"
-        );
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1917,6 +2109,7 @@ mod tests {
                 wigner: Some(wigner_spec(10)),
                 pade: None,
                 two_particle: None,
+                equal_time: None,
                 optical: Some(OpticalSpec {
                     axes,
                     drude,
@@ -2037,6 +2230,7 @@ mod tests {
             wigner: None,
             pade: None,
             two_particle: None,
+            equal_time: None,
             optical: None,
             ks: Vec::new(),
             orbs: Vec::new(),
@@ -2046,6 +2240,7 @@ mod tests {
             wigner: Some(wigner_spec(10)),
             pade: None,
             two_particle: None,
+            equal_time: None,
             optical: None,
             ks: Vec::new(),
             orbs: Vec::new(),
@@ -2207,6 +2402,221 @@ mod tests {
     /// the phonon field `f_t` the two-time part vanishes, so
     /// `ReSigma = c_t + f_t` at every frequency, k point and spin and
     /// `ImSigma = 0`; the quasiparticle rows carry the same block at the
+    /// An approximation without entries that keeps the auxiliary blocks
+    /// of the tests: one per element of its lists, in their order.
+    struct WithAuxiliaries {
+        greens: Vec<ContourGreen>,
+        quantities: Vec<AuxQuantity>,
+        channels: Vec<Option<AuxChannel>>,
+        qs: Vec<Option<usize>>,
+        spins: Vec<Option<usize>>,
+    }
+
+    impl SelfEnergy for WithAuxiliaries {
+        fn name(&self) -> &'static str {
+            "auxiliaries"
+        }
+
+        fn matsubara(
+            &mut self,
+            _: &SolverContext,
+            _: &GreenSet,
+            _: &mut GreenSet,
+            _: &mut HamiltonianSet,
+        ) -> Result<(), SolveError> {
+            unreachable!("no entries")
+        }
+
+        fn start(
+            &mut self,
+            _: &SolverContext,
+            _: &GreenSet,
+            _: &mut GreenSet,
+            _: &mut HamiltonianSet,
+        ) -> Result<(), SolveError> {
+            unreachable!("no entries")
+        }
+
+        fn step(
+            &mut self,
+            _: &SolverContext,
+            _: i64,
+            _: &GreenSet,
+            _: &mut GreenSet,
+            _: &mut HamiltonianSet,
+        ) -> Result<(), SolveError> {
+            unreachable!("no entries")
+        }
+
+        fn reset(&mut self) {}
+
+        fn auxiliaries(&self) -> Vec<Auxiliary<'_>> {
+            self.greens
+                .iter()
+                .zip(self.quantities.iter())
+                .zip(self.channels.iter())
+                .zip(self.qs.iter())
+                .zip(self.spins.iter())
+                .map(|((((green, &quantity), &channel), &q), &spin)| {
+                    Auxiliary::new(quantity, channel, q, spin, AuxBasis::SpinOrbital, green)
+                })
+                .collect()
+        }
+    }
+
+    /// `n` auxiliary blocks of `2 x 2` on `nt` steps whose lesser
+    /// component on the equal-time diagonal is `(100 a + 10 i + j) + i t`
+    /// for the block `a` and the element `(i, j)`: the element is set
+    /// apart by its real part and the step by its imaginary part.
+    fn blocks_of(n: usize, nt: i64) -> Vec<ContourGreen> {
+        let contour = Contour::new(nt, 4, 2, 2, nt as f64 * 0.1, 5.0);
+        (0..n)
+            .map(|a| {
+                let mut green = ContourGreen::zeros(&contour);
+                for t in 0..=nt {
+                    for i in 0..2 {
+                        for j in 0..2 {
+                            let value = Complex::new((100 * a + 10 * i + j) as f64, t as f64);
+                            green.less.block_mut(green.less.idx(t, t))[i * 2 + j] = value;
+                        }
+                    }
+                }
+                green
+            })
+            .collect()
+    }
+
+    /// The `equal_time` selection of the channels, the q points and the
+    /// elements for the quantity `chi`.
+    fn equal_time_selection(
+        channels: Vec<AuxChannel>,
+        qs: Vec<usize>,
+        elements: Vec<(usize, usize)>,
+    ) -> ObservableSpec {
+        ObservableSpec {
+            kind: ObservableKind::EqualTime,
+            wigner: None,
+            pade: None,
+            two_particle: None,
+            equal_time: Some(TwoParticleSpec {
+                quantities: vec![AuxQuantity::Chi],
+                channels,
+                qs,
+                elements,
+            }),
+            optical: None,
+            ks: Vec::new(),
+            orbs: Vec::new(),
+        }
+    }
+
+    /// `n` blocks of the density channel of a cluster.
+    fn approximation_of(n: usize, nt: i64) -> WithAuxiliaries {
+        WithAuxiliaries {
+            greens: blocks_of(n, nt),
+            quantities: vec![AuxQuantity::Chi; n],
+            channels: vec![Some(AuxChannel::Gw); n],
+            qs: vec![None; n],
+            spins: vec![None; n],
+        }
+    }
+
+    /// V20 (c) of the v5 plan: the rows of `equal_time.txt` are the
+    /// elements of the lesser component of the auxiliary blocks on the
+    /// equal-time diagonal; the header of a cluster; the steps first,
+    /// then the blocks in the order of the approximation, then the
+    /// diagonal elements; the quantity `screened` has no row; `elements`
+    /// selects the elements; a channel the approximation does not keep
+    /// and an element outside the block are errors.
+    #[test]
+    fn equal_time_rows_are_the_elements_of_the_blocks() {
+        const NT: i64 = 3;
+        let (lattice, g, sigma) = free_ring(1, NT);
+        let mut approximation = approximation_of(3, NT);
+        // the third block is the screened interaction: no row
+        approximation.quantities[2] = AuxQuantity::Screened;
+        let spec = equal_time_selection(vec![AuxChannel::Gw], Vec::new(), Vec::new());
+        let input = ObservableInput {
+            approximation: &approximation,
+            lattice: None,
+            ..input_of(&lattice, &g, &sigma, NT)
+        };
+        let (header, rows) = equal_time_file_rows(&input, &spec).unwrap();
+        assert_eq!(header, ["t", "quantity", "channel", "i", "j", "re", "im"]);
+        assert_eq!(rows.len(), 2 * 2 * (NT + 1) as usize);
+        let mut expected = Vec::new();
+        for a in 0..2 {
+            for t in 0..=NT {
+                for i in 0..2 {
+                    expected.push(vec![
+                        t as f64 * 0.1,
+                        0.0,
+                        0.0,
+                        i as f64,
+                        i as f64,
+                        (100 * a + 11 * i) as f64,
+                        t as f64,
+                    ]);
+                }
+            }
+        }
+        assert_eq!(rows, expected);
+        // the element `(1, 0)` of the two blocks
+        let spec = equal_time_selection(vec![AuxChannel::Gw], Vec::new(), vec![(1, 0)]);
+        let (_, rows) = equal_time_file_rows(&input, &spec).unwrap();
+        assert_eq!(rows.len(), 2 * (NT + 1) as usize);
+        assert_eq!(rows[0], vec![0.0, 0.0, 0.0, 1.0, 0.0, 10.0, 0.0]);
+        assert_eq!(
+            rows[(NT + 1) as usize],
+            vec![0.0, 0.0, 0.0, 1.0, 0.0, 110.0, 0.0]
+        );
+        // a channel the approximation does not keep
+        let spec = equal_time_selection(vec![AuxChannel::Spin], Vec::new(), Vec::new());
+        let error = equal_time_file_rows(&input, &spec).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "observable: `equal_time`: the approximation keeps no block of the selection"
+        );
+        // an element outside the 2 x 2 block
+        let spec = equal_time_selection(vec![AuxChannel::Gw], Vec::new(), vec![(2, 0)]);
+        let error = equal_time_file_rows(&input, &spec).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "observable: `equal_time`: the element (2, 0) is outside the 2 x 2 block of `chi` of the `gw` channel"
+        );
+    }
+
+    /// V20 (c) of the v5 plan: the header of a lattice-type model carries
+    /// the q point and the spin; the selection of the q points keeps
+    /// their blocks.
+    #[test]
+    fn equal_time_rows_of_a_lattice() {
+        const NT: i64 = 2;
+        let (lattice, g, sigma) = free_ring(2, NT);
+        let mut approximation = approximation_of(4, NT);
+        approximation.qs = vec![Some(0), Some(1), Some(0), Some(1)];
+        approximation.spins = vec![Some(0), Some(0), Some(1), Some(1)];
+        let spec = equal_time_selection(vec![AuxChannel::Gw], vec![1], Vec::new());
+        let input = ObservableInput {
+            approximation: &approximation,
+            ..input_of(&lattice, &g, &sigma, NT)
+        };
+        let (header, rows) = equal_time_file_rows(&input, &spec).unwrap();
+        assert_eq!(
+            header,
+            [
+                "t", "quantity", "channel", "q", "spin", "i", "j", "re", "im"
+            ]
+        );
+        // the blocks `q = 1` of spin 0 (`a = 1`) and of spin 1 (`a = 3`)
+        assert_eq!(rows.len(), 2 * 2 * (NT + 1) as usize);
+        assert_eq!(rows[0], vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 100.0, 0.0]);
+        assert_eq!(
+            rows[2 * (NT + 1) as usize],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 300.0, 0.0]
+        );
+    }
+
     /// peak with `Z = 1`.
     #[test]
     fn self_energy_carries_the_instantaneous_part() {
@@ -2235,6 +2645,7 @@ mod tests {
             }),
             pade: None,
             two_particle: None,
+            equal_time: None,
             optical: None,
             ks: Vec::new(),
             orbs: Vec::new(),

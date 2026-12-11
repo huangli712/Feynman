@@ -766,20 +766,51 @@ fn check_observables(
             );
             continue;
         }
+        // the total double occupancy is the potential energy over the
+        // on-site `U` alone: a bond of the Hubbard-Holstein table makes it
+        // undefined (V21 of the v5 plan lets `2b+migdal` take bonds; the
+        // run would write no file)
+        if model == Model::HubbardHolstein
+            && spec.kind == crate::config::observables::ObservableKind::DoubleOccupancyTotal
+            && lattice
+                .or(holstein.map(|h| &h.lattice))
+                .is_some_and(|l| !l.v.is_empty())
+        {
+            report(
+                format!("observables.list.{n}"),
+                line_of("list"),
+                "not defined with a non-local V term: the total double occupancy is the potential energy over the on-site U alone".to_string(),
+                diags,
+            );
+            continue;
+        }
         let sub_line = |key: &str| {
             table
                 .and_then(|t| t.entry(name))
                 .and_then(|e| e.value.as_table())
                 .map_or(0, |s| s.line_of(key))
         };
-        for (i, &k) in spec.ks.iter().enumerate() {
-            if k >= nk {
+        if matches!(model, Model::Cluster | Model::Kanamori) {
+            // `k` selects the k points of a lattice-type model: a cluster
+            // table has none (V20 of the v5 plan)
+            if !spec.ks.is_empty() {
                 report(
-                    format!("observables.{name}.k.{i}"),
+                    format!("observables.{name}.k"),
                     sub_line("k"),
-                    format!("k point {k} out of range: the model has {nk} k point(s)"),
+                    "a cluster has no k points".to_string(),
                     diags,
                 );
+            }
+        } else {
+            for (i, &k) in spec.ks.iter().enumerate() {
+                if k >= nk {
+                    report(
+                        format!("observables.{name}.k.{i}"),
+                        sub_line("k"),
+                        format!("k point {k} out of range: the model has {nk} k point(s)"),
+                        diags,
+                    );
+                }
             }
         }
         for (i, &orb) in spec.orbs.iter().enumerate() {
@@ -794,9 +825,16 @@ fn check_observables(
                 );
             }
         }
-        // the selection of the two-particle quantities: the channels the
-        // approximation keeps (V6e of the v4 plan)
-        if let Some(tp) = &spec.two_particle {
+        // the selection of the two-particle quantities and of the
+        // equal-time correlations: the channels the approximation keeps
+        // (V6e of the v4 plan, V20 of the v5 plan)
+        for (selection, label) in [
+            (&spec.two_particle, "two_particle"),
+            (&spec.equal_time, "equal_time"),
+        ] {
+            let Some(tp) = selection else {
+                continue;
+            };
             let name = approximation.unwrap_or_default();
             match auxiliary_channels(model, approximation) {
                 None => report(
@@ -806,7 +844,7 @@ fn check_observables(
                     diags,
                 ),
                 Some(kept) => {
-                    check_two_particle(tp, model, name, kept, nk, &sub_line, &report, diags)
+                    check_two_particle(tp, label, model, name, kept, nk, &sub_line, &report, diags)
                 }
             }
         }
@@ -998,7 +1036,7 @@ fn check_response(
 /// Checks the approximation of the model table against the interaction it
 /// is defined for, on the merged configuration. The approximations that
 /// take the on-site `U` alone (the momentum-space TOA and FLEX; the
-/// cluster FLEX and TOA; the second Born of Hubbard-Holstein) reject a
+/// cluster FLEX and TOA; the cross diagram of Hubbard-Holstein) reject a
 /// non-local `V` bond, as their constructors do: the criterion is the one
 /// of `has_v`, the list of bonds after the merge is not empty, a bond of
 /// value zero included. The momentum-space second Born, TPP and TPH take
@@ -1064,7 +1102,9 @@ fn auxiliary_channels(model: Model, approximation: Option<&str>) -> Option<&'sta
     }
 }
 
-/// Checks the selection of `two_particle` (V6e of the v4 plan): the
+/// Checks the selection of `two_particle` (V6e of the v4 plan) and of
+/// `equal_time` (V20 of the v5 plan: the observable `label`, whose
+/// quantity is `chi` alone): the
 /// approximation `name` must keep the selected channels (`kept`), an
 /// electronic table needs the channel, the phonon polarization has neither
 /// a screened part, a channel nor elements, a cluster has no q points and
@@ -1072,6 +1112,7 @@ fn auxiliary_channels(model: Model, approximation: Option<&str>) -> Option<&'sta
 #[allow(clippy::too_many_arguments)]
 fn check_two_particle(
     tp: &TwoParticleSpec,
+    label: &str,
     model: Model,
     name: &str,
     kept: &[AuxChannel],
@@ -1084,9 +1125,17 @@ fn check_two_particle(
     for (i, quantity) in tp.quantities.iter().enumerate() {
         if phonons && *quantity != AuxQuantity::Chi {
             report(
-                format!("observables.two_particle.quantity.{i}"),
+                format!("observables.{label}.quantity.{i}"),
                 line_of("quantity"),
                 "`screened` is not defined for the phonon polarization".to_string(),
+                diags,
+            );
+        } else if label == "equal_time" && *quantity != AuxQuantity::Chi {
+            report(
+                format!("observables.{label}.quantity.{i}"),
+                line_of("quantity"),
+                "`equal_time` writes `chi` alone: `screened` is not a correlation function"
+                    .to_string(),
                 diags,
             );
         }
@@ -1094,7 +1143,7 @@ fn check_two_particle(
     if phonons {
         if !tp.channels.is_empty() {
             report(
-                "observables.two_particle.channel".to_string(),
+                format!("observables.{label}.channel"),
                 line_of("channel"),
                 "the phonon polarization has no channel".to_string(),
                 diags,
@@ -1102,7 +1151,7 @@ fn check_two_particle(
         }
         if !tp.elements.is_empty() {
             report(
-                "observables.two_particle.elements".to_string(),
+                format!("observables.{label}.elements"),
                 line_of("elements"),
                 "a phonon mode is a scalar, its element (0, 0) alone".to_string(),
                 diags,
@@ -1110,14 +1159,14 @@ fn check_two_particle(
         }
     } else if tp.channels.is_empty() {
         diags.push(Diag::nowhere(
-            "observables.two_particle.channel",
+            &format!("observables.{label}.channel"),
             "missing required key",
         ));
     }
     for (i, channel) in tp.channels.iter().enumerate() {
         if !kept.contains(channel) {
             report(
-                format!("observables.two_particle.channel.{i}"),
+                format!("observables.{label}.channel.{i}"),
                 line_of("channel"),
                 format!(
                     "the `{name}` approximation of the {} table keeps no `{}` channel",
@@ -1140,7 +1189,7 @@ fn check_two_particle(
         && let Some(i) = tp.channels.iter().position(|c| *c == AuxChannel::Gw)
     {
         report(
-            format!("observables.two_particle.channel.{i}"),
+            format!("observables.{label}.channel.{i}"),
             line_of("channel"),
             "`chi` of a lattice has the channels `charge` and `spin` alone; `gw` selects the screened interaction".to_string(),
             diags,
@@ -1148,7 +1197,7 @@ fn check_two_particle(
     }
     if matches!(model, Model::Cluster | Model::Kanamori) && !tp.qs.is_empty() {
         report(
-            "observables.two_particle.q".to_string(),
+            format!("observables.{label}.q"),
             line_of("q"),
             "a cluster has no q points".to_string(),
             diags,
@@ -1157,7 +1206,7 @@ fn check_two_particle(
     for (i, &q) in tp.qs.iter().enumerate() {
         if q >= nk {
             report(
-                format!("observables.two_particle.q.{i}"),
+                format!("observables.{label}.q.{i}"),
                 line_of("q"),
                 format!("q point {q} out of range: the model has {nk} q point(s)"),
                 diags,
@@ -1301,13 +1350,13 @@ fn check_approximation(
             );
         }
     }
-    if model == Model::HubbardHolstein && has_v(&spec.lattice) {
+    if model == Model::HubbardHolstein
+        && has_v(&spec.lattice)
+        && spec.lattice.approximation == "2b+migdal+cross"
+    {
         report(
             "v",
-            format!(
-                "approximation \"{}\" takes the on-site U alone: the table has a non-local V term",
-                spec.lattice.approximation
-            ),
+            "approximation \"2b+migdal+cross\" takes the on-site U alone: the cross diagram leaves out the exchange term of a non-local V term (2b+migdal takes it)".to_string(),
             diags,
         );
     }
@@ -2440,14 +2489,33 @@ mod tests {
             let config = resolve_as(&cluster_text(approx, pair_bond), Model::Cluster).unwrap();
             assert_eq!(config.approximation(), approx);
         }
+        // `2b+migdal` takes the bonds, `2b+migdal+cross` does not (V21 of
+        // the v5 plan: the cross diagram leaves out their exchange term)
         let text =
             format!("[hubbard-holstein]\nnk = [2]\nu = [1.0]\n{bond}g = 0.3\n{SOLVER_TABLE}");
+        let config = resolve_as(&text, Model::HubbardHolstein).unwrap();
+        assert_eq!(config.approximation(), "2b+migdal");
+        let text = format!(
+            "[hubbard-holstein]\napproximation = \"2b+migdal+cross\"\nnk = [2]\nu = [1.0]\n{bond}g = 0.3\n{SOLVER_TABLE}"
+        );
         let diags = resolve_as(&text, Model::HubbardHolstein).unwrap_err();
         assert_eq!(diags.len(), 1, "{diags:?}");
         assert!(
             diags[0].path == "hubbard-holstein.v"
-                && diags[0].line == Some(4)
-                && diags[0].message.contains("2b+migdal"),
+                && diags[0].line == Some(5)
+                && diags[0].message.contains("2b+migdal+cross")
+                && diags[0].message.contains("exchange term"),
+            "{diags:?}"
+        );
+        // with a bond the total double occupancy is not defined: the run
+        // would write no file (V21 of the v5 plan)
+        let text = format!(
+            "[hubbard-holstein]\nnk = [2]\nu = [1.0]\n{bond}g = 0.3\n[observables]\nlist = [\"double_occupancy_total\"]\n{SOLVER_TABLE}"
+        );
+        let diags = resolve_as(&text, Model::HubbardHolstein).unwrap_err();
+        assert!(
+            diags.iter().any(|d| d.path == "observables.list.0"
+                && d.message.contains("not defined with a non-local V term")),
             "{diags:?}"
         );
         let text = format!("[holstein]\nnk = [2]\nu = [1.0]\ng = 0.3\n{SOLVER_TABLE}");

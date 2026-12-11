@@ -79,6 +79,14 @@ pub struct RunReport {
     /// field.
     pub drift_e: f64,
 
+    /// `|dS^z|/N` over `[0, tmax]`: the largest deviation of the total
+    /// spin `S^z = (N_up - N_down) / 2` (per cell for a lattice) from its
+    /// value at `t = 0`, per particle, with the normalization of
+    /// `drift_e`; `N_up` and `N_down` are conserved under every drive and
+    /// every field of the tables, so the line is a residual of the solve
+    /// in a driven run as well (`docs/theory/lattice.md`, section 10).
+    pub drift_sz: f64,
+
     /// The probe steps of the FDT whose fit has no solution: they have no
     /// row of `fdt.txt`, empty when the FDT is not requested or every
     /// probe step succeeded; `fdt.txt` is not written when every probe
@@ -114,6 +122,7 @@ impl Display for RunReport {
         writeln!(f, "run.n_initial = {}", fmt_g17(self.n_initial))?;
         writeln!(f, "run.drift_n = {}", fmt_g17(self.drift_n))?;
         writeln!(f, "run.drift_e = {}", fmt_g17(self.drift_e))?;
+        writeln!(f, "run.drift_sz = {}", fmt_g17(self.drift_sz))?;
         if !self.fdt_failed.is_empty() {
             let steps: Vec<String> = self.fdt_failed.iter().map(i64::to_string).collect();
             writeln!(f, "run.fdt_failed = {}", steps.join(" "))?;

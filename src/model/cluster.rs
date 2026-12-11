@@ -199,8 +199,9 @@ pub struct Cluster {
     /// Non-local density-density bonds `(i, j, V_ij(t))`, `i < j`.
     v: Vec<(usize, usize, Coupling)>,
 
-    /// The Kanamori spin-flip and pair-hopping couplings `J_i(t)`, per
-    /// site-orbital; zero unless `with_kanamori` sets them.
+    /// The Kanamori spin-flip couplings `J_i(t)`, per site-orbital (the
+    /// pair hopping takes them too while `J'` equals `J`); zero unless
+    /// `with_kanamori` sets them.
     j: Vec<Coupling>,
 
     /// The Kanamori inter-orbital couplings `U'_i(t)`, per site-orbital;
@@ -214,6 +215,15 @@ pub struct Cluster {
 
     /// The Kanamori `J` of listed pairs of orbitals of a site.
     j_pair: Vec<(usize, usize, f64)>,
+
+    /// The Kanamori pair-hopping couplings `J'_i(t)`, per site-orbital:
+    /// equal to `j` by default (`with_kanamori`), apart from it with
+    /// `with_pair_hopping`.
+    jp: Vec<Coupling>,
+
+    /// The Kanamori `J'` of listed pairs of orbitals of a site; a pair
+    /// listed in `j_pair` alone takes that `J` as its `J'`.
+    jp_pair: Vec<(usize, usize, f64)>,
 
     /// The Zeeman field `h_i(t)`, per site-orbital: spin 0 takes `- h_i`
     /// and spin 1 `+ h_i` on the diagonal; zero unless `with_zeeman` sets
@@ -269,6 +279,8 @@ impl Cluster {
             up: vec![Coupling::constant(0.0); n],
             up_pair: Vec::new(),
             j_pair: Vec::new(),
+            jp: vec![Coupling::constant(0.0); n],
+            jp_pair: Vec::new(),
             zeeman: vec![Coupling::constant(0.0); n],
             mu,
         })
@@ -328,8 +340,7 @@ impl Cluster {
         self.up[i].value(t)
     }
 
-    /// The Kanamori spin-flip and pair-hopping coupling `J_i(t)` of the
-    /// site-orbital `i`.
+    /// The Kanamori spin-flip coupling `J_i(t)` of the site-orbital `i`.
     pub fn j_at(&self, i: usize, t: f64) -> f64 {
         self.j[i].value(t)
     }
@@ -343,6 +354,18 @@ impl Cluster {
     /// The Kanamori coupling `J_i` of the initial state (`t <= 0`).
     pub fn j_initial(&self, i: usize) -> f64 {
         self.j[i].initial()
+    }
+
+    /// The Kanamori pair-hopping coupling `J'_i(t)` of the site-orbital
+    /// `i`.
+    pub fn jp_at(&self, i: usize, t: f64) -> f64 {
+        self.jp[i].value(t)
+    }
+
+    /// The Kanamori pair-hopping coupling `J'_i` of the initial state
+    /// (`t <= 0`).
+    pub fn jp_initial(&self, i: usize) -> f64 {
+        self.jp[i].initial()
     }
 
     /// The Zeeman field `h_i(t)` of the site-orbital `i`.
@@ -374,7 +397,8 @@ impl Cluster {
     }
 
     /// The cluster with the Kanamori couplings `j` and `up`, one entry
-    /// per site-orbital (`docs/theory/kanamori.md`, section 1); a
+    /// per site-orbital (`docs/theory/kanamori.md`, section 1), the pair
+    /// hopping `J'` equal to `J` (`with_pair_hopping` sets it apart); a
     /// density-density cluster carries both lists at zero.
     pub fn with_kanamori(
         mut self,
@@ -387,8 +411,44 @@ impl Cluster {
                 return Err(ClusterError::LengthMismatch { name, len, n });
             }
         }
+        self.jp = j.clone();
         self.j = j;
         self.up = up;
+        Ok(self)
+    }
+
+    /// The cluster with the pair-hopping coupling `J'` apart from the
+    /// spin-flip `J` (`docs/theory/kanamori.md`, section 1): `jp` holds
+    /// one entry per site-orbital and `jp_pair` the listed pairs
+    /// `(a, b, J')` with the rule of `with_kanamori_pairs`; a pair listed
+    /// in `j_pair` alone takes that `J` as its `J'`. Call it after
+    /// `with_kanamori`, which sets `J'` equal to `J`.
+    pub fn with_pair_hopping(
+        mut self,
+        jp: Vec<Coupling>,
+        jp_pair: Vec<(usize, usize, f64)>,
+    ) -> Result<Cluster, ClusterError> {
+        let (n, orb) = (self.n_site_orbitals(), self.n_orb);
+        if jp.len() != n {
+            return Err(ClusterError::LengthMismatch {
+                name: "jp",
+                len: jp.len(),
+                n,
+            });
+        }
+        for (k, &(a, b, _)) in jp_pair.iter().enumerate() {
+            let twice = jp_pair[..k].iter().any(|(x, y, _)| (*x, *y) == (a, b));
+            if a >= b || b >= n || a / orb != b / orb || twice {
+                return Err(ClusterError::Pair {
+                    name: "jp_pair",
+                    a,
+                    b,
+                    twice,
+                });
+            }
+        }
+        self.jp = jp;
+        self.jp_pair = jp_pair;
         Ok(self)
     }
 
@@ -439,6 +499,13 @@ impl Cluster {
     /// `None` when the pair takes the average of the two orbitals.
     pub fn j_pair(&self, a: usize, b: usize) -> Option<f64> {
         pair_value(&self.j_pair, a, b)
+    }
+
+    /// The `J'` of the pair of site-orbitals `a < b` of a site: the
+    /// listed `J'`, else the listed `J` of the pair; `None` when the pair
+    /// takes the averages of the two orbitals.
+    pub fn jp_pair(&self, a: usize, b: usize) -> Option<f64> {
+        pair_value(&self.jp_pair, a, b).or_else(|| pair_value(&self.j_pair, a, b))
     }
 
     /// The cluster with the key vectors `D_ij` of the hoppings, one per
@@ -543,18 +610,21 @@ impl Cluster {
     }
 
     /// Whether the cluster carries a Kanamori coupling: at least two
-    /// orbitals per site and a non-zero `U'_i` or `J_i` at some time, or a
-    /// listed pair of orbitals (`with_kanamori_pairs`). The approximations
-    /// defined for a density-density vertex reject such a cluster; with
-    /// one orbital per site the two lists are inert.
+    /// orbitals per site and a non-zero `U'_i`, `J_i` or `J'_i` at some
+    /// time, or a listed pair of orbitals (`with_kanamori_pairs`,
+    /// `with_pair_hopping`). The approximations defined for a
+    /// density-density vertex reject such a cluster; with one orbital per
+    /// site the lists are inert.
     pub fn has_kanamori(&self) -> bool {
         self.n_orb > 1
             && (!self.up_pair.is_empty()
                 || !self.j_pair.is_empty()
+                || !self.jp_pair.is_empty()
                 || self
                     .j
                     .iter()
                     .chain(self.up.iter())
+                    .chain(self.jp.iter())
                     .any(|c| c.v0 != 0.0 || c.v1 != 0.0))
     }
 
@@ -1525,5 +1595,57 @@ mod tests {
             assert_eq!(free.block(tstp), expected.raw());
         }
         assert_eq!(driven.block(MATSUBARA), bare.block(MATSUBARA));
+    }
+
+    /// V21 (a): `J'` equals `J` by default, `with_pair_hopping` sets it
+    /// apart, a pair that lists its `J` alone lends it to `J'`, a cluster
+    /// with `J'` alone carries a Kanamori coupling, and a listed pair
+    /// that is not two site-orbitals `a < b` of one site is refused.
+    #[test]
+    fn pair_hopping_apart_from_the_spin_flip() {
+        let zero = || Coupling::constant(0.0);
+        let cluster = |j: f64| {
+            Cluster::new(
+                1,
+                2,
+                vec![zero(), zero()],
+                vec![],
+                vec![Coupling::constant(1.0); 2],
+                vec![],
+                zero(),
+            )
+            .unwrap()
+            .with_kanamori(vec![Coupling::constant(j); 2], vec![zero(); 2])
+            .unwrap()
+        };
+        let same = cluster(0.3);
+        assert_eq!(same.jp_at(0, 0.5), same.j_at(0, 0.5));
+        assert_eq!(same.jp_initial(1), same.j_initial(1));
+        assert!(!cluster(0.0).has_kanamori());
+        let apart = cluster(0.0)
+            .with_pair_hopping(vec![Coupling::constant(0.1); 2], vec![])
+            .unwrap();
+        assert_eq!((apart.j_at(1, 0.5), apart.jp_at(1, 0.5)), (0.0, 0.1));
+        assert!(apart.has_kanamori());
+        let listed = cluster(0.0)
+            .with_kanamori_pairs(vec![], vec![(0, 1, 0.2)])
+            .unwrap()
+            .with_pair_hopping(vec![Coupling::constant(0.1); 2], vec![])
+            .unwrap();
+        assert_eq!(listed.jp_pair(0, 1), Some(0.2));
+        let listed = listed
+            .with_pair_hopping(vec![Coupling::constant(0.1); 2], vec![(0, 1, 0.07)])
+            .unwrap();
+        assert_eq!(listed.jp_pair(0, 1), Some(0.07));
+        assert!(
+            cluster(0.0)
+                .with_pair_hopping(vec![zero(); 2], vec![(1, 0, 0.1)])
+                .is_err()
+        );
+        assert!(
+            cluster(0.0)
+                .with_pair_hopping(vec![zero()], vec![])
+                .is_err()
+        );
     }
 }

@@ -61,8 +61,8 @@ pub struct Tuple {
     pub d: usize,
 }
 
-/// A coupling a tuple multiplies: the entry `i` of the lists `u`, `up`
-/// and `j` of the cluster, or the bond `k` of `v`.
+/// A coupling a tuple multiplies: the entry `i` of the lists `u`, `up`,
+/// `j` and `jp` of the cluster, or the bond `k` of `v`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Link {
     /// The on-site `U_i`.
@@ -73,6 +73,9 @@ enum Link {
 
     /// The Kanamori `J_i`.
     J(usize),
+
+    /// The Kanamori pair-hopping `J'_i`.
+    Jp(usize),
 
     /// The `k`-th `V_ij` bond.
     V(usize),
@@ -242,6 +245,12 @@ fn build(cluster: &Cluster) -> (Vec<Tuple>, Vec<Vec<(Link, f64)>>) {
                     Some(x) => vec![(Link::Fixed, sign * x)],
                     None => vec![(Link::J(m), 0.5 * sign), (Link::J(m2), 0.5 * sign)],
                 };
+                // the pair hopping takes `J'`: the listed value of the
+                // pair, else the averages of the two orbitals
+                let jp = |sign: f64| match cluster.jp_pair(m, m2) {
+                    Some(x) => vec![(Link::Fixed, sign * x)],
+                    None => vec![(Link::Jp(m), 0.5 * sign), (Link::Jp(m2), 0.5 * sign)],
+                };
                 for s in 0..SPIN {
                     // parallel spins: U' - J
                     let mut l = up();
@@ -254,9 +263,9 @@ fn build(cluster: &Cluster) -> (Vec<Tuple>, Vec<Vec<(Link, f64)>>) {
                 // the spin flip -J (S^+_m S^-_{m'} + S^-_m S^+_{m'})
                 add(2 * m, 2 * m2 + 1, 2 * m + 1, 2 * m2, j(-1.0));
                 add(2 * m + 1, 2 * m2, 2 * m, 2 * m2 + 1, j(-1.0));
-                // the pair hopping J (P^dag_{m m'} + P_{m m'})
-                add(2 * m, 2 * m + 1, 2 * m2, 2 * m2 + 1, j(1.0));
-                add(2 * m2, 2 * m2 + 1, 2 * m, 2 * m + 1, j(1.0));
+                // the pair hopping J' (P^dag_{m m'} + P_{m m'})
+                add(2 * m, 2 * m + 1, 2 * m2, 2 * m2 + 1, jp(1.0));
+                add(2 * m2, 2 * m2 + 1, 2 * m, 2 * m + 1, jp(1.0));
             }
         }
     }
@@ -288,6 +297,7 @@ fn coupling(cluster: &Cluster, link: Link, t: f64) -> f64 {
         Link::U(i) => cluster.u_at(i, t),
         Link::Up(i) => cluster.up_at(i, t),
         Link::J(i) => cluster.j_at(i, t),
+        Link::Jp(i) => cluster.jp_at(i, t),
         Link::V(k) => cluster.v_bonds()[k].2.value(t),
         Link::Fixed => 1.0,
     }
@@ -299,6 +309,7 @@ fn coupling_initial(cluster: &Cluster, link: Link) -> f64 {
         Link::U(i) => cluster.u_initial(i),
         Link::Up(i) => cluster.up_initial(i),
         Link::J(i) => cluster.j_initial(i),
+        Link::Jp(i) => cluster.jp_initial(i),
         Link::V(k) => cluster.v_bonds()[k].2.initial(),
         Link::Fixed => 1.0,
     }

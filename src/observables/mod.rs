@@ -47,7 +47,7 @@ pub use diagnostics::{
 pub use energy::{
     drift, drift_from, energy, hf_potential_energy, kinetic_energy, kinetic_energy_site,
 };
-pub use lattice::{cell_double_occupancy, cell_particle_number, local_density_matrix};
+pub use lattice::{cell_double_occupancy, cell_particle_number, cell_spin, local_density_matrix};
 pub use lattice::{current, current_along, current_peierls, current_plain};
 pub use lattice::{hf_potential_energy_k, kinetic_energy_k};
 pub use lattice::{momentum_density_matrices, occupation, one_particle_block};

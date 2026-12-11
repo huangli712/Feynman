@@ -133,8 +133,11 @@ struct Workspace {
     /// The VIE2 workspaces of the library, one per chunk of k points.
     vie2: Vec<Vie2Workspace>,
 
-    /// The step blocks of `g` in the cell-periodic gauge.
-    cell: GreenSet,
+    /// The step blocks of `g` in the cell-periodic gauge, for a basis of
+    /// several positions alone: with coincident positions
+    /// (`Core::gauge_is_identity`) the approximation reads `g` itself and
+    /// allocates no copy (V23 of the v5 plan).
+    cell: Option<GreenSet>,
 }
 
 impl Workspace {
@@ -165,7 +168,7 @@ impl Workspace {
                     )
                 })
                 .collect(),
-            cell: core.cell_set(ctx.contour),
+            cell: None,
         }
     }
 
@@ -185,6 +188,7 @@ impl Workspace {
         channel: Channel,
         pairs: &[Pair],
         vertex: &[DenseMat],
+        g: &GreenSet,
     ) -> Result<(), SolveError> {
         let Workspace {
             source,
@@ -195,7 +199,8 @@ impl Workspace {
             vie2,
             cell,
         } = self;
-        let (cell, threads) = (&*cell, ctx.solver.threads);
+        let cell = core.cell_view(g, cell);
+        let threads = ctx.solver.threads;
         // the five bosonic blocks of every `(q, spin)`, channel by channel
         let mut blocks: Vec<_> = source
             .as_mut_slice()
@@ -355,10 +360,9 @@ impl Ladder {
         } = self;
         let ws = workspace.as_mut().expect("the workspace is allocated");
         let threads = ctx.solver.threads;
-        for tstp in tstps.clone() {
-            core.cell_periodic_step(tstp, threads, g, &mut ws.cell);
-        }
-        ws.channels(tstps.clone(), stage, ctx, core, *channel, pairs, vertex)?;
+        core.fill_cell_steps(tstps.clone(), threads, g, &mut ws.cell, ctx.contour);
+        ws.channels(tstps.clone(), stage, ctx, core, *channel, pairs, vertex, g)?;
+        let cell = core.cell_view(g, &ws.cell);
         for tstp in tstps {
             contract(
                 tstp,
@@ -366,7 +370,7 @@ impl Ladder {
                 threads,
                 *channel,
                 pairs,
-                &ws.cell,
+                cell,
                 sigma,
                 &ws.screened,
             );

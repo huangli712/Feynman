@@ -11,8 +11,9 @@
 //! `orbitals` orbitals each, the on-site energies, the hoppings, the
 //! on-site `U`, the non-local `V_ij` and the chemical potential, with the
 //! drives of the couplings as a table array; the `[kanamori]` table adds
-//! the Kanamori couplings `up` and `j` per site-orbital
-//! (`docs/theory/kanamori.md`) and the drive targets `up.i` and `j.i`:
+//! the Kanamori couplings `up`, `j` and `jp` per site-orbital
+//! (`docs/theory/kanamori.md`; `jp` is the pair-hopping `J'`, `j` by
+//! default) and the drive targets `up.i`, `j.i` and `jp.i`:
 //!
 //! ```toml
 //! [cluster]
@@ -45,9 +46,9 @@
 //! `site * orbitals + orbital`; a drive of the `k`-th entry of `hopping`
 //! or `v` counts the entries of the file in order. Every key carries its
 //! full path in the diagnostics; the lengths of `onsite`, `u`, `zeeman`,
-//! `up` and `j` and the ranges of the bonds are checked against `sites * orbitals`
-//! of the same table. `[cluster]` does not know `up`, `j` and their two
-//! drive targets: they are reported as unknown keys. The shapes `pulse`
+//! `up`, `j` and `jp` and the ranges of the bonds are checked against `sites * orbitals`
+//! of the same table. `[cluster]` does not know `up`, `j`, `jp` and their
+//! three drive targets: they are reported as unknown keys. The shapes `pulse`
 //! (a `sin^2` envelope between `t0` and `t1`, back to the initial value)
 //! and `periodic` (the pulse repeated with the period `t1 - t0`) end at the
 //! initial value. The Peierls pulse `[cluster.field]` acts on the hoppings
@@ -103,6 +104,10 @@ pub enum Target {
     /// `j.i`: the Kanamori `J_i` of the site-orbital `i` (`[kanamori]`).
     J(usize),
 
+    /// `jp.i`: the Kanamori pair-hopping `J'_i` of the site-orbital `i`
+    /// (`[kanamori]`).
+    Jp(usize),
+
     /// `v.k`: the `k`-th bond of `v`, in file order.
     V(usize),
 
@@ -145,6 +150,7 @@ impl Target {
             "zeeman" => Some(Target::Zeeman(Some(index))),
             "up" => Some(Target::Up(index)),
             "j" => Some(Target::J(index)),
+            "jp" => Some(Target::Jp(index)),
             "v" => Some(Target::V(index)),
             "g" => Some(Target::G(Some(index))),
             "omega" => Some(Target::Omega(Some(index))),
@@ -162,6 +168,7 @@ impl Target {
             Target::Zeeman(Some(i)) => format!("zeeman.{i}"),
             Target::Up(i) => format!("up.{i}"),
             Target::J(i) => format!("j.{i}"),
+            Target::Jp(i) => format!("jp.{i}"),
             Target::V(k) => format!("v.{k}"),
             Target::Mu => "mu".to_string(),
             Target::G(None) => "g".to_string(),
@@ -248,6 +255,13 @@ pub struct ClusterSpec {
     /// The Kanamori `J` of listed pairs of site-orbitals (`[kanamori]` only).
     pub j_pair: Vec<(usize, usize, f64)>,
 
+    /// The Kanamori pair-hopping `J'` per site-orbital (`[kanamori]`
+    /// only); equal to `j` by default.
+    pub jp: Vec<f64>,
+
+    /// The Kanamori `J'` of listed pairs of site-orbitals (`[kanamori]` only).
+    pub jp_pair: Vec<(usize, usize, f64)>,
+
     /// Non-local bonds `(i, j, v)` with `i < j`, in file order.
     pub v: Vec<(usize, usize, f64)>,
 
@@ -289,6 +303,7 @@ impl ClusterSpec {
             .collect();
         let up = (0..n).map(|i| driven(self.up[i], Target::Up(i))).collect();
         let j = (0..n).map(|i| driven(self.j[i], Target::J(i))).collect();
+        let jp = (0..n).map(|i| driven(self.jp[i], Target::Jp(i))).collect();
         let v = self
             .v
             .iter()
@@ -305,6 +320,7 @@ impl ClusterSpec {
             driven(self.mu, Target::Mu),
         )?
         .with_kanamori(j, up)?
+        .with_pair_hopping(jp, self.jp_pair.clone())?
         .with_zeeman(zeeman)?;
         let cluster = if self.up_pair.is_empty() && self.j_pair.is_empty() {
             cluster
@@ -331,10 +347,10 @@ impl ClusterSpec {
 /// Reads the model table at `path`: the spec when `required`, otherwise
 /// `None` after the validation; every problem is reported with its key
 /// path and line. Every key is optional: `sites` and `orbitals` default to
-/// 1, `onsite`, `u`, `zeeman`, `up` and `j` to zeros, `mu` to 0, `approximation` to
-/// `hf`. The Kanamori lists `up` and `j` and their drive targets belong to
-/// the `[kanamori]` table only (`kanamori` set); `[cluster]` reports them as
-/// unknown. The names of the approximation are `hf`, `2b`, `gw`, `tpp`,
+/// 1, `onsite`, `u`, `zeeman`, `up` and `j` to zeros, `jp` to `j`, `mu` to 0,
+/// `approximation` to `hf`. The Kanamori lists `up`, `j` and `jp` and their
+/// drive targets belong to the `[kanamori]` table only (`kanamori` set);
+/// `[cluster]` reports them as unknown. The names of the approximation are `hf`, `2b`, `gw`, `tpp`,
 /// `tph`, `flex` and `toa` on both tables (`flex` is also an
 /// approximation of the lattice).
 pub fn read_cluster(
@@ -351,9 +367,11 @@ pub fn read_cluster(
     let mut zeeman = None;
     let mut up = None;
     let mut j = None;
+    let mut jp = None;
     // the listed pairs are read once the sizes are known
     let mut up_pair_entry = None;
     let mut j_pair_entry = None;
+    let mut jp_pair_entry = None;
     let mut mu = None;
     let mut drives = None;
     let mut approximation = None;
@@ -386,6 +404,8 @@ pub fn read_cluster(
             "j" if kanamori => j = float_array(entry, &key_path, diags),
             "up_pair" if kanamori => up_pair_entry = Some(entry),
             "j_pair" if kanamori => j_pair_entry = Some(entry),
+            "jp" if kanamori => jp = float_array(entry, &key_path, diags),
+            "jp_pair" if kanamori => jp_pair_entry = Some(entry),
             "v" => v_entry = Some(entry),
             "mu" => mu = float_value(entry, &key_path, diags),
             "drive" => drives = drive_array(entry, &key_path, kanamori, false, false, diags),
@@ -413,12 +433,14 @@ pub fn read_cluster(
     };
     let up_pair = pair(up_pair_entry, "up_pair", "up");
     let j_pair = pair(j_pair_entry, "j_pair", "j");
+    let jp_pair = pair(jp_pair_entry, "jp_pair", "jp");
     for (key, list) in [
         ("onsite", onsite.as_ref()),
         ("u", u.as_ref()),
         ("zeeman", zeeman.as_ref()),
         ("up", up.as_ref()),
         ("j", j.as_ref()),
+        ("jp", jp.as_ref()),
     ] {
         if let (Some(n), Some(list)) = (n, list)
             && list.len() != n
@@ -440,6 +462,7 @@ pub fn read_cluster(
             up.as_deref(),
             j.as_deref(),
             zeeman.as_deref(),
+            jp.as_deref(),
             hopping.as_deref(),
             v.as_deref(),
             diags,
@@ -454,6 +477,7 @@ pub fn read_cluster(
     let u = u.filter(|u| u.len() == n).unwrap_or_else(zeros);
     let up = up.filter(|x| x.len() == n).unwrap_or_else(zeros);
     let j = j.filter(|x| x.len() == n).unwrap_or_else(zeros);
+    let jp = jp.filter(|x| x.len() == n).unwrap_or_else(|| j.clone());
     let onsite = onsite
         .filter(|x| x.len() == n)
         .unwrap_or_else(|| vec![0.0; n]);
@@ -471,6 +495,8 @@ pub fn read_cluster(
         j,
         up_pair: up_pair.unwrap_or_default(),
         j_pair: j_pair.unwrap_or_default(),
+        jp,
+        jp_pair: jp_pair.unwrap_or_default(),
         hopping_r: hopping_r
             .filter(|r| r.iter().any(|x| !x.is_empty()))
             .unwrap_or_default(),
@@ -483,7 +509,7 @@ pub fn read_cluster(
 }
 
 /// Checks the targets of the drives against the arrays of the table. A
-/// table the file does not give (`onsite`, `u`, `zeeman`, `up`, `j`) takes
+/// table the file does not give (`onsite`, `u`, `zeeman`, `up`, `j`, `jp`) takes
 /// `n` zero entries: a drive of one of them is valid within `n`; a drive of
 /// `hopping` or `v` needs the table.
 #[allow(clippy::too_many_arguments)]
@@ -496,6 +522,7 @@ pub(crate) fn check_targets(
     zeeman: Option<&[f64]>,
     up: Option<&[f64]>,
     j: Option<&[f64]>,
+    jp: Option<&[f64]>,
     hopping: Option<&[(usize, usize, f64)]>,
     v: Option<&[(usize, usize, f64)]>,
     diags: &mut Vec<Diag>,
@@ -510,6 +537,7 @@ pub(crate) fn check_targets(
             Target::Zeeman(Some(i)) => ("zeeman", Some(zeeman.map_or(i < n, |x| i < x.len()))),
             Target::Up(i) => ("up", Some(up.map_or(i < n, |x| i < x.len()))),
             Target::J(i) => ("j", Some(j.map_or(i < n, |x| i < x.len()))),
+            Target::Jp(i) => ("jp", Some(jp.map_or(i < n, |x| i < x.len()))),
             Target::Hopping(k) => ("hopping", hopping.map(|x| k < x.len())),
             Target::V(k) => ("v", v.map(|x| k < x.len())),
             Target::Mu | Target::G(_) | Target::Omega(_) | Target::Zeeman(None) => continue,
@@ -847,7 +875,7 @@ pub(crate) fn table_index(
 }
 
 /// The table array `[cluster.drive]`; `None` when not a table array or an
-/// element is invalid. The Kanamori targets `up.i` and `j.i` are accepted
+/// element is invalid. The Kanamori targets `up.i`, `j.i` and `jp.i` are accepted
 /// for the `kanamori` table only, the electron-phonon targets `g`, `g.i`,
 /// `omega` and `omega.i` for the Holstein tables only, and the constant
 /// Zeeman target `zeeman` for the lattice tables only (`[lattice]`,
@@ -887,7 +915,7 @@ pub(crate) fn drive_array(
                     Value::String(name) => {
                         let expected = match (kanamori, phonons, lattice) {
                             (true, _, _) => {
-                                "onsite.i | hopping.k | u.i | v.k | up.i | j.i | zeeman.i | mu"
+                                "onsite.i | hopping.k | u.i | v.k | up.i | j.i | jp.i | zeeman.i | mu"
                             }
                             (false, true, _) => {
                                 "onsite.i | hopping.k | u.i | v.k | mu | zeeman | zeeman.i \
@@ -901,7 +929,8 @@ pub(crate) fn drive_array(
                             }
                         };
                         let accepted = |target: &Target| {
-                            (kanamori || !matches!(target, Target::Up(_) | Target::J(_)))
+                            (kanamori
+                                || !matches!(target, Target::Up(_) | Target::J(_) | Target::Jp(_)))
                                 && (phonons || !matches!(target, Target::G(_) | Target::Omega(_)))
                                 && (lattice || !matches!(target, Target::Zeeman(None)))
                         };
@@ -1696,5 +1725,62 @@ mod tests {
             "[kanamori]\nsites = 1\norbitals = 2\nj = [0.3, 0.3]\n[[kanamori.drive]]\ntarget = \"x.0\"\nv1 = 0.5\nt0 = 0.0\n",
         );
         assert!(diags[0].message.contains("up.i | j.i"), "{diags:?}");
+    }
+
+    /// The pair-hopping coupling of `[kanamori]` (V21 of the v5 plan):
+    /// `jp` is a list per site-orbital, `j` by default, and `jp_pair` an
+    /// array of `{ a, b, jp }`; the drive target `jp.i` belongs to the
+    /// `[kanamori]` table alone and its index is checked against the list.
+    #[test]
+    fn kanamori_pair_hopping() {
+        let text = "
+            [kanamori]
+            sites = 1
+            orbitals = 2
+            u = [2.0, 1.8]
+            up = [1.2, 1.0]
+            j = [0.3, 0.2]
+            jp = [0.1, 0.05]
+            jp_pair = [{ a = 0, b = 1, jp = 0.07 }]
+            [[kanamori.drive]]
+            target = \"jp.1\"
+            v1 = 0.0
+            t0 = 0.25
+        ";
+        let (spec, diags) = read_kanamori_spec(text);
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = spec.unwrap();
+        assert_eq!(spec.jp, vec![0.1, 0.05]);
+        assert_eq!(spec.jp_pair, vec![(0, 1, 0.07)]);
+        assert_eq!(spec.drives[0].target, Target::Jp(1));
+        assert_eq!(Target::Jp(1).name(), "jp.1");
+        let cluster = spec.cluster().unwrap();
+        assert_eq!(cluster.j_initial(1), 0.2);
+        assert_eq!(cluster.jp_initial(1), 0.05);
+        assert_eq!(cluster.jp_at(1, 0.25), 0.0);
+        assert_eq!(cluster.jp_pair(0, 1), Some(0.07));
+        // `jp` equal to `j` by default, `jp_pair` empty
+        let (spec, diags) =
+            read_kanamori_spec("[kanamori]\nsites = 1\norbitals = 2\nj = [0.3, 0.2]\n");
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = spec.unwrap();
+        assert_eq!(spec.jp, vec![0.3, 0.2]);
+        assert!(spec.jp_pair.is_empty());
+        // the target beyond the list, and the keys on `[cluster]`
+        let (_, diags) = read_kanamori_spec(
+            "[kanamori]\nsites = 1\norbitals = 2\njp = [0.1, 0.05]\n\
+             [[kanamori.drive]]\ntarget = \"jp.2\"\nv1 = 0.0\nt0 = 0.0\n",
+        );
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.path == "kanamori.drive.0" && d.message.contains("drive of jp.2 beyond")),
+            "{diags:?}"
+        );
+        let (_, diags) =
+            read_spec("[cluster]\n[[cluster.drive]]\ntarget = \"jp.0\"\nv1 = 0.0\nt0 = 0.0\n");
+        assert_eq!(diags[0].path, "cluster.drive.0.target", "{diags:?}");
+        let (_, diags) = read_spec("[cluster]\nsites = 1\norbitals = 2\njp = [0.1, 0.05]\n");
+        assert_eq!(diags[0].path, "cluster.jp", "{diags:?}");
     }
 }

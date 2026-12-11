@@ -97,8 +97,11 @@ struct Blocks {
     /// The screened ladder `W = U T U`.
     screened: GreenSet,
 
-    /// The step blocks of `g` in the cell-periodic gauge.
-    cell: GreenSet,
+    /// The step blocks of `g` in the cell-periodic gauge, for a basis of
+    /// several positions alone: with coincident positions
+    /// (`Core::gauge_is_identity`) the approximation reads `g` itself and
+    /// allocates no copy (V23 of the v5 plan).
+    cell: Option<GreenSet>,
 }
 
 /// The ladder of a channel truncated after its second rung in momentum
@@ -208,12 +211,10 @@ impl Truncated {
                 rung: bosons(),
                 ladder: bosons(),
                 screened: bosons(),
-                cell: core.cell_set(ctx.contour),
+                cell: None,
             }
         });
-        for tstp in tstps.clone() {
-            core.cell_periodic_step(tstp, threads, g, &mut ws.cell);
-        }
+        core.fill_cell_steps(tstps.clone(), threads, g, &mut ws.cell, ctx.contour);
         // the four bosonic sets of every `(q, spin)`, channel by channel
         let mut sets: Vec<_> = ws
             .source
@@ -223,7 +224,7 @@ impl Truncated {
             .zip(ws.ladder.as_mut_slice())
             .zip(ws.screened.as_mut_slice())
             .collect();
-        let cell = &ws.cell;
+        let cell = core.cell_view(g, &ws.cell);
         for_chunks(threads, &mut sets, |q0, chunk| {
             for (offset, (((b, r), t), w)) in chunk.iter_mut().enumerate() {
                 let i = q0 + offset;
@@ -248,7 +249,7 @@ impl Truncated {
                 threads,
                 *channel,
                 pairs,
-                &ws.cell,
+                cell,
                 sigma,
                 &ws.screened,
             );

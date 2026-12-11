@@ -63,6 +63,14 @@ pub struct KanamoriModel {
     /// The listed `J` of pairs of orbitals of a site.
     j_pairs: Vec<(usize, usize, f64)>,
 
+    /// The Kanamori pair-hopping `J'_m`, per site-orbital; equal to `j`
+    /// unless `with_pair_hopping` sets it apart.
+    jp: Vec<f64>,
+
+    /// The listed `J'` of pairs of orbitals of a site; a pair listed in
+    /// `j_pairs` alone takes that `J` as its `J'`.
+    jp_pairs: Vec<(usize, usize, f64)>,
+
     /// The Zeeman fields `h_m`, per site-orbital: spin up takes `- h_m`,
     /// spin down `+ h_m`; zero unless `with_zeeman` sets them.
     zeeman: Vec<f64>,
@@ -113,9 +121,11 @@ impl KanamoriModel {
             hopping,
             u,
             up,
+            jp: j.clone(),
             j,
             up_pairs: Vec::new(),
             j_pairs: Vec::new(),
+            jp_pairs: Vec::new(),
             zeeman: vec![0.0; n],
             mu,
         }
@@ -144,6 +154,39 @@ impl KanamoriModel {
         }
         self.up_pairs = up;
         self.j_pairs = j;
+        self
+    }
+
+    /// The model with the pair-hopping coupling `J'` apart from the
+    /// spin-flip `J` (`docs/theory/kanamori.md`, section 1): `jp` holds
+    /// one entry per site-orbital and `jp_pairs` the listed pairs
+    /// `(a, b, J')` with the rule of `with_pairs`; a pair listed in `j`
+    /// alone takes that `J` as its `J'`.
+    ///
+    /// # Panics
+    ///
+    /// Panics unless `jp` has one entry per site-orbital, and on a pair
+    /// that is not two site-orbitals `a < b` of one site.
+    #[must_use]
+    pub fn with_pair_hopping(
+        mut self,
+        jp: Vec<f64>,
+        jp_pairs: Vec<(usize, usize, f64)>,
+    ) -> KanamoriModel {
+        let n = self.n_site_orbitals();
+        assert_eq!(
+            jp.len(),
+            n,
+            "KanamoriModel::with_pair_hopping: one J' per site-orbital"
+        );
+        for &(a, b, _) in &jp_pairs {
+            assert!(
+                a < b && b < n && a / self.n_orb == b / self.n_orb,
+                "KanamoriModel::with_pair_hopping: two site-orbitals a < b of one site required, found {a}, {b}"
+            );
+        }
+        self.jp = jp;
+        self.jp_pairs = jp_pairs;
         self
     }
 
@@ -185,6 +228,21 @@ impl KanamoriModel {
             listed(&self.up_pairs).unwrap_or(0.5 * (self.up[m] + self.up[m2])),
             listed(&self.j_pairs).unwrap_or(0.5 * (self.j[m] + self.j[m2])),
         )
+    }
+
+    /// The pair-hopping `J'` of the pair of orbitals `m < m'` of a site:
+    /// the listed `J'`, else the listed `J` of the pair, otherwise the
+    /// average of the two orbitals.
+    fn pair_jp(&self, m: usize, m2: usize) -> f64 {
+        let listed = |pairs: &[(usize, usize, f64)]| {
+            pairs
+                .iter()
+                .find(|(a, b, _)| (*a, *b) == (m, m2))
+                .map(|(_, _, value)| *value)
+        };
+        listed(&self.jp_pairs)
+            .or_else(|| listed(&self.j_pairs))
+            .unwrap_or(0.5 * (self.jp[m] + self.jp[m2]))
     }
 
     /// The projector `prod_{a in modes} n_a` in the sector (a diagonal
@@ -229,7 +287,7 @@ impl KanamoriModel {
     /// `H_int` in the sector (row major), by the physical form of the
     /// theory document: the densities on the diagonal, the spin flip
     /// `- J (S^+_m S^-_{m'} + S^-_m S^+_{m'})` and the pair hopping
-    /// `J (P^dag_{m m'} + P_{m m'})` between every pair of orbitals of a
+    /// `J' (P^dag_{m m'} + P_{m m'})` between every pair of orbitals of a
     /// site.
     pub fn interaction_matrix(&self, sector: &Sector) -> Vec<f64> {
         let dim = sector.len();
@@ -247,6 +305,7 @@ impl KanamoriModel {
                     for o2 in o + 1..n_orb {
                         let m2 = site * n_orb + o2;
                         let (up, j) = self.pair(m, m2);
+                        let jp = self.pair_jp(m, m2);
                         e += (up - j) * (n(2 * m) * n(2 * m2) + n(2 * m + 1) * n(2 * m2 + 1));
                         e += up * (n(2 * m) * n(2 * m2 + 1) + n(2 * m + 1) * n(2 * m2));
                         // S^+_m S^-_{m'} = c^dag_{m up} c_{m down}
@@ -274,7 +333,7 @@ impl KanamoriModel {
                         // P^dag_{m m'} = c^dag_{m up} c^dag_{m down}
                         //                c_{m' down} c_{m' up}
                         flip.push((
-                            j,
+                            jp,
                             [
                                 (true, 2 * m),
                                 (true, 2 * m + 1),
@@ -285,7 +344,7 @@ impl KanamoriModel {
                         // P_{m m'} = c^dag_{m' up} c^dag_{m' down}
                         //            c_{m down} c_{m up}
                         flip.push((
-                            j,
+                            jp,
                             [
                                 (true, 2 * m2),
                                 (true, 2 * m2 + 1),
@@ -582,5 +641,95 @@ mod tests {
             eprintln!("U7: tuples vs physical Hamiltonian, {sites} site(s): {worst:.3e}");
             assert!(worst < 1e-13, "{sites} site(s): {worst:.3e}");
         }
+    }
+
+    /// V21 (a): with `J'` apart from `J` the two-electron energies are
+    /// `U' - J` (threefold), `U' + J`, `U + J'` and `U - J'`.
+    #[test]
+    fn two_electron_spectrum_with_jp_apart() {
+        let model = atom(2.0, 1.2, 0.3).with_pair_hopping(vec![0.1, 0.1], vec![]);
+        let sectors = model.sectors();
+        let (values, _) = eigh_symmetric(&model.sector_matrix(&sectors[2]), sectors[2].len());
+        let mut want = vec![0.9, 0.9, 0.9, 1.5, 2.1, 1.9];
+        want.sort_by(f64::total_cmp);
+        assert_eq!(values.len(), 6);
+        for (x, y) in values.iter().zip(want.iter()) {
+            assert!((x - y).abs() < 1e-12, "{values:?} vs {want:?}");
+        }
+    }
+
+    /// V21 (a): the tuples of the bare vertex of a cluster with `J'`
+    /// apart from `J`, through the list and a listed pair, with the
+    /// fallback of a pair that lists its `J` alone, reproduce the
+    /// physical Hamiltonian of the reference with `with_pair_hopping`
+    /// in every sector, on the dimer of two sites of two orbitals.
+    #[test]
+    fn tuples_reproduce_the_hamiltonian_with_jp_apart() {
+        let (eps, u, up, j, jp) = (
+            [0.2, -0.1],
+            [2.0, 1.8],
+            [1.2, 1.0],
+            [0.3, 0.2],
+            [0.1, -0.05],
+        );
+        let sites = 2;
+        let mut eps_v = Vec::new();
+        let mut u_v = Vec::new();
+        let mut up_v = Vec::new();
+        let mut j_v = Vec::new();
+        let mut jp_v = Vec::new();
+        for _ in 0..sites {
+            eps_v.extend(eps);
+            u_v.extend(u);
+            up_v.extend(up);
+            j_v.extend(j);
+            jp_v.extend(jp);
+        }
+        let hopping: Vec<(usize, usize, f64)> = vec![(0, 1, 0.7), (2, 3, 0.7), (0, 2, 0.4)];
+        // the pair (0, 1) lists its `J'` alone; the pair (2, 3) lists
+        // its `J` alone, which becomes its `J'`
+        let model = KanamoriModel::new(
+            sites,
+            2,
+            eps_v.clone(),
+            hopping.clone(),
+            u_v.clone(),
+            up_v.clone(),
+            j_v.clone(),
+            0.4,
+        )
+        .with_pairs(vec![], vec![(2, 3, 0.26)])
+        .with_pair_hopping(jp_v.clone(), vec![(0, 1, 0.07)]);
+        let couplings = |v: &[f64]| v.iter().map(|&x| Coupling::constant(x)).collect();
+        let hops: Vec<(usize, usize, Coupling)> = hopping
+            .iter()
+            .map(|&(i, j, t)| (i, j, Coupling::constant(t)))
+            .collect();
+        let cluster = Cluster::new(
+            sites,
+            2,
+            couplings(&eps_v),
+            hops,
+            couplings(&u_v),
+            vec![],
+            Coupling::constant(0.4),
+        )
+        .unwrap()
+        .with_kanamori(couplings(&j_v), couplings(&up_v))
+        .unwrap()
+        .with_kanamori_pairs(vec![], vec![(2, 3, 0.26)])
+        .unwrap()
+        .with_pair_hopping(couplings(&jp_v), vec![(0, 1, 0.07)])
+        .unwrap();
+        let vertex = BareVertex::new(&cluster, 1, 0.1);
+        let mut worst = 0.0f64;
+        for sector in &model.sectors() {
+            worst = worst.max(difference(
+                &tuple_matrix(sector, vertex.tuples(), vertex.at(0)),
+                &model.interaction_matrix(sector),
+            ));
+        }
+        eprintln!("V21: tuples vs physical Hamiltonian, J' apart: {worst:.3e}");
+        assert!(worst < 1e-13, "{worst:.3e}");
     }
 }

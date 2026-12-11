@@ -96,11 +96,16 @@ pub enum ObservableKind {
     /// blocks of the approximation (the susceptibility, the screened
     /// interaction, the phonon polarization).
     TwoParticle,
+
+    /// `equal_time`: the lesser component of the auxiliary two-time
+    /// blocks on the equal-time diagonal (`docs/theory/spectrum.md`,
+    /// section 7).
+    EqualTime,
 }
 
 impl ObservableKind {
     /// Every observable, in the order of the contract.
-    pub const ALL: [ObservableKind; 20] = [
+    pub const ALL: [ObservableKind; 21] = [
         ObservableKind::SpinDensity,
         ObservableKind::DoubleOccupancy,
         ObservableKind::DoubleOccupancyTotal,
@@ -121,6 +126,7 @@ impl ObservableKind {
         ObservableKind::TrPes,
         ObservableKind::MatsubaraSpectrum,
         ObservableKind::TwoParticle,
+        ObservableKind::EqualTime,
     ];
 
     /// Name in the configuration file.
@@ -146,6 +152,7 @@ impl ObservableKind {
             ObservableKind::TrPes => "tr_pes",
             ObservableKind::MatsubaraSpectrum => "matsubara_spectrum",
             ObservableKind::TwoParticle => "two_particle",
+            ObservableKind::EqualTime => "equal_time",
         }
     }
 
@@ -181,6 +188,7 @@ impl ObservableKind {
             ObservableKind::TrPes => "tr_pes.txt",
             ObservableKind::MatsubaraSpectrum => "matsubara_spectrum.txt",
             ObservableKind::TwoParticle => "two_particle.txt",
+            ObservableKind::EqualTime => "equal_time.txt",
         }
     }
 
@@ -239,9 +247,12 @@ impl ObservableKind {
         )
     }
 
-    /// Whether `q` selects the q points (`two_particle`).
+    /// Whether `q` selects the q points (`two_particle` and `equal_time`).
     pub fn takes_q(self) -> bool {
-        self == ObservableKind::TwoParticle
+        matches!(
+            self,
+            ObservableKind::TwoParticle | ObservableKind::EqualTime
+        )
     }
 
     /// The smallest window: `2` for the phonon spectrum, whose
@@ -269,9 +280,14 @@ impl ObservableKind {
     /// Whether the observable is defined for the model.
     pub fn supports(self, model: Model) -> bool {
         // the total double occupancy: the electron tables with the on-site
-        // `U` alone (the phonon tables carry the Migdal energy)
+        // `U` alone, and the Hubbard-Holstein table, whose Hubbard column
+        // of the energy is the interaction energy (the phonon table
+        // carries the Migdal energy alone)
         let total = self == ObservableKind::DoubleOccupancyTotal
-            && matches!(model, Model::Cluster | Model::Lattice);
+            && matches!(
+                model,
+                Model::Cluster | Model::Lattice | Model::HubbardHolstein
+            );
         // the energy terms: the electron tables (the phonon table carries
         // no instantaneous self-energy to split the potential energy with)
         let terms = self == ObservableKind::EnergyTerms
@@ -297,11 +313,17 @@ impl ObservableKind {
                             | ObservableKind::DosTime
                             // V11: the optical response of the cluster
                             | ObservableKind::OpticalConductivity
+                            // V20: the photoemission intensity and the self-energy
+                            // spectrum of the dense block
+                            | ObservableKind::TrPes
+                            | ObservableKind::SelfEnergy
+                            // V20: the equal-time correlations
+                            | ObservableKind::EqualTime
                     )
             }
             Model::Lattice => total || terms || (self.on_lattice() && self.has_no_phonons()),
             Model::Holstein => self.on_lattice() && self != ObservableKind::DoubleOccupancy,
-            Model::HubbardHolstein => terms || self.on_lattice(),
+            Model::HubbardHolstein => total || terms || self.on_lattice(),
         }
     }
 
@@ -339,6 +361,7 @@ impl ObservableKind {
                 | ObservableKind::TrPes
                 | ObservableKind::MatsubaraSpectrum
                 | ObservableKind::TwoParticle
+                | ObservableKind::EqualTime
         )
     }
 
@@ -383,7 +406,9 @@ pub struct PadeSpec {
     pub n_omega: usize,
 }
 
-/// The parameters of `two_particle` (V6e of the v4 plan).
+/// The parameters of `two_particle` (V6e of the v4 plan): its
+/// quantities, channels, q points and elements; the selection of
+/// `equal_time` (V20 of the v5 plan), whose quantity is `chi` alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TwoParticleSpec {
     /// The quantities of the selection; `chi` alone when the key is
@@ -494,6 +519,9 @@ pub struct ObservableSpec {
     /// alone.
     pub two_particle: Option<TwoParticleSpec>,
 
+    /// The selection of `equal_time`, present for that observable alone.
+    pub equal_time: Option<TwoParticleSpec>,
+
     /// The parameters of `optical_conductivity`, present for that
     /// observable alone.
     pub optical: Option<OpticalSpec>,
@@ -537,7 +565,11 @@ impl Observables {
                 writeln!(f, "observables.{name}.omega_max = {}", fmt_g17(p.omega_max))?;
                 writeln!(f, "observables.{name}.n_omega = {}", p.n_omega)?;
             }
-            if let Some(tp) = &spec.two_particle {
+            // the selections of `two_particle` and of `equal_time`
+            for tp in [spec.two_particle.as_ref(), spec.equal_time.as_ref()]
+                .into_iter()
+                .flatten()
+            {
                 let names: Vec<&str> = tp.quantities.iter().map(|q| q.name()).collect();
                 writeln!(f, "observables.{name}.quantity = {}", names.join(" "))?;
                 if !tp.channels.is_empty() {
@@ -664,6 +696,7 @@ pub fn read_observables(table: &Table, path: &str, diags: &mut Vec<Diag>) -> Opt
             kind,
             wigner: None,
             two_particle: None,
+            equal_time: None,
             pade: None,
             optical: None,
             ks: Vec::new(),
@@ -682,6 +715,15 @@ pub fn read_observables(table: &Table, path: &str, diags: &mut Vec<Diag>) -> Opt
             Some(spec) if spec.kind.has_parameters() => {
                 attempted.push(spec.kind);
                 let kind = spec.kind;
+                // the selection of the equal-time correlations: no Wigner
+                // parameter (V20 of the v5 plan)
+                if kind == ObservableKind::EqualTime {
+                    match read_two_particle(sub, &key_path, false, diags) {
+                        Some(tp) => spec.equal_time = Some(tp),
+                        None => ok = false,
+                    }
+                    continue;
+                }
                 if kind == ObservableKind::MatsubaraSpectrum {
                     match read_pade_parameters(sub, &key_path, diags) {
                         Some((pade, ks)) => {
@@ -699,7 +741,7 @@ pub fn read_observables(table: &Table, path: &str, diags: &mut Vec<Diag>) -> Opt
                         spec.orbs = orbs;
                         // the selection of the two-particle quantities
                         if kind == ObservableKind::TwoParticle {
-                            match read_two_particle(sub, &key_path, diags) {
+                            match read_two_particle(sub, &key_path, true, diags) {
                                 Some(tp) => spec.two_particle = Some(tp),
                                 None => ok = false,
                             }
@@ -819,12 +861,19 @@ fn read_parameters(
     ))
 }
 
-/// Reads the selection of `two_particle` in its sub-table: the
-/// quantities, the channels, the q points and the elements; `None` when
-/// a value is invalid. The quantities are `chi` alone when the key is
-/// absent; the channels and the elements are checked against the model
-/// and the approximation by `typed::resolve`.
-fn read_two_particle(table: &Table, path: &str, diags: &mut Vec<Diag>) -> Option<TwoParticleSpec> {
+/// Reads the selection of `two_particle` (with `wigner`: its sub-table
+/// also carries the Wigner parameters, read by `read_parameters`) or of
+/// `equal_time` (no Wigner parameter): the quantities, the channels, the
+/// q points and the elements; `None` when a value is invalid. The
+/// quantities are `chi` alone when the key is absent; the channels and
+/// the elements are checked against the model and the approximation by
+/// `typed::resolve`.
+fn read_two_particle(
+    table: &Table,
+    path: &str,
+    wigner: bool,
+    diags: &mut Vec<Diag>,
+) -> Option<TwoParticleSpec> {
     let mut quantities = None;
     let mut channels = None;
     let mut qs = None;
@@ -857,7 +906,7 @@ fn read_two_particle(table: &Table, path: &str, diags: &mut Vec<Diag>) -> Option
             "q" => qs = integer_array(entry, &key_path, diags),
             "elements" => elements = element_array(entry, &key_path, diags),
             // the Wigner parameters, read by `read_parameters`
-            "t" | "window" | "nfft" | "omega_max" | "window_shape" => {}
+            "t" | "window" | "nfft" | "omega_max" | "window_shape" if wigner => {}
             _ => diags.push(Diag::at(&key_path, entry.line, "unknown key")),
         }
         valid &= diags.len() == before;
@@ -1305,6 +1354,73 @@ mod tests {
         );
     }
 
+    /// The selection of `equal_time` (V20 of the v5 plan): the keys of
+    /// the selection of `two_particle` without a Wigner parameter; the
+    /// defaults are `chi` alone, no channel, every q point and every
+    /// diagonal element; a Wigner parameter and the key `k` are
+    /// diagnostics, and the table is required.
+    #[test]
+    fn equal_time_selection_is_read() {
+        let root = parse(
+            "[observables]\nlist = [\"two_particle\", \"equal_time\"]\n\
+             [observables.two_particle]\nt = [10]\nwindow = 8\nnfft = 512\nchannel = \"gw\"\n\
+             [observables.equal_time]\nchannel = \"charge\"\nq = [0, 3]\n\
+             elements = [{ i = 0, j = 1 }, { i = 2, j = 2 }]\n",
+        )
+        .unwrap();
+        let table = root.get("observables").and_then(Value::as_table).unwrap();
+        let mut diags = Vec::new();
+        let observables = read_observables(table, "observables", &mut diags)
+            .unwrap_or_else(|| panic!("{diags:?}"));
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = observables.list[1].equal_time.as_ref().unwrap();
+        assert!(observables.list[1].wigner.is_none());
+        assert!(observables.list[1].two_particle.is_none());
+        assert!(observables.list[0].equal_time.is_none());
+        assert_eq!(spec.quantities, [AuxQuantity::Chi]);
+        assert_eq!(spec.channels, [AuxChannel::Charge]);
+        assert_eq!(spec.qs, [0, 3]);
+        assert_eq!(spec.elements, [(0, 1), (2, 2)]);
+        // the defaults
+        let root = parse(
+            "[observables]\nlist = [\"equal_time\"]\n[observables.equal_time]\nquantity = \"chi\"\n",
+        )
+        .unwrap();
+        let table = root.get("observables").and_then(Value::as_table).unwrap();
+        let mut diags = Vec::new();
+        let observables = read_observables(table, "observables", &mut diags)
+            .unwrap_or_else(|| panic!("{diags:?}"));
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = observables.list[0].equal_time.as_ref().unwrap();
+        assert_eq!(spec.quantities, [AuxQuantity::Chi]);
+        assert!(spec.channels.is_empty());
+        assert!(spec.qs.is_empty());
+        assert!(spec.elements.is_empty());
+        // a Wigner parameter and the key `k` of the other tables
+        let root = parse(
+            "[observables]\nlist = [\"equal_time\"]\n[observables.equal_time]\nt = [10]\nk = [0]\n",
+        )
+        .unwrap();
+        let table = root.get("observables").and_then(Value::as_table).unwrap();
+        let mut diags = Vec::new();
+        assert!(read_observables(table, "observables", &mut diags).is_none());
+        let texts: Vec<String> = diags.iter().map(|d| d.to_string()).collect();
+        assert_eq!(
+            texts,
+            [
+                "observables.equal_time.t (line 4): unknown key",
+                "observables.equal_time.k (line 5): unknown key",
+            ]
+        );
+        // the table is required
+        let root = parse("[observables]\nlist = [\"equal_time\"]\n").unwrap();
+        let table = root.get("observables").and_then(Value::as_table).unwrap();
+        let mut diags = Vec::new();
+        assert!(read_observables(table, "observables", &mut diags).is_none());
+        let texts: Vec<String> = diags.iter().map(|d| d.to_string()).collect();
+        assert_eq!(texts, ["observables.equal_time: missing required table"]);
+    }
+
     /// A valid table with a parameter-less observable, one with a
     /// single probe step (an array) and one with several steps, the
     /// Blackman window and k points.
@@ -1314,7 +1430,7 @@ mod tests {
             assert_eq!(ObservableKind::from_name(kind.name()), Some(kind));
         }
         assert_eq!(ObservableKind::from_name("none"), None);
-        assert_eq!(ObservableKind::ALL.len(), 20);
+        assert_eq!(ObservableKind::ALL.len(), 21);
         let root = parse(
             "[observables]\nlist = [\"spin_density\", \"ldos\", \"tr_arpes\"]\n\
              [observables.ldos]\nt = [10]\nwindow = 8\nnfft = 512\nomega_max = 8\n\
@@ -1623,10 +1739,17 @@ mod tests {
             Model::HubbardHolstein,
         ] {
             assert!(supports("two_particle", model), "{:?}", model);
+            assert!(supports("equal_time", model), "{:?}", model);
         }
         assert!(ObservableKind::TwoParticle.takes_q());
         assert!(!ObservableKind::TwoParticle.takes_k());
         assert!(ObservableKind::TwoParticle.takes_t_array());
+        // V20 of the v5 plan: the equal-time correlations on the same models
+        assert!(ObservableKind::EqualTime.takes_q());
+        assert!(!ObservableKind::EqualTime.takes_k());
+        assert!(!ObservableKind::EqualTime.takes_t_array());
+        assert!(ObservableKind::EqualTime.has_parameters());
+        assert_eq!(ObservableKind::EqualTime.file(), "equal_time.txt");
         assert!(ObservableKind::PhononSpectrum.has_parameters());
         assert!(!ObservableKind::PhononOccupation.has_parameters());
         assert!(ObservableKind::TrArpes.takes_t_array());
@@ -1641,7 +1764,7 @@ mod tests {
         assert!(!supports("double_occupancy_total", Model::Kanamori));
         assert!(supports("double_occupancy_total", Model::Lattice));
         assert!(!supports("double_occupancy_total", Model::Holstein));
-        assert!(!supports("double_occupancy_total", Model::HubbardHolstein));
+        assert!(supports("double_occupancy_total", Model::HubbardHolstein));
         assert!(!ObservableKind::DoubleOccupancyTotal.has_parameters());
         assert_eq!(
             ObservableKind::DoubleOccupancyTotal.file(),
@@ -1672,8 +1795,8 @@ mod tests {
         assert!(supports("self_energy", Model::Lattice));
         assert!(supports("self_energy", Model::Holstein));
         assert!(supports("self_energy", Model::HubbardHolstein));
-        assert!(!supports("self_energy", Model::Cluster));
-        assert!(!supports("self_energy", Model::Kanamori));
+        assert!(supports("self_energy", Model::Cluster));
+        assert!(supports("self_energy", Model::Kanamori));
         assert!(ObservableKind::SelfEnergy.takes_orbs());
         assert!(ObservableKind::SelfEnergy.takes_k());
         assert!(ObservableKind::SelfEnergy.takes_t_array());
@@ -1683,7 +1806,8 @@ mod tests {
         // and the padded length of the step-sampled correlation function
         assert!(supports("tr_pes", Model::Lattice));
         assert!(supports("tr_pes", Model::Holstein));
-        assert!(!supports("tr_pes", Model::Cluster));
+        assert!(supports("tr_pes", Model::Cluster));
+        assert!(supports("tr_pes", Model::Kanamori));
         assert!(ObservableKind::TrPes.takes_orbs());
         assert!(ObservableKind::TrPes.takes_k());
         assert!(ObservableKind::TrPes.takes_t_array());

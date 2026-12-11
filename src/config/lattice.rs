@@ -369,6 +369,7 @@ pub fn read_lattice(
             u.as_deref(),
             None,
             None,
+            None,
             zeeman.as_deref(),
             h.as_deref(),
             v.as_deref(),

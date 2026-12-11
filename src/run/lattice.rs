@@ -21,7 +21,9 @@ use crate::run::RunError;
 use crate::run::RunReport;
 use crate::run::observables::ObservableInput;
 
-use crate::observables::{cell_particle_number, current_peierls, current_plain, drift, drift_from};
+use crate::observables::{
+    cell_particle_number, cell_spin, current_peierls, current_plain, drift, drift_from,
+};
 use crate::observables::{occupation, potential_energy, total_kinetic_energy};
 
 use crate::run::approximation::LatticeApproximation;
@@ -103,6 +105,7 @@ pub(super) fn run(
     let norm = if n_m > 0.0 { n_m } else { 1.0 };
     let mut n = Vec::new();
     let mut etot = Vec::new();
+    let mut sz = Vec::new();
     let mut e_pot = Vec::new();
     let mut density = Vec::new();
     let mut energies = Vec::new();
@@ -110,6 +113,7 @@ pub(super) fn run(
     let mut sigma_h_series = Vec::new();
     for tstp in 0..=nt {
         let number = cell_particle_number(tstp, &lattice, &g);
+        sz.push(cell_spin(tstp, &lattice, &g));
         let sigma_h: Vec<DenseMat> = (0..nk)
             .flat_map(|k| (0..spins).map(move |spin| (k, spin)))
             .map(|(k, spin)| approx.sigma_at(tstp, k, spin).clone())
@@ -246,6 +250,7 @@ pub(super) fn run(
         n_initial: n[0],
         drift_n,
         drift_e: drift(&etot, 0, norm),
+        drift_sz: drift(&sz, 0, norm),
         fdt_failed,
         drude_estimates,
         probe_solves,
