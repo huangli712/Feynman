@@ -21,7 +21,12 @@
 //! approximation error curves against the exact diagonalization; case G
 //! is the golden standard of a quench of `J`,
 //! `tests/golden/p8-kanamori-atom-quench.txt` (and `-release.txt`), written by
-//! `write_golden_kanamori_atom_quench` (ignored).
+//! `write_golden_kanamori_atom_quench` (ignored). Cases K3b, C2 and J1
+//! (V21 of the v5 plan) concern the pair-hopping coupling `J'` apart
+//! from the spin-flip `J`: `J'` equal to `J` is the default, with
+//! `J' = 0` the second Born stays correct to the second order and the
+//! Hartree-Fock block is the Hartree field, and quenches of `J'` alone
+//! and of `J` at `J' = 0` conserve `N` and `E`.
 //!
 //! *Remarks* : *Matsubara Loop*
 //!
@@ -1010,6 +1015,110 @@ fn c_quenches_conserve() {
             let s = series_k2b(&run, &g, &sigma, &born);
             let (dn, de) = s.conservation(run.contour.dt(), 0.0);
             eprintln!("C: quench of {name} order {order}: |dN|/N {dn:.3e} |dE|/N {de:.3e}");
+            assert!(
+                dn <= tol && de <= tol,
+                "quench of {name}, order {order}: {dn:.3e} {de:.3e}"
+            );
+        }
+    }
+}
+
+/// Case J1 (V21 of the v5 plan): `J'` equal to `J` is the default. The
+/// atom without `with_pair_hopping` and the atom with `J'` set to the
+/// driven `J` explicitly have the same second Born trajectory, bit for
+/// bit; `J'` quenched to another value changes it.
+#[test]
+fn j1_default_jp_is_j() {
+    let implicit = atom_quench();
+    let same = atom_quench()
+        .with_pair_hopping(
+            vec![Coupling::driven(0.1, 0.5, Drive::step(0.0)); 2],
+            vec![],
+        )
+        .unwrap();
+    let apart = atom_quench()
+        .with_pair_hopping(
+            vec![Coupling::driven(0.1, 0.2, Drive::step(0.0)); 2],
+            vec![],
+        )
+        .unwrap();
+    let run = short_run(&implicit, 4, 0.5, 10);
+    let (g0, _, _) = solve_k2b(&run, &implicit);
+    let (g1, _, _) = solve_k2b(&run, &same);
+    let (g2, _, _) = solve_k2b(&run, &apart);
+    let same = components_difference(&run, &g0, &g1);
+    let apart = components_difference(&run, &g0, &g2);
+    eprintln!("J1: J' = J explicit {same:.3e}, J' quenched to 0.2 {apart:.3e}");
+    assert_eq!(same, 0.0);
+    assert!(apart > 1e-6, "{apart:.3e}");
+}
+
+/// Case K3b (V21 of the v5 plan): with the pair hopping switched off
+/// (`J' = 0`) at a non-zero spin-flip `J`, as in case K3, the second
+/// Born is correct to the second order against the exact state and the
+/// Hartree-Fock block of the undriven dimer is the Hartree field (the
+/// Fock term vanishes for the dimer, so `J'` does not enter it).
+#[test]
+fn k3b_weak_coupling_with_the_pair_hopping_off() {
+    let (beta, mu, t) = (5.0, 1.0, 1.0);
+    let scale = (2.0, 1.2, 0.3);
+    for x in [0.05, 0.025] {
+        let (u, up, j) = (scale.0 * x, scale.1 * x, scale.2 * x);
+        let cluster = kanamori_dimer(
+            t,
+            Coupling::constant(u),
+            Coupling::constant(up),
+            Coupling::constant(j),
+            mu,
+        )
+        .with_pair_hopping(vec![Coupling::constant(0.0); 4], vec![])
+        .unwrap();
+        let ed = ed_model(2, t, u, up, j, mu).with_pair_hopping(vec![0.0; 4], vec![]);
+        let c = second_order_coefficients(x, &cluster, &ed, (u, up, j), beta);
+        let (dn_2b, dn_ed, de_2b, de_ed, field_diff) = c;
+        eprintln!(
+            "K3b: J' = 0 at x = {x}: dN/x^2: 2B {dn_2b:+.5} ED {dn_ed:+.5} | dE_int/site/x^2: 2B {de_2b:+.5} ED {de_ed:+.5} | Hartree field {field_diff:.3e}"
+        );
+        if x == 0.025 {
+            assert_second_order("J' = 0", c);
+        }
+    }
+}
+
+/// Case C2 (V21 of the v5 plan): a quench of `J'` alone and a quench of
+/// `J` at `J' = 0` conserve the particle number and the total energy of
+/// the Kanamori dimer under the Kanamori second Born.
+#[test]
+fn c2_quench_of_jp_conserve() {
+    let quench_jp = kanamori_dimer(
+        1.0,
+        Coupling::constant(2.0),
+        Coupling::constant(1.2),
+        Coupling::constant(0.3),
+        1.5,
+    )
+    .with_pair_hopping(
+        vec![Coupling::driven(0.3, 0.6, Drive::step(0.0)); 4],
+        vec![],
+    )
+    .unwrap();
+    let quench_j = kanamori_dimer(
+        1.0,
+        Coupling::constant(2.0),
+        Coupling::constant(1.2),
+        Coupling::driven(0.1, 0.5, Drive::step(0.0)),
+        1.5,
+    )
+    .with_pair_hopping(vec![Coupling::constant(0.0); 4], vec![])
+    .unwrap();
+    for order in [2, 4] {
+        let tol = conservation_tolerance(order);
+        for (name, cluster) in [("J'", &quench_jp), ("J at J' = 0", &quench_j)] {
+            let run = kanamori_run(cluster, order);
+            let (g, sigma, born) = solve_k2b(&run, cluster);
+            let s = series_k2b(&run, &g, &sigma, &born);
+            let (dn, de) = s.conservation(run.contour.dt(), 0.0);
+            eprintln!("C2: quench of {name} order {order}: |dN|/N {dn:.3e} |dE|/N {de:.3e}");
             assert!(
                 dn <= tol && de <= tol,
                 "quench of {name}, order {order}: {dn:.3e} {de:.3e}"

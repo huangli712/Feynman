@@ -2865,3 +2865,103 @@ fn memory_budget_option_is_validated() {
         stdout(&out)
     );
 }
+
+/// The solver block of the cases of `run.drift_sz`: 20 steps of `0.05`,
+/// 64 Matsubara intervals, the order 2, one thread.
+const SZ_SOLVER: &str =
+    "\n[solver]\nnt = 20\nntau = 64\ntmax = 1.0\nbeta = 5.0\norder = 2\nthreads = 1\n";
+
+/// The value of the report line `run.drift_sz` of the standard output.
+fn drift_sz(out: &Output) -> f64 {
+    stdout(out)
+        .lines()
+        .find_map(|line| line.strip_prefix("run.drift_sz = "))
+        .expect("the line run.drift_sz")
+        .parse::<f64>()
+        .unwrap()
+}
+
+/// The Kanamori atom (two orbitals) and the Kanamori dimer in the second
+/// Born approximation, polarized by the Zeeman field `0.4`, with the
+/// spin-flip term `J: 0 -> 0.3` at `t = 0`: the measured `run.drift_sz`
+/// (the quick build, 2026-12-11).
+const SZ_KANAMORI_ATOM: f64 = 2.37933e-05;
+const SZ_KANAMORI_DIMER: f64 = 7.40080e-05;
+
+/// The ring of four cells with a bond `V` in GW, polarized by the Zeeman
+/// field `0.4`, with the quench `U: 2 -> 3` at `t = 0`: the measured
+/// `run.drift_sz`.
+const SZ_RING_BONDS: f64 = 6.73813e-05;
+
+/// V20 (d) of the v5 plan: the report line `run.drift_sz`, after
+/// `run.drift_e`, on the five subcommands; `N_up` and `N_down` are
+/// conserved by every term of the tables, so the line is `0` on the free
+/// minimal inputs and a residual of the solve on a par with `run.drift_n`
+/// after a quench: at most three times its measured value on a polarized
+/// Kanamori atom and dimer whose spin-flip term is switched on at
+/// `t = 0`, and on a polarized ring with a bond `V`
+/// (`docs/theory/lattice.md`, section 10).
+#[test]
+fn run_drift_sz_line() {
+    for model in MODELS {
+        let dir = env::temp_dir().join(format!("feynman-cli-{}-sz-{model}", id()));
+        let path = config(&format!("{model}.toml"));
+        let out = run(&[model, path.as_str(), "--output-dir", dir.to_str().unwrap()]);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(exit_code(&out), 0, "{}", text(&out));
+        let text = stdout(&out);
+        let lines: Vec<&str> = text.lines().collect();
+        let e = lines
+            .iter()
+            .position(|line| line.starts_with("run.drift_e = "))
+            .unwrap();
+        assert!(
+            lines[e + 1].starts_with("run.drift_sz = "),
+            "{}",
+            stdout(&out)
+        );
+        assert_eq!(drift_sz(&out), 0.0, "{model}: {}", stdout(&out));
+    }
+
+    // the polarized cases after a quench: a fresh directory per run
+    let atom = "[kanamori]\napproximation = \"2b\"\nsites = 1\norbitals = 2\n\
+                onsite = [0.0, 0.0]\nhopping = [{ i = 0, j = 1, t = 0.5 }]\n\
+                u = [0.5, 0.5]\nup = [0.3, 0.3]\nj = [0.0, 0.0]\nzeeman = [0.4, 0.4]\n\
+                mu = 0.5\n[[kanamori.drive]]\ntarget = \"j.0\"\nv1 = 0.3\nt0 = 0.0\n\
+                [[kanamori.drive]]\ntarget = \"j.1\"\nv1 = 0.3\nt0 = 0.0\n";
+    let dimer = "[kanamori]\napproximation = \"2b\"\nsites = 2\norbitals = 1\n\
+                 hopping = [{ i = 0, j = 1, t = 1.0 }]\nu = [0.5, 0.5]\nup = [0.3, 0.3]\n\
+                 j = [0.0, 0.0]\nzeeman = [0.4, 0.4]\nmu = 0.5\n\
+                 [[kanamori.drive]]\ntarget = \"j.0\"\nv1 = 0.3\nt0 = 0.0\n\
+                 [[kanamori.drive]]\ntarget = \"j.1\"\nv1 = 0.3\nt0 = 0.0\n";
+    let ring = "[lattice]\napproximation = \"gw\"\nnk = [4]\n\
+                hopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\nu = [2.0]\n\
+                v = [{ oi = 0, oj = 0, r = [1], v = 0.5 }]\nzeeman = [0.4]\nmu = 1.0\n\
+                [[lattice.drive]]\ntarget = \"u.0\"\nv1 = 3.0\nt0 = 0.0\n";
+    let cases = [
+        ("kanamori", atom, SZ_KANAMORI_ATOM),
+        ("kanamori", dimer, SZ_KANAMORI_DIMER),
+        ("lattice", ring, SZ_RING_BONDS),
+    ];
+    for (n, (model, table, measured)) in cases.iter().enumerate() {
+        let scratch = scratch(
+            &format!("sz-{n}"),
+            &format!("{table}{SZ_SOLVER}[output]\ndir = \"out\"\n"),
+        );
+        let dir = env::temp_dir().join(format!("feynman-cli-{}-sz-run-{n}", id()));
+        let out = run(&[
+            model,
+            scratch.as_str(),
+            "--output-dir",
+            dir.to_str().unwrap(),
+        ]);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(exit_code(&out), 0, "{}", text(&out));
+        let value = drift_sz(&out);
+        eprintln!("run.drift_sz of case {n}: {value:.3e} (measured {measured:.3e})");
+        assert!(
+            value <= 3.0 * measured,
+            "case {n}: run.drift_sz {value:.3e}"
+        );
+    }
+}

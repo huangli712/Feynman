@@ -31,7 +31,7 @@ use feynman::config::{Config, Diag, Model, Overrides, Preset};
 use feynman::config::{parse, resolve};
 use feynman::run::execute;
 
-use crate::util::{read_table, scratch};
+use crate::util::{golden_path, read_table, scratch};
 
 /// The free ring of two cells with the hopping `- 0.25` at `mu = 0` (the
 /// poles `- 1 / 2` and `1 / 2`, unsaturated at `beta = 5`) on the spectrum
@@ -232,4 +232,156 @@ fn p3_quenched_ring_keeps_the_sum_rule() {
     eprintln!("P3: |integral - mean| {worst:.3e}, max |integral - n_k (T)| {lag:.3e} (recorded)");
     assert!(worst <= 1e-13, "{worst:.3e}");
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// The path of the golden standard `stem` of a fixed grid: the same file
+/// in both profiles.
+fn golden_of(stem: &str) -> PathBuf {
+    golden_path("placeholder").with_file_name(format!("{stem}.txt"))
+}
+
+/// The free atom (V20 of the v5 plan): one site with the on-site energy
+/// `- 0.5` at `mu = 0` (the pole `- 1 / 2`, unsaturated at `beta = 5`),
+/// on the grid of `FREE_RING`, with the intensity at the probe step
+/// `T = 50` on the window `S = 20`.
+const FREE_ATOM: &str = "[cluster]\nsites = 1\nonsite = [-0.5]\nmu = 0.0\n\
+                         [solver]\nnt = 100\nntau = 128\ntmax = 5.0\nbeta = 5.0\norder = 4\n\
+                         threads = 2\n[observables]\nlist = [\"tr_pes\"]\n\
+                         [observables.tr_pes]\nt = [50]\nwindow = 20\nnfft = 256\n";
+
+/// Case P4 (V20, a cluster): `tr_pes.txt` of the free atom is the golden
+/// standard `v5-tr-pes-atom` (a fixed grid: the same file in both
+/// profiles), `# t site orb omega I`; its intensity is
+/// `2 f (xi) K (omega - xi)` about the pole `xi = - 1 / 2` with the
+/// window kernel of P1, and its frequency integral is the occupation
+/// `n_i (T)` of the site-orbital: the moment of the intensity is the
+/// occupation.
+#[test]
+fn p4_free_atom_is_the_occupied_kernel() {
+    let dir = run_into(Model::Cluster, FREE_ATOM, "p4-free-atom");
+    let text = fs::read_to_string(dir.join("tr_pes.txt")).unwrap();
+    assert_eq!(text.lines().next(), Some("# t site orb omega I"));
+    let rows = read_table(&dir.join("tr_pes.txt"));
+    assert_eq!(rows.len(), 256);
+    assert!(
+        rows.iter()
+            .all(|r| r.len() == 5 && r[0] == 2.5 && r[1] == 0.0 && r[2] == 0.0)
+    );
+    let domega = 2.0 * PI / (256.0 * 0.05);
+    let pole = -0.5f64;
+    let f = 1.0 / (1.0 + (5.0 * pole).exp());
+    let mut worst = 0.0f64;
+    let mut peak = (f64::NAN, f64::NEG_INFINITY);
+    for row in &rows {
+        let expected = 2.0 * f * kernel(row[3] - pole, 20, 0.05);
+        worst = worst.max((row[4] - expected).abs());
+        if row[4] > peak.1 {
+            peak = (row[3], row[4]);
+        }
+    }
+    let nearest = (peak.0 - pole).abs();
+    let integral: f64 = rows.iter().map(|r| r[4] * domega).sum();
+    let density = read_table(&dir.join("density.txt"));
+    let now = density[50][1];
+    eprintln!(
+        "P4: |I - 2 f K| {worst:.3e}, the maximum at omega {} (within {nearest:.3e} of the pole, half a spacing {:.3e}), the integral {integral:.15} against n_i (T) {now:.15}",
+        peak.0,
+        0.5 * domega
+    );
+    let golden = fs::read_to_string(golden_of("v5-tr-pes-atom")).unwrap();
+    assert_eq!(text, golden);
+    assert!(worst <= 1e-8, "{worst:.3e}");
+    assert!(nearest <= 0.5 * domega + 1e-12, "{nearest:.3e}");
+    assert!(
+        (integral - now).abs() <= 1e-13,
+        "{:.3e}",
+        (integral - now).abs()
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Writes the golden standard of the free atom (ignored): `cargo test
+/// --test tr_pes write_golden_tr_pes_atom -- --ignored`.
+#[test]
+#[ignore]
+fn write_golden_tr_pes_atom() {
+    let dir = run_into(Model::Cluster, FREE_ATOM, "p4-golden");
+    fs::copy(dir.join("tr_pes.txt"), golden_of("v5-tr-pes-atom")).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case P5 (V20, a Kanamori table): the two-orbital atom of the Kanamori
+/// example (`configs/kanamori-2b.toml`) under the second Born, a
+/// stationary run: `# t site orb omega I` with one block of frequencies
+/// per site-orbital, and the frequency integral of a block is the
+/// probe-weighted mean of the occupation `n_i (t)` of `density.txt` on
+/// the window (the sum rule of P2); `orbs` selects the site-orbitals;
+/// and `k` is refused on the cluster tables.
+#[test]
+fn p5_kanamori_atom_sum_rule() {
+    let text = String::from(
+        "[kanamori]\napproximation = \"2b\"\nsites = 1\norbitals = 2\n\
+         onsite = [0.0, 0.0]\nu = [2.0, 2.0]\nup = [1.2, 1.2]\nj = [0.3, 0.3]\n\
+         mu = 1.5\n[solver]\nnt = 20\nntau = 48\ntmax = 1.0\nbeta = 10.0\norder = 4\n\
+         threads = 2\n[observables]\nlist = [\"tr_pes\"]\n\
+         [observables.tr_pes]\nt = [10]\nwindow = 4\nnfft = 128\n",
+    );
+    let dir = run_into(Model::Kanamori, &text, "p5-kanamori");
+    let rows = read_table(&dir.join("tr_pes.txt"));
+    let density = read_table(&dir.join("density.txt"));
+    assert_eq!(rows.len(), 2 * 128);
+    assert!(
+        rows.iter()
+            .all(|r| r.len() == 5 && r[0] == 0.5 && r[1] == 0.0)
+    );
+    assert!(rows[..128].iter().all(|r| r[2] == 0.0));
+    assert!(rows[128..].iter().all(|r| r[2] == 1.0));
+    let domega = 2.0 * PI / (128.0 * 0.05);
+    let mut worst = 0.0f64;
+    for (i, block) in rows.chunks(128).enumerate() {
+        let integral: f64 = block.iter().map(|r| r[4] * domega).sum();
+        // the probe-weighted mean of n_i (t) on the window
+        let (mut sum, mut norm) = (0.0f64, 0.0f64);
+        for a in -4..=4 {
+            let weight = envelope(a, 4).powi(2);
+            sum += weight * density[(10 + a) as usize][1 + i];
+            norm += weight;
+        }
+        let mean = sum / norm;
+        eprintln!(
+            "P5: site-orbital {i}: the integral {integral:.15}, the probe-weighted mean {mean:.15}"
+        );
+        worst = worst.max((integral - mean).abs());
+    }
+    eprintln!("P5: |integral - mean| {worst:.3e}");
+    assert!(worst <= 1e-13, "{worst:.3e}");
+    let _ = fs::remove_dir_all(&dir);
+    // `orbs` selects the site-orbitals
+    let selected = text.replacen("nfft = 128\n", "nfft = 128\norbs = [1]\n", 1);
+    let dir = run_into(Model::Kanamori, &selected, "p5-orbs");
+    let rows = read_table(&dir.join("tr_pes.txt"));
+    assert_eq!(rows.len(), 128);
+    assert!(rows.iter().all(|r| r[2] == 1.0));
+    let _ = fs::remove_dir_all(&dir);
+    // `k` is not taken on the cluster tables
+    for (model, table) in [
+        (Model::Cluster, FREE_ATOM),
+        (Model::Kanamori, text.as_str()),
+    ] {
+        let with_k = table.replacen("window = ", "k = [0]\nwindow = ", 1);
+        let diags = resolve(
+            &parse(&with_k).unwrap(),
+            model,
+            Preset::Default,
+            &Overrides::default(),
+        )
+        .unwrap_err();
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.path == "observables.tr_pes.k"
+                    && d.message == "a cluster has no k points"),
+            "{with_k}"
+        );
+    }
 }

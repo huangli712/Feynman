@@ -637,3 +637,288 @@ fn t9_invalid_selections_are_configuration_errors() {
         assert!(stderr.contains(expected), "{model}: {stderr}");
     }
 }
+
+/// The observable table of the equal-time correlations (V20 (c)): the
+/// list and the selection, without a Wigner parameter.
+fn equal_time_table(selection: &str) -> String {
+    format!("[observables]\nlist = [\"equal_time\"]\n[observables.equal_time]\n{selection}")
+}
+
+/// The text of the GW dimer with the equal-time correlations of its
+/// density channel.
+fn dimer_equal_time_text() -> String {
+    format!("{DIMER}{SOLVER}{}", equal_time_table("channel = \"gw\"\n"))
+}
+
+/// Case T10: `equal_time.txt` of the GW dimer is the golden standard
+/// `v5-equal-time-gw-dimer` (a fixed grid: the same file in both
+/// profiles): `# t quantity channel i j re im`, the four diagonal
+/// elements of the `4 x 4` spin-orbital block at the 21 steps of the
+/// real axis (no Matsubara row); the summary names the selection.
+#[test]
+fn t10_equal_time_gw_dimer_golden() {
+    let dir = run(Model::Cluster, &dimer_equal_time_text(), "et-dimer");
+    let text = fs::read_to_string(dir.join("equal_time.txt")).unwrap();
+    assert_eq!(text.lines().next(), Some("# t quantity channel i j re im"));
+    let rows = read_table(&dir.join("equal_time.txt"));
+    assert_eq!(rows.len(), 21 * 4);
+    assert!(
+        rows.iter()
+            .all(|r| r.len() == 7 && r[1] == 0.0 && r[2] == 0.0 && r[3] == r[4])
+    );
+    let elements: Vec<f64> = rows[..4].iter().map(|r| r[3]).collect();
+    assert_eq!(elements, [0.0, 1.0, 2.0, 3.0]);
+    assert_eq!(
+        text,
+        fs::read_to_string(golden_of("v5-equal-time-gw-dimer")).unwrap()
+    );
+    let summary = fs::read_to_string(dir.join("summary.txt")).unwrap();
+    assert!(summary.contains("observables.equal_time.quantity = chi\n"));
+    assert!(summary.contains("observables.equal_time.channel = gw\n"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Writes the golden standard of the equal-time correlations (ignored):
+/// `cargo test --test two_particle write_golden_equal_time -- --ignored`.
+#[test]
+#[ignore]
+fn write_golden_equal_time() {
+    let dir = run(Model::Cluster, &dimer_equal_time_text(), "et-golden");
+    fs::copy(
+        dir.join("equal_time.txt"),
+        golden_of("v5-equal-time-gw-dimer"),
+    )
+    .unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case T11: the rows are the elements of the lesser component of the
+/// block on the equal-time diagonal, read through `auxiliaries()` of the
+/// same solve through the library, at every step.
+#[test]
+fn t11_equal_time_rows_are_the_lesser_diagonal() {
+    let dir = run(Model::Cluster, &dimer_equal_time_text(), "et-block");
+    let rows = read_table(&dir.join("equal_time.txt"));
+    let cluster = hubbard_dimer(Coupling::constant(2.0), Coupling::constant(1.0));
+    let solver = Run::with_grid(&cluster, 2, 0.5, 20, 128, 5.0, 0.05);
+    let mut gw = GW::new(&cluster, 20, 0.05);
+    let _ = solver.solve(&mut gw);
+    let chi = gw
+        .auxiliaries()
+        .into_iter()
+        .find(|a| a.quantity == AuxQuantity::Chi)
+        .unwrap();
+    let green = chi.green;
+    let d = green.size1;
+    assert_eq!(d, 4);
+    let mut worst = 0.0f64;
+    for r in &rows {
+        let step = (r[0] / 0.05).round() as i64;
+        let a = r[3] as usize;
+        let value = green.less.block(green.less.idx(step, step))[a * d + a];
+        worst = worst.max((value - Complex::new(r[5], r[6])).abs());
+    }
+    eprintln!("T11: |rows - chi^< (t, t)| {worst:.3e}");
+    // the run and the library solve are two paths: their rounding
+    assert!(worst <= 1e-12, "{worst:.3e}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case T12: at the vanishing interaction `chi` of GW is its source and
+/// `i chi^< (t, t)` is the connected density-density correlation of the
+/// free trajectory, `rho_{a b} (delta_{a b} - rho_{b a})` for the
+/// density matrix `rho` of the same solve through the library
+/// (`docs/theory/spectrum.md`, section 7): every element of the `4 x 4`
+/// block of the free dimer at every step; on the free atom `rho (1 - rho)`
+/// with the occupation `rho` of the propagated state, and `f (1 - f)` with
+/// the occupation `f` of the mode at the first step.
+#[test]
+fn t12_free_trajectory_matches_wick() {
+    let free = DIMER.replace("u = [2.0, 2.0]", "u = [0.0, 0.0]");
+    let mut elements = String::from("channel = \"gw\"\nelements = [");
+    for a in 0..4 {
+        for b in 0..4 {
+            elements.push_str(&format!("{{ i = {a}, j = {b} }}, "));
+        }
+    }
+    elements.replace_range(elements.len() - 2.., "]\n");
+    let text = format!("{free}{SOLVER}{}", equal_time_table(&elements));
+    let dir = run(Model::Cluster, &text, "et-wick");
+    let rows = read_table(&dir.join("equal_time.txt"));
+    assert_eq!(rows.len(), 21 * 16);
+    let cluster = hubbard_dimer(Coupling::constant(0.0), Coupling::constant(1.0));
+    let solver = Run::with_grid(&cluster, 2, 0.5, 20, 128, 5.0, 0.05);
+    let mut gw = GW::new(&cluster, 20, 0.05);
+    let (g, _) = solver.solve(&mut gw);
+    let mut worst = 0.0f64;
+    for r in &rows {
+        let step = (r[0] / 0.05).round() as i64;
+        let (a, b) = (r[3] as usize, r[4] as usize);
+        let rho = kadanoffbaym::observables::density_matrix(
+            g.get(feynman::greens::KPointIdx(0), 0),
+            step,
+        );
+        let expected = if a == b {
+            rho.get(a, a) * (1.0 - rho.get(a, a))
+        } else {
+            -rho.get(a, b) * rho.get(b, a)
+        };
+        // `i` times the row
+        worst = worst.max((-r[6] - expected).abs().max(r[5].abs()));
+    }
+    eprintln!("T12: |i chi^< (t, t) - Wick| {worst:.3e}");
+    assert!(worst <= 1e-9, "{worst:.3e}");
+    let _ = fs::remove_dir_all(&dir);
+
+    // the free atom: `f (1 - f)` with `f` the occupation of the mode at
+    // the first step, and `rho (1 - rho)` with the occupation `rho` of
+    // the propagated state at every step (the density file of the same
+    // run): the real-time propagation of the free atom at the order 2 is
+    // not exactly stationary (the density drifts by 4.4e-5 over the run),
+    // so the stationary value is left by the drift of `rho` alone
+    let atom =
+        "[cluster]\napproximation = \"gw\"\nsites = 1\nonsite = [0.0]\nu = [0.0]\nmu = 1.0\n";
+    let text = format!("{atom}{SOLVER}{}", equal_time_table("channel = \"gw\"\n"));
+    let dir = run(Model::Cluster, &text, "et-atom");
+    let rows = read_table(&dir.join("equal_time.txt"));
+    let density = read_table(&dir.join("density.txt"));
+    assert_eq!(rows.len(), 21 * 2);
+    assert_eq!(density.len(), 21);
+    let f = 1.0 / (1.0 + (-5.0f64).exp());
+    let mut worst = 0.0f64;
+    let mut left = 0.0f64;
+    for (step, n) in rows.chunks(2).zip(density.iter()) {
+        let rho = n[1] / 2.0;
+        for r in step {
+            // `i` times the row against the propagated occupation
+            worst = worst.max((-r[6] - rho * (1.0 - rho)).abs().max(r[5].abs()));
+            // against the stationary value, within the drift of `rho`
+            let drift = (-r[6] - f * (1.0 - f)).abs();
+            left = left.max(drift - (rho - f).abs());
+        }
+    }
+    eprintln!("T12: |i chi^< (t, t) - rho (1 - rho)| {worst:.3e}");
+    assert!(worst <= 1e-12, "{worst:.3e}");
+    eprintln!("T12: |i chi^< (t, t) - f (1 - f)| - |rho - f| {left:.3e}");
+    assert!(left <= 1e-12, "{left:.3e}");
+    let first = (-rows[0][6] - f * (1.0 - f)).abs();
+    eprintln!("T12: |i chi^< (0, 0) - f (1 - f)| {first:.3e}");
+    assert!(first <= 1e-11, "{first:.3e}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case T13: the column sets of a lattice-type model: the electronic
+/// blocks of GW on the ring carry the q point and the spin, the phonon
+/// polarization of a phonon table neither a channel nor elements.
+#[test]
+fn t13_equal_time_shapes_of_a_lattice_and_a_phonon_table() {
+    let text = format!(
+        "{RING}approximation = \"gw\"\n{SOLVER}{}",
+        equal_time_table("channel = \"charge\"\n")
+    );
+    let dir = run(Model::Lattice, &text, "et-ring");
+    assert_eq!(
+        fs::read_to_string(dir.join("equal_time.txt"))
+            .unwrap()
+            .lines()
+            .next(),
+        Some("# t quantity channel q spin i j re im")
+    );
+    let rows = read_table(&dir.join("equal_time.txt"));
+    // the ring has two q points and two spins; its blocks have one element
+    assert_eq!(rows.len(), 21 * 2 * 2);
+    assert!(rows.iter().all(|r| r.len() == 9
+        && r[1] == 0.0
+        && r[2] == 3.0
+        && r[5] == r[6]
+        && r[5] == 0.0));
+    let _ = fs::remove_dir_all(&dir);
+
+    let holstein = "[holstein]\napproximation = \"migdal\"\nnk = [2]\ng = 0.3\nomega = [1.0]\n";
+    let solver = "[solver]\nnt = 20\nntau = 64\ntmax = 1.0\nbeta = 5.0\norder = 2\n";
+    let text = format!(
+        "{holstein}{solver}{}",
+        equal_time_table("quantity = \"chi\"\n")
+    );
+    let dir = run(Model::Holstein, &text, "et-holstein");
+    assert_eq!(
+        fs::read_to_string(dir.join("equal_time.txt"))
+            .unwrap()
+            .lines()
+            .next(),
+        Some("# t quantity q re im")
+    );
+    let rows = read_table(&dir.join("equal_time.txt"));
+    assert_eq!(rows.len(), 21 * 2);
+    assert!(rows.iter().all(|r| r.len() == 5 && r[1] == 0.0));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case T14: the invalid selections of `equal_time` are configuration
+/// errors, the exit code 1 with the cause: the quantity `screened`, a
+/// Wigner parameter, the missing table, an approximation without
+/// auxiliary blocks, a missing channel, a q point on a cluster and a
+/// channel on a phonon table.
+#[test]
+fn t14_invalid_equal_time_selections_are_configuration_errors() {
+    let hartree = DIMER.replace("approximation = \"gw\"", "approximation = \"hf\"");
+    let holstein = "[holstein]\napproximation = \"migdal\"\nnk = [2]\ng = 0.3\nomega = [1.0]\n";
+    let solver = "[solver]\nnt = 20\nntau = 64\ntmax = 1.0\nbeta = 5.0\norder = 2\n";
+    let cases = [
+        (
+            "cluster",
+            format!(
+                "{DIMER}{SOLVER}{}",
+                equal_time_table("quantity = \"screened\"\nchannel = \"gw\"\n")
+            ),
+            "`equal_time` writes `chi` alone",
+        ),
+        (
+            "cluster",
+            format!(
+                "{DIMER}{SOLVER}{}",
+                equal_time_table("channel = \"gw\"\nt = [10]\n")
+            ),
+            "observables.equal_time.t (line ",
+        ),
+        (
+            "cluster",
+            format!("{DIMER}{SOLVER}[observables]\nlist = [\"equal_time\"]\n"),
+            "observables.equal_time: missing required table",
+        ),
+        (
+            "cluster",
+            format!(
+                "{hartree}{SOLVER}{}",
+                equal_time_table("channel = \"gw\"\n")
+            ),
+            "not defined for the approximation `hf`",
+        ),
+        (
+            "cluster",
+            format!("{DIMER}{SOLVER}{}", equal_time_table("q = [0]\n")),
+            "observables.equal_time.channel: missing required key",
+        ),
+        (
+            "cluster",
+            format!(
+                "{DIMER}{SOLVER}{}",
+                equal_time_table("channel = \"gw\"\nq = [0]\n")
+            ),
+            "observables.equal_time.q (line ",
+        ),
+        (
+            "holstein",
+            format!(
+                "{holstein}{solver}{}",
+                equal_time_table("channel = \"gw\"\n")
+            ),
+            "observables.equal_time.channel (line ",
+        ),
+    ];
+    for (model, text, expected) in cases {
+        let (code, stderr) = failure(model, &text, "et-errors");
+        assert_eq!(code, 1, "{model}: {stderr}");
+        assert!(stderr.contains(expected), "{model}: {stderr}");
+    }
+}

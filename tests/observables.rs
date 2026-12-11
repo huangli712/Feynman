@@ -1583,7 +1583,8 @@ fn n3_3_half_filled_atom_slope() {
 }
 
 /// Case N3-4: `double_occupancy_total` is defined for the cluster and
-/// the lattice tables alone: the phonon tables and the Kanamori table
+/// the lattice tables and, since V20 of the v5 plan, for the
+/// Hubbard-Holstein table: the phonon table and the Kanamori table
 /// report it on the line of `list`.
 #[test]
 fn n3_4_model_support() {
@@ -1591,10 +1592,6 @@ fn n3_4_model_support() {
                  [observables]\nlist = [\"double_occupancy_total\"]\n";
     for (model, table) in [
         ("holstein", "[holstein]\nnk = [2]\ng = 0.3\n"),
-        (
-            "hubbard-holstein",
-            "[hubbard-holstein]\nnk = [2]\nu = [1.0]\ng = 0.3\n",
-        ),
         ("kanamori", "[kanamori]\n"),
     ] {
         let text = format!("{table}{solver}");
@@ -1618,6 +1615,10 @@ fn n3_4_model_support() {
             "[cluster]\nsites = 2\nu = [1.0, 1.0]\nmu = 0.5\n",
         ),
         ("lattice", "[lattice]\nnk = [2]\nu = [1.0]\nmu = 0.5\n"),
+        (
+            "hubbard-holstein",
+            "[hubbard-holstein]\nnk = [2]\nu = [1.0]\ng = 0.3\n",
+        ),
     ] {
         let text = format!("{table}{solver}");
         resolve(
@@ -1627,6 +1628,103 @@ fn n3_4_model_support() {
             &Overrides::default(),
         )
         .unwrap();
+    }
+}
+
+/// Case N3-5 (V20 of the v5 plan): `double_occupancy_total` on the
+/// Hubbard-Holstein table. At `g = 0` the file of `2b+migdal` is the
+/// file of the same lattice under the second Born on the `lattice`
+/// table, byte for byte; with the phonons on, the rows are the Hubbard
+/// column `e_u` of `energy.txt` over `U`, the cross diagram included;
+/// and a bond `v` is taken by `2b+migdal` since V21 of the v5 plan
+/// (its second Born part) and refused by the configuration for
+/// `2b+migdal+cross`, while the observable itself is refused with a
+/// bond: the total double occupancy is the potential energy over the
+/// on-site `U` alone.
+#[test]
+fn n3_5_hubbard_holstein_total_double_occupancy() {
+    let solver = "[solver]\nnt = 10\nntau = 32\ntmax = 0.5\nbeta = 10.0\norder = 4\n";
+    let observables = "[observables]\nlist = [\"double_occupancy_total\"]\n";
+    let table = |approximation: &str, g: f64| {
+        format!(
+            "[hubbard-holstein]\napproximation = \"{approximation}\"\nnk = [2, 2]\n\
+             hopping = [{{ oi = 0, oj = 0, r = [1, 0], t = -1.0 }}]\nu = [1.5]\n\
+             mu = -1.0\ng = {g}\nomega = 1.0\n{solver}{observables}"
+        )
+    };
+    // g = 0: the file of the lattice table under the second Born
+    let phonons = run_into(
+        Model::HubbardHolstein,
+        &table("2b+migdal", 0.0),
+        "n3-5-free",
+        1,
+    );
+    let lattice = format!(
+        "[lattice]\napproximation = \"2b\"\nnk = [2, 2]\n\
+         hopping = [{{ oi = 0, oj = 0, r = [1, 0], t = -1.0 }}]\nu = [1.5]\n\
+         mu = -1.0\n{solver}{observables}"
+    );
+    let born = run_into(Model::Lattice, &lattice, "n3-5-lattice", 1);
+    let file = fs::read_to_string(phonons.join("double_occupancy_total.txt")).unwrap();
+    let reference = fs::read_to_string(born.join("double_occupancy_total.txt")).unwrap();
+    let _ = fs::remove_dir_all(&born);
+    let _ = fs::remove_dir_all(&phonons);
+    eprintln!(
+        "N3-5: g = 0: the file of 2b+migdal against the lattice 2b: {} and {} bytes, equal {}",
+        file.len(),
+        reference.len(),
+        file == reference
+    );
+    assert_eq!(file.lines().next(), Some("# t d_U"));
+    assert_eq!(file, reference);
+    // the phonons on: the rows are the Hubbard column over U
+    for approximation in ["2b+migdal", "2b+migdal+cross"] {
+        let dir = run_into(
+            Model::HubbardHolstein,
+            &table(approximation, 0.3),
+            "n3-5-coupled",
+            1,
+        );
+        let total = read_table(&dir.join("double_occupancy_total.txt"));
+        let energy = read_table(&dir.join("energy.txt"));
+        assert_eq!(energy[0].len(), 6);
+        assert_eq!(total.len(), energy.len());
+        let worst = total
+            .iter()
+            .zip(&energy)
+            .map(|(d, e)| (d[0] - e[0]).abs().max((d[1] * 1.5 - e[2]).abs()))
+            .fold(0.0f64, f64::max);
+        eprintln!(
+            "N3-5: {approximation}: {} rows, |U d_U - e_u| {worst:.3e}, d_U (0) {:.12}",
+            total.len(),
+            total[0][1]
+        );
+        assert!(worst <= 1e-15, "{approximation}: {worst:.3e}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+    // a bond `v`: refused for `2b+migdal+cross` (the cross diagram
+    // leaves out the exchange term of a bond) and, for both
+    // approximations, for this observable, the total double occupancy
+    // being the potential energy over the on-site `U` alone (V21 of the
+    // v5 plan)
+    for approximation in ["2b+migdal", "2b+migdal+cross"] {
+        let text = table(approximation, 0.3).replacen(
+            "u = [1.5]\n",
+            "u = [1.5]\nv = [{ oi = 0, oj = 0, r = [1, 0], v = 0.3 }]\n",
+            1,
+        );
+        let diags = resolve(
+            &parse(&text).unwrap(),
+            Model::HubbardHolstein,
+            Preset::Default,
+            &Overrides::default(),
+        )
+        .unwrap_err();
+        assert!(
+            diags.iter().any(|d| d.path == "observables.list.0"
+                && d.message.contains("not defined with a non-local V term")),
+            "{approximation}: {diags:?}"
+        );
     }
 }
 

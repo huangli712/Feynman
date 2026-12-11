@@ -36,7 +36,7 @@ use feynman::run::execute;
 
 use crate::util::LatticeRun;
 
-use crate::util::{holstein, read_table, ring, scratch};
+use crate::util::{golden_path, holstein, read_table, ring, scratch};
 
 /// The solver of the lattice cases: 20 steps of `0.05`, 128 Matsubara
 /// intervals, the order 4.
@@ -356,4 +356,217 @@ fn w1_5_cluster_rows_carry_the_hartree_field() {
     assert!(imaginary <= 1e-15, "{imaginary:.3e}");
     assert!(weight <= 1e-15, "{weight:.3e}");
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// The path of the golden standard `stem` of a fixed grid: the same file
+/// in both profiles.
+fn golden_of(stem: &str) -> PathBuf {
+    golden_path("placeholder").with_file_name(format!("{stem}.txt"))
+}
+
+/// The HF dimer of W1-5 with the self-energy spectrum.
+fn hf_dimer() -> String {
+    format!(
+        "[cluster]\nsites = 2\nhopping = [{{ i = 0, j = 1, t = 1.0 }}]\n\
+         u = [1.0, 1.0]\nmu = 1.0\n{SOLVER}[observables]\n\
+         list = [\"self_energy\"]\n[observables.self_energy]\n{PROBE}"
+    )
+}
+
+/// Case W1-6 (V20 of the v5 plan, a cluster): `self_energy.txt` of the
+/// HF dimer, `# t site orb spin omega ReSigma ImSigma`, one row per
+/// site-orbital, spin and frequency; at Hartree-Fock the two-time part
+/// vanishes, so `ReSigma` is the Hartree field `U n_i / 2` of the spin at
+/// every frequency and `ImSigma` vanishes.
+#[test]
+fn w1_6_cluster_rows_are_the_hartree_field() {
+    let dir = run_into(Model::Cluster, &hf_dimer(), "w1-6-hf-dimer");
+    let text = fs::read_to_string(dir.join("self_energy.txt")).unwrap();
+    assert_eq!(
+        text.lines().next(),
+        Some("# t site orb spin omega ReSigma ImSigma")
+    );
+    let spectrum = read_table(&dir.join("self_energy.txt"));
+    let density = read_table(&dir.join("density.txt"));
+    assert_eq!(spectrum.len(), 2 * 2 * 128);
+    let (mut worst, mut imaginary) = (0.0f64, 0.0f64);
+    for (n, row) in spectrum.iter().enumerate() {
+        // the rows: the site-orbital, then the spin, then the frequency
+        let (i, spin) = (n / 256, (n / 128) % 2);
+        assert_eq!(row.len(), 7);
+        assert_eq!(row[0], 0.5);
+        assert_eq!((row[1], row[2], row[3]), (i as f64, 0.0, spin as f64));
+        // `# t n0 n1`: the density of the site-orbital at the probe step 10
+        let expected = 0.5 * density[10][1 + i];
+        worst = worst.max((row[5] - expected).abs());
+        imaginary = imaginary.max(row[6].abs());
+    }
+    eprintln!("W1-6: |ReSigma - U n_i / 2| {worst:.3e}, |ImSigma| {imaginary:.3e}");
+    assert!(worst <= 1e-13, "{worst:.3e}");
+    assert!(imaginary <= 1e-15, "{imaginary:.3e}");
+    // `k` is not taken on the cluster tables
+    let with_k = hf_dimer().replacen("window = ", "k = [0]\nwindow = ", 1);
+    let diags = resolve(
+        &parse(&with_k).unwrap(),
+        Model::Cluster,
+        Preset::Default,
+        &Overrides::default(),
+    )
+    .unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.path == "observables.self_energy.k"
+                && d.message == "a cluster has no k points"),
+        "{with_k}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The dimer quench of W1-7: the asymmetric dimer (`onsite = [-0.4,
+/// 0.6]`, the hopping `1`, `mu = 0.1`) with `U: 0 -> 0.5` at `t = 0`,
+/// under the second Born, on the grid of `tests/spectral_ed.rs` (40
+/// steps of `0.05`, 64 Matsubara intervals, the order 4), the spectrum
+/// at the probe step `T = 20` on the window `S = 10` (`nfft = 256`), on
+/// the table `table` with the layout `sites` and `hopping`; `drive`
+/// names the table of the drives.
+fn quench(table: &str, sites: &str, hopping: &str, drive: &str) -> String {
+    format!(
+        "{table}\napproximation = \"2b\"\n{sites}\nonsite = [-0.4, 0.6]\n\
+         hopping = [{{ {hopping} }}]\nu = [0.0, 0.0]\nmu = 0.1\n\
+         [[{drive}.drive]]\ntarget = \"u.0\"\nv1 = 0.5\nt0 = 0.0\n\
+         [[{drive}.drive]]\ntarget = \"u.1\"\nv1 = 0.5\nt0 = 0.0\n\
+         [solver]\nnt = 40\nntau = 64\ntmax = 2.0\nbeta = 5.0\norder = 4\nthreads = 2\n\
+         [observables]\nlist = [\"self_energy\"]\n[observables.self_energy]\n\
+         t = [20]\nwindow = 10\nnfft = 256\n"
+    )
+}
+
+/// The dimer quench on the cluster table.
+fn dimer_quench() -> String {
+    quench("[cluster]", "sites = 2", "i = 0, j = 1, t = 1.0", "cluster")
+}
+
+/// The dimer quench as a lattice of one cell, the reference cell of the
+/// Gamma point of the cluster.
+fn cell_quench() -> String {
+    quench(
+        "[lattice]",
+        "nk = [1]\nbasis = [[0.0], [1.0]]",
+        "oi = 0, oj = 1, r = [0], t = 1.0",
+        "lattice",
+    )
+}
+
+/// Case W1-7 (V20, a cluster against its reference cell): the
+/// `self_energy.txt` of the dimer quench under the second Born is the
+/// golden standard `v5-self-energy-dimer` (a fixed grid: the same file
+/// in both profiles), and its rows are those of the reference cell of
+/// the Gamma point on the `lattice` table: the site-orbital `i` of the
+/// cluster is the site-orbital `orb = i` of the cell at `k = 0`, in the
+/// same order.
+#[test]
+fn w1_7_quenched_dimer_is_the_reference_cell() {
+    let dir = run_into(Model::Cluster, &dimer_quench(), "w1-7-dimer");
+    let text = fs::read_to_string(dir.join("self_energy.txt")).unwrap();
+    let rows = read_table(&dir.join("self_energy.txt"));
+    assert_eq!(rows.len(), 2 * 2 * 256);
+    let _ = fs::remove_dir_all(&dir);
+    let cell = run_into(Model::Lattice, &cell_quench(), "w1-7-cell");
+    let reference = read_table(&cell.join("self_energy.txt"));
+    let _ = fs::remove_dir_all(&cell);
+    assert_eq!(reference.len(), rows.len());
+    let mut worst = 0.0f64;
+    for (r, c) in rows.iter().zip(&reference) {
+        // `# t k orb spin omega ReSigma ImSigma`: the k point 0, the
+        // site-orbital, the spin and the frequency of the cluster row
+        assert!(c[0] == r[0] && c[1] == 0.0 && c[2] == r[1] && c[3] == r[3]);
+        assert!(c[4] == r[4]);
+        worst = worst.max((r[5] - c[5]).abs()).max((r[6] - c[6]).abs());
+    }
+    eprintln!(
+        "W1-7: |cluster - reference cell| {worst:.3e} on {} rows",
+        rows.len()
+    );
+    let golden = fs::read_to_string(golden_of("v5-self-energy-dimer")).unwrap();
+    assert_eq!(text, golden);
+    assert!(worst <= 1e-12, "{worst:.3e}");
+}
+
+/// Writes the golden standard of the dimer quench (ignored): `cargo test
+/// --test self_energy write_golden_self_energy -- --ignored`.
+#[test]
+#[ignore]
+fn write_golden_self_energy() {
+    let dir = run_into(Model::Cluster, &dimer_quench(), "w1-7-golden");
+    fs::copy(
+        dir.join("self_energy.txt"),
+        golden_of("v5-self-energy-dimer"),
+    )
+    .unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case W1-8 (V20, a Kanamori table): the two-orbital atom of the
+/// Kanamori example (`configs/kanamori-2b.toml`) at Hartree-Fock, a
+/// stationary run: `ReSigma` is the Hartree field of the Kanamori vertex
+/// at every frequency, `U n_{m -sigma} + (U' - J) n_{m' sigma} + U'
+/// n_{m' -sigma}` with `m'` the other orbital (`docs/theory/kanamori.md`,
+/// section 3; the coherences of the atom vanish), read from
+/// `spin_density.txt`, and `ImSigma` vanishes; `orbs` selects the
+/// site-orbitals and `k` is refused.
+#[test]
+fn w1_8_kanamori_atom_hartree_field() {
+    let text = format!(
+        "[kanamori]\napproximation = \"hf\"\nsites = 1\norbitals = 2\n\
+         onsite = [0.0, 0.0]\nu = [2.0, 2.0]\nup = [1.2, 1.2]\nj = [0.3, 0.3]\n\
+         mu = 1.5\n{SOLVER}[observables]\nlist = [\"self_energy\", \"spin_density\"]\n\
+         [observables.self_energy]\n{PROBE}"
+    );
+    let dir = run_into(Model::Kanamori, &text, "w1-8-kanamori");
+    let spectrum = read_table(&dir.join("self_energy.txt"));
+    let spins = read_table(&dir.join("spin_density.txt"));
+    assert_eq!(spectrum.len(), 2 * 2 * 128);
+    // `# t site orb spin n`: the density of the orbital `m` and the spin
+    // `sigma` at the probe step 10
+    let n = |m: usize, sigma: usize| spins[10 * 4 + 2 * m + sigma][4];
+    let (u, up, j) = (2.0f64, 1.2f64, 0.3f64);
+    let (mut worst, mut imaginary) = (0.0f64, 0.0f64);
+    for (p, row) in spectrum.iter().enumerate() {
+        // the rows: the site-orbital, then the spin, then the frequency
+        let (m, sigma) = (p / 256, (p / 128) % 2);
+        assert_eq!(row.len(), 7);
+        assert_eq!((row[1], row[2], row[3]), (0.0, m as f64, sigma as f64));
+        let other = 1 - m;
+        let expected = u * n(m, 1 - sigma) + (up - j) * n(other, sigma) + up * n(other, 1 - sigma);
+        worst = worst.max((row[5] - expected).abs());
+        imaginary = imaginary.max(row[6].abs());
+    }
+    eprintln!("W1-8: |ReSigma - Hartree field| {worst:.3e}, |ImSigma| {imaginary:.3e}");
+    assert!(worst <= 1e-13, "{worst:.3e}");
+    assert!(imaginary <= 1e-15, "{imaginary:.3e}");
+    let _ = fs::remove_dir_all(&dir);
+    // `orbs` selects the site-orbitals
+    let selected = text.replacen("nfft = 128\n", "nfft = 128\norbs = [1]\n", 1);
+    let dir = run_into(Model::Kanamori, &selected, "w1-8-orbs");
+    let rows = read_table(&dir.join("self_energy.txt"));
+    assert_eq!(rows.len(), 2 * 128);
+    assert!(rows.iter().all(|r| r[2] == 1.0));
+    let _ = fs::remove_dir_all(&dir);
+    // `k` is not taken on the Kanamori table
+    let with_k = text.replacen("window = ", "k = [0]\nwindow = ", 1);
+    let diags = resolve(
+        &parse(&with_k).unwrap(),
+        Model::Kanamori,
+        Preset::Default,
+        &Overrides::default(),
+    )
+    .unwrap_err();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.path == "observables.self_energy.k"
+                && d.message == "a cluster has no k points"),
+        "{with_k}"
+    );
 }

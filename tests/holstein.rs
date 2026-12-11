@@ -17,9 +17,10 @@
 //! and the column of the second term of the cross self-energy and the
 //! pairing of the electron line with the phonon mode on a lattice
 //! without inversion symmetry H19 and H20), the dispersive modes, the
-//! one-electron atom and the golden standard
+//! one-electron atom, the golden standard
 //! `tests/golden/p12-migdal-ring-quench.txt` (and `-release.txt`), written by
-//! `write_golden_migdal_ring_quench` (ignored).
+//! `write_golden_migdal_ring_quench` (ignored), and the combination `2b+migdal`
+//! with a non-local bond through its second Born part (H23).
 
 // the shared helpers of `util` are used in full by the other test binaries
 #![allow(dead_code, unused_imports)]
@@ -59,7 +60,7 @@ use crate::util::{Grid, HSTEP, LatticeRun, PhononSeries};
 
 use crate::util::{
     fixed, fourier_to_cluster_general, golden_path, grid, holstein, is_release, max_abs_difference,
-    phonon_scratch, phonon_series, ring,
+    phonon_scratch, phonon_series, ring, ring_with_bonds,
 };
 
 /// The solver order of the conservation cases: 2 in the quick profile,
@@ -696,6 +697,78 @@ fn h6_hubbard_holstein_limits_and_conservation() {
         (2.0e-5, 1.0e-4)
     } else {
         (2.0e-3, 5.0e-3)
+    };
+    assert!(dn <= tol_n, "|dN|/N {dn:.3e}");
+    assert!(de <= tol_e, "|dE|/N {de:.3e}");
+}
+
+/// Case H23 (V21 of the v5 plan): `2b+migdal` takes the non-local bonds
+/// through its second Born part. On the ring of `N = 4` with the
+/// nearest-neighbour bond `V`, at `g = 0` the combination equals the
+/// second Born run with the bond (short grid), and after the quench
+/// `U: 1 -> 2`, `g: 0.2 -> 0.4` the particle number and
+/// `E_0 + E_U + E_ep + E_ph` per cell stay at their values at the quench.
+#[test]
+fn h23_hubbard_holstein_with_bonds() {
+    let (nt, ntau, beta, hstep) = (5, 8, 5.0, 0.05);
+    let gc = Coupling::driven(0.2, 0.4, Drive::step(0.0));
+    // g = 0: the second Born run with the bond
+    let u = Coupling::driven(1.0, 2.0, Drive::step(0.0));
+    let lattice = ring_with_bonds(4, -1.0, u, Coupling::constant(0.5), 1.0);
+    let run = LatticeRun::with_grid(&lattice, 2, 0.5, nt, ntau, beta, hstep);
+    let model = holstein(&lattice, vec![Coupling::constant(0.0); 4], vec![1.0; 4]);
+    let (gb, sb) = run.solve(&mut KPointSecondBorn::new(&lattice, nt, hstep));
+    let (gh, sh) = run.solve(&mut KPointHubbardHolstein::new(&model, nt, hstep));
+    let (dg, ds) = (set_difference(&gh, &gb), set_difference(&sh, &sb));
+    eprintln!("H23: limit g = 0 with the bond: G {dg:.3e} Sigma {ds:.3e}");
+    assert!(
+        dg <= 1e-14 && ds <= 1e-14,
+        "g = 0: G {dg:.3e}, Sigma {ds:.3e}"
+    );
+    // the conservation after the quench
+    let model = holstein(&lattice, vec![gc; 4], vec![1.0; 4]);
+    let run = LatticeRun::with_grid(
+        &lattice,
+        profile_order(),
+        0.5,
+        40,
+        profile_ntau(),
+        beta,
+        HSTEP,
+    );
+    let nt = run.contour.nt;
+    let dt = run.contour.tmax() / nt as f64;
+    let mut hh = KPointHubbardHolstein::new(&model, nt, HSTEP);
+    let (g, _) = run.solve(&mut hh);
+    let s = phonon_series(&run, &g, hh.migdal());
+    let born = hh.born();
+    let etot: Vec<f64> = (0..=nt)
+        .map(|tstp| {
+            let blocks: Vec<DenseMat> = (0..4)
+                .flat_map(|k| (0..SPIN).map(move |spin| born.sigma_at(tstp, k, spin).clone()))
+                .collect();
+            let e_u = potential_energy(
+                tstp,
+                &lattice,
+                &g,
+                hh.sigma_born(),
+                &blocks,
+                &run.integ,
+                beta,
+                dt,
+            );
+            s.e0[tstp as usize] + e_u + s.e_ep[tstp as usize] + s.e_ph[tstp as usize]
+        })
+        .collect();
+    let (dn, de) = (drift(&s.n, 0, s.n[0]), drift(&etot, 0, s.n[0]));
+    eprintln!("H23: quench with the bond: |dN|/N {dn:.3e}, |dE|/N {de:.3e}");
+    // measured: quick 9.171e-4 / 2.650e-3 (the solver order 2), release
+    // 9.004e-6 / 5.737e-5 (the order 4); the thresholds are three times the
+    // measured values, rounded up
+    let (tol_n, tol_e) = if is_release() {
+        (3.0e-5, 1.8e-4)
+    } else {
+        (3.0e-3, 8.0e-3)
     };
     assert!(dn <= tol_n, "|dN|/N {dn:.3e}");
     assert!(de <= tol_e, "|dE|/N {de:.3e}");
