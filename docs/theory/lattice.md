@@ -389,12 +389,14 @@ gauge of section 1. `W^{(2)}`: the scaling of the elements of `P` by the
 vertex `U_a(1) U_b(2)` at the two arguments of every block. `Sigma_k`:
 `bubble2_lines_step` of `G_{k - q}` and `W_q` with the weight `w_q`,
 accumulated over `q`, then the inverse gauge phases. The GW keeps the
-bosonic blocks per `q` (`P`, `F`, `F^cc` and the solution of the two
-channels, `W`) on a block contour of the block size; the `VIE2`
-workspace is shared and reset per `q`; every block of a `q` carries its
-own history, the polarization, the kernels and the solutions of a `q`
-are never shared with another `q`.
-
+bosonic blocks per `q` (`F`, `F^cc` and `chi` of the two channels
+stacked) on a block contour of the block size; its polarization and its
+screened interaction `W` are written and read within a step, so since
+V23b of the v5 plan they are a buffer per chunk of k points and the
+lines of the steps (`kernels::StepRecords`), rebuilt as whole blocks
+after the solve for `two_particle`; the `VIE2` workspace is shared and
+reset per `q`; every block of a `q` carries its own history, the
+kernels and the solutions of a `q` are never shared with another `q`.
 ## 10. The spin `S^z` and its drift (V20)
 
 The total spin along the axis of the two spin blocks, with spin `0` the

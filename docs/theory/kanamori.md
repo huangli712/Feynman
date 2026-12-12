@@ -188,10 +188,13 @@ the tuples in place of the vertex matrix.
 
 `ed::KanamoriModel` is the cluster of section 1 with constant couplings
 and at most four spin-orbitals more than the Hubbard reference allows:
-the sector matrix `K = h - mu N + H_int` is built by applying the tuples
-of the same bare vertex, `c^dag_a c^dag_b c_d c_c` with the Jordan-Wigner
-signs of `ed::basis`, so the reference and the approximations share one
-definition of the interaction. The thermal state and the real-time
+the sector matrix `K = h - mu N + H_int` is built in the physical
+form of section 1 (the densities of `H_int`, the spin flip and the pair
+hopping of `H_J`), with the Jordan-Wigner signs of `ed::basis` and
+independently of the tuple list of the bare vertex that the
+approximations use; the unit tests of `src/ed/kanamori.rs` compare the
+two definitions (`tuples_reproduce_the_hamiltonian` and its case with
+`J'`). The thermal state and the real-time
 evolution are those of `ed::hubbard` through the `SectorModel` trait; with
 `U' = J = J' = 0` and one orbital per site the model is `HubbardModel`.
 

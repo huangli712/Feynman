@@ -545,8 +545,11 @@ preset (`tests/holstein.rs` H22), as after the ramp of `g` (H1).
 ## 6. The workspace and the threads
 
 One bosonic set with a `1 x 1` block per q point for each of `D0_q`,
-`Pi_q`, `F_q`, `F_q^{cc}`, `D_q` and `g_q g_q D_q`, and the scratch of the
-self-energy. The correlation terms `D_q * Pi_q` of section 5 and
+`Pi_q`, `F_q`, `F_q^{cc}` and `D_q`, and the scratch of the
+self-energy. The screened propagator `g_q g_q D_q` is read by the
+self-energy of every k point in the step of its writing alone: since
+V23b of the v5 plan it is one buffer per chunk and the lines of the
+steps per q point (`kernels::StepRecords`). The correlation terms `D_q * Pi_q` of section 5 and
 `D_q * Pi^{cross}_q` of section 4.1 are not sets (V23 of the v5 plan):
 the solve reads them nowhere and the energy reads the lesser component on
 the diagonal alone, which is kept per step record; the whole term of a

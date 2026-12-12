@@ -1,6 +1,8 @@
 # v5 acceptance index
 
-*Stage*: V15-V26 of `.omo/plans/feynman-v5-robustness-and-fills.md` (the
+*Stage*: V15-V26 of `.omo/plans/feynman-v5-robustness-and-fills.md`, with
+the four stages inserted on 2026-12-11 (V15b, V23b, V21b, V20b, the stage
+table of the plan) (the
 v5 plan; its blocking review by Oracle and Momus closed on 2026-12-09 in
 three rounds, the revision log is section 8 of the plan; the owner
 accepted it with ten confirmations, section 9). *Baseline*: Feynman
@@ -1669,48 +1671,455 @@ modified files; the three golden standards of V20 and
 `docs/theory/kpoint-kanamori.md` untracked), against KadanoffBaym
 `9ba596d`, whose tree is clean. Nothing was committed.
 
-*Paused* on the order of the owner after this stage: V24 (the scope of
-which is the decision of the owner, section 8) and V25 are not started.
+*Paused* on the order of the owner after this stage (V24, the scope of
+which was the decision of the owner, section 8, and V25 not started);
+resumed on the same day on the order of the owner, after the nine
+decisions recorded under "Decisions for the owner" below.
+
+## 10. The two small fixes (V15b)
+
+Stage inserted on 2026-12-11 by the decision of the owner ("Decisions for
+the owner", point 2): two observations of section 7.7, neither of which
+changes a result today. On `2c36ef3` (the stages V15 to V23 committed by
+the owner) plus the changes of the stage, against KadanoffBaym `9ba596d`,
+whose tree is clean.
+
+### 10.1 The stage
+
+| Item | Where | Verified by |
+|---|---|---|
+| (a) the parameters of `check_targets` in the order of its two calls, `(onsite, u, up, j, zeeman, jp, hopping, v)`; the doc comment of the function lists the tables in that order | `src/config/cluster.rs`: the signature alone; the body reads its parameters by name and is unchanged | the 46 dry-run summaries identical before and after; the config suites |
+| (b) the exact reference is built in the physical form, independently of the tuple list, and compared with it by the unit tests | `docs/theory/kanamori.md`, section 5 | against the module docs of `src/ed/kanamori.rs` and its tests `tuples_reproduce_the_hamiltonian` and `tuples_reproduce_the_hamiltonian_with_jp_apart` |
+
+### 10.2 Why (a) changes nothing
+
+The two calls (`read_cluster` and the reader of the lattice) passed `up`,
+`j`, `zeeman`, `jp` where the parameters were named `zeeman`, `up`, `j`,
+`jp`: a drive target `zeeman.i`, `up.i` or `j.i` was checked against the
+length of another list, with the same outcome. A list the file gives has
+the length `n` (reported on its own key before, `expected {n} entries`);
+a list it does not give arrives as `None` and the test is `i < n`; the
+key of a table is printed for `hopping` and `v` alone. With the
+parameters in the order of the calls every name binds to its own list.
+
+*Measured*: the `--dry-run` summaries of the 46 example configurations
+(34 under `configs/`, 12 under `configs/scale/`), with
+`--memory-budget 4` so that the line of the budget is fixed, before the
+change (the release binary of 07:56, the code of `2c36ef3`) and after it
+(the binary rebuilt): 46 files compared, none differs, every exit code
+0.
+
+### 10.3 Gates
+
+`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo
+doc --no-deps` and the scripts workspace (`cargo check --workspace`,
+`cargo fmt --all --check`) clean; the quick profile 890 passed / 0 failed
+/ 35 ignored over 38 test binaries (15:06 to 15:17), the release profile
+890 / 0 / 35 (15:17 to 15:30), under a load of about 32; the names
+identical to those of the gate of V23: the stage adds no case, the
+behaviour it touches is unobservable (10.2).
+
+## 11. The larger cuts of the memory (V23b)
+
+Stage inserted on 2026-12-11 by the decision of the owner ("Decisions for
+the owner", point 5), before V24. The rule of R30 of the plan: classify
+every set by its last reader before any code is changed, one cut at a
+time, every output bit-identical after each, the peak before and after.
+On `2c36ef3` plus the stages V15b and V23b, against KadanoffBaym
+`9ba596d`, whose tree is clean.
+
+### 11.1 The opening check: the last reader of every set
+
+*The classes.* (i) written and read within one step alone; (ii) read by
+later steps, a resident history; (iii) read after the solve by
+`two_particle` through `SelfEnergy::auxiliaries`
+(`src/run/observables.rs:384`). Only (i) becomes a buffer per thread
+outright; (iii) does so for the duration of the solve and is rebuilt
+from the kept solution afterwards; (ii) is not touched.
+
+*The library, read first.* In the VIE2 time step the retarded component
+is solved from the right-action equation and reads the whole retarded
+triangle of the kernel `fcc` at every step, and the lesser column reads
+every row of `f` (KadanoffBaym `src/vie2/timestep.rs`:
+`vie2_timestep_ret_ws`, `vie2_less_core`); the source is read at its row
+and column alone. So the two kernels of every VIE2 are resident, and the
+source alone can be a buffer of the step.
+
+*The probe.* A scratch copy of `2c36ef3` (gitignored,
+`.omo/probe-v23b/`, thrown away after the stage) fills a chosen set with
+NaN at the start of every evaluation: a run whose outputs stay identical
+shows that nothing reads the set after the step that wrote it, a run
+that stops shows a later reader. The probe binary without the poison
+reproduces the reference binary on the eleven cases of the measurement
+of V23 on the base grid (every file compared, one thread); the cases are
+those eleven plus a bonded `tph` and a bonded `2b` on a `4 x 4` lattice.
+
+| Approximation | Set | Class | Evidence of the probe |
+|---|---|---|---|
+| `gw` | `p`, the polarization | (i) | identical |
+| `gw` | `f`, `fcc`, `chi` | (ii) | the run stops: a non-finite right-hand side in the linear solve |
+| `gw` | `chi_same`, `chi_opp`, `w` | (iii) | identical in a run without `two_particle`; exposed by `auxiliaries` |
+| `tpp`, `tph` on site (`kpoint_ladder.rs`) and with bonds (`kpoint_pairs.rs`) | `source` | (i) | identical |
+| the same | `kernel`, `kernel_cc`, `solution` | (ii) | the run stops |
+| the same | `screened` | (iii) | identical; exposed |
+| `toa`, the truncated ladders | `source` | (ii) | the run stops: the rung `Q U Q` reads the columns of the bubbles |
+| `toa` | `rung` | (i) | identical |
+| `toa` | `ladder`, `screened` | (iii) | identical; exposed |
+| `2b` | `sets`, the polarizations; `Bonds.screened` | (i) | identical, with and without a bond |
+| Migdal | `screened` | (i) | identical |
+| Migdal | `polarization`, `kernel`, `kernel_cc`, `solution` | (ii) | the run stops |
+| cross | `forward`, `backward`, `combined`, `mixed` | (i) | identical; `mixed` is not exposed (`KPointHubbardHolstein::auxiliaries` returns the Migdal blocks alone) |
+| cross | `bubble`, `mirror`, `screened` | (ii) | the run stops |
+
+Not measured: `scaled` of the cross diagram (on a contour of one step
+since V23) and the combination scratch of `toa` and `flex`, `s_born` and
+`s_part`, which `combine` writes and reads within the step; the scratch
+is verified by the bit identity of its cut.
+
+*The correction of the second layer of section 9.2.* That list named `p`
+and `w` of `gw` and `source` and `screened` of the ladders as sets of the
+step. Measured: `w` and `screened` are read after the solve; `f`, `fcc`
+and the kernels, which the list left alone, are resident; `source` of
+`toa` is resident; the list left out `chi_same`, `chi_opp`, `rung`,
+`forward`, `backward`, `combined`, `mixed`, the sets of `2b` with a bond
+and the combination scratch.
+
+### 11.2 The cuts
+
+One at a time, the reference set compared after each (`cmp.sh`: every
+output file of every case, the lines `memory.*` and `output.dir` of
+`summary.txt` apart).
+
+| Cut | Where | What changed | Verified by |
+|---|---|---|---|
+| 1 | `src/sigma/kpoint_gw.rs` | `p` a buffer per chunk of k points; `chi_same` and `chi_opp` not sets any more, built from `chi` at the first call of `auxiliaries` (`OnceLock`) | every output, the `chi` and `screened` files of `two_particle` included |
+| 2 | `src/sigma/kpoint_ladder.rs`, `kpoint_pairs.rs` | `source` a buffer per chunk of `(q, spin)` blocks; the step-local kernel scratch a buffer; `screened` the lines of the step records during the solve, rebuilt as whole blocks from the solution for `auxiliaries` | the same, the bonds included |
+| 3 | `src/sigma/kpoint_toa.rs`, `toa.rs` | `rung` and the truncated ladder buffers per chunk, the truncated ladder rebuilt for `auxiliaries`; `screened` the lines of the step records | the same |
+| 4 | the new `src/kernels/step_lines.rs`; `kernels/bubble.rs` | `StepLines` (the row `tstp` of `ret` and `lmix`, the column `tstp` of `less`, the Matsubara blocks) and `StepRecords` (`k + 3` records: the Matsubara stage, the steps `0..=k`, one slot for the propagation steps); the bubble kernels generic over an `Operand`; `w` of `gw`, `screened` of the ladders and of `toa` kept so, one buffer per chunk | the same, the bonded ladders included |
+| 5 | `src/sigma/kpoint_born2.rs` | the polarization and the screened blocks with bonds as buffers per chunk, the lines per k point and spin, the screening in the pass that polarizes | the same, `2b+migdal` included |
+| 6 | `src/sigma/migdal.rs` | the screened propagator `g_q g_q D_q` the lines of its step records per q point, one scalar buffer per chunk | the same, the three phonon examples and their conserving response included |
+| 7 | `src/driver/solve.rs`, `oneshot.rs` | one `DysonWorkspace` per chunk of blocks (`for_chunks_with`); `for_chunks_zip` removed, no user left | the same, the one-shot mode and `lattice-gw` with four threads included; `tests/threading.rs`, `driver.rs`, `oneshot.rs` |
+
+The arithmetic path is unchanged by every cut: the same kernels read the
+same lines, and the whole blocks that `two_particle` reads are rebuilt
+by the functions of the solve in their order (`spins_of`, `screened_of`,
+`ladders_of`).
+
+*Two findings of the comparisons.* (1) The lines of the start-up block:
+the first container kept one record per `(q, spin)`, and the entries of
+`gw` build the steps `0..=k` together, so the contraction read the last
+step alone and the values drifted from the second step on, at `1e-4`; the
+records are kept per step since, with the unit test
+`the_records_keep_the_start_up_block`. (2) The lines of `2b` are laid
+out k point by k point while its contraction indexed them spin by spin:
+every case with `2b` differed from the second step on until the two
+indices were corrected.
+
+*Item (b) of the plan.* The hook is an `OnceLock` in each approximation,
+read by the existing `auxiliaries()`: the trait `SelfEnergy` is
+unchanged.
+
+*The library, read for item (c).* `DysonWorkspace` is pure scratch (the
+comment of `TimestepScratch`: the workspace carries no invariants); the
+cache of the `f_0 B^M` blocks belongs to `ConvWorkspace` and to
+`convolution_timestep` alone, which the Dyson time stepping never calls.
+The sentence of `docs/theory/threading.md` section 3 that gave that cache
+ to the `DysonWorkspace` was wrong and is corrected.
+
+*Not cut.* The cross diagram: `forward`, `backward`, `combined` and
+`mixed` are of the class (i) but not in the list of candidates of the
+stage (11.8). The resident histories stay (`f`, `fcc`, `chi`, the kernels
+and the solutions of the ladders, the phonon sets, the bubbles of the
+cross diagram), and so does the combination scratch of `toa` and `flex`,
+part of the arithmetic of the combination (9.3).
+
+### 11.3 The bit identity
+
+The reference set: the twelve cases of the table of 9.5 (the eleven of
+the measurement of V23 and `lattice-gw` with four threads), four inputs
+with the bond `V = 0.3` on the `4 x 4` lattice (`tpp`, `tph`, `2b`,
+`2b+migdal`), five inputs with `two_particle` (`gw`, `tpp`, `tph`, `toa`,
+`flex`; the quantities `chi` and `screened` of every channel), and the
+conserving optical response (`2b` on the lattice at the probe step 40,
+`holstein-migdal` and `2b+migdal+cross` at the probe steps 12 and 90).
+One thread, four for the one case.
+
+| Grid | Cases | Result |
+|---|---|---|
+| the grid of the files (`nt = 20`) | 23: the bonded `tph`, `tpp`, `2b` and `2b+migdal`, the two phonon tables with the conserving response at the step 12 | identical after each of the cuts 4 to 7; identical after the cuts 1 to 3 against the first set of the stage (11.6) |
+| the release profile (`100 / 100`) | 23: the same without the bonded `tph` (the bonded `tpp` alone takes 683 MB and 3 min 49 s at the baseline), with `two_particle` and with the three conserving cases | identical after the cuts 1 to 5, after the cut 6 and after the cut 7 |
+
+The lines `memory.*` of `summary.txt` differ by design (11.5). The
+reference set was run a third time on the final tree of the stage, after
+the fix of the time (11.4): identical again, 23 cases on each grid.
+
+### 11.4 The peaks and the time before and after
+
+The release profile, `4 x 4` k points, one thread (four for the one
+case), `/usr/bin/time -v`, the baseline binary built from `2c36ef3` and
+the final tree, both measured in the same boot on 2026-12-11.
+
+| Case | Before, MB | After, MB | Change | Estimate before → after, MB |
+|---|---|---|---|---|
+| `lattice-gw` | 150.5 | 100.7 | -33.1 % | 152.9 → 101.0 |
+| `lattice-gw`, four threads | 153.4 | 108.5 | -29.3 % | 153.0 → 104.2 |
+| `lattice-toa` | 150.6 | 80.9 | -46.3 % | 152.8 → 82.1 |
+| `lattice-flex` | 285.6 | 187.2 | -34.5 % | 290.0 → 188.5 |
+| `lattice-tpp` | 87.9 | 67.8 | -22.9 % | 89.5 → 69.0 |
+| `lattice-tph` | 88.1 | 68.0 | -22.8 % | 89.5 → 69.0 |
+| `lattice-2b` | 46.6 | 37.0 | -20.6 % | 47.3 → 37.0 |
+| `lattice-optical` | 46.8 | 36.8 | -21.4 % | 47.3 → 37.0 |
+| `lattice-oneshot` | 46.9 | 46.8 | -0.2 % | 47.3 → 46.7 |
+| `holstein-migdal` | 78.1 | 73.7 | -5.6 % | 79.0 → 73.7 |
+| `2b+migdal` | 99.5 | 84.4 | -15.2 % | 100.1 → 85.0 |
+| `2b+migdal+cross` | 171.3 | 156.9 | -8.4 % | 173.9 → 158.9 |
+| `lattice-tpp` with the bond | 682.7 | 444.9 | -34.8 % | 696.4 → 454.6 |
+| `lattice-2b` with the bond | 57.8 | 38.2 | -33.9 % | 57.9 → 37.8 |
+| `2b+migdal` with the bond | 109.7 | 86.0 | -21.6 % | 110.6 → 85.9 |
+| `two_particle`: `gw` | 150.6 | 131.4 | -12.8 % | 152.9 → 101.0 |
+| `two_particle`: `tpp` | 88.3 | 74.7 | -15.4 % | 89.5 → 69.0 |
+| `two_particle`: `tph` | 88.2 | 74.5 | -15.5 % | 89.5 → 69.0 |
+| `two_particle`: `toa` | 155.8 | 124.7 | -20.0 % | 152.8 → 82.1 |
+| `two_particle`: `flex` | 297.1 | 251.5 | -15.3 % | 290.0 → 188.5 |
+| the conserving response: `2b`, step 40 | 46.8 | 36.9 | -21.2 % | 47.3 → 37.0 |
+| the conserving response: `holstein-migdal`, step 90 | 86.2 | 81.4 | -5.6 % | 87.4 → 82.2 |
+| the conserving response: `2b+migdal+cross`, step 90 | 176.8 | 162.8 | -7.9 % | 179.5 → 164.9 |
+
+The cuts 1 to 3 had been measured against the first set of the stage, in
+the boot before, whose baseline was the table of 9.5: `gw` 154.3 to
+113.3 MB, `toa` 154.5 to 113.3, `flex` 292.4 to 231.2, `tpp` 87.9 to
+80.3, `tph` 88.1 to 79.9, `gw` with four threads 155.6 to 118.8. On the
+grid of the files the bonded `tph` fell from 157.9 to 108.3 MB, the
+bonded `tpp` from 44.2 to 31.0.
+
+The five cases with `two_particle` keep what the cuts cannot touch: the
+blocks rebuilt for the observable and its output buffers, about 30 MB
+for `gw` and `toa`, 6 to 7 MB for the ladders at this grid.
+
+*The time.* Two facts of the machine first. (1) The processor is hybrid
+(Core Ultra 5 125H: four performance cores, the logical CPUs 0 to 7,
+and ten efficiency cores, 8 to 17), and an unpinned thread is placed on
+either kind from one run to the next: the same binary takes a third to
+a half longer on an efficiency core (measured on `lattice-optical`:
+`7.2 s` of user time against `5.4 s`), which is the noise of the two
+first attempts to time the stage (one measurement each, then three
+interleaved ones under a foreign load of 8 to 42: from `-13 %` to
+`+27 %`, the two attempts disagreeing). (2) The instruction count of a
+run pinned to one core (`perf stat -e instructions`, `taskset -c 2`) is
+reproducible to `1e-4` and depends on neither the load nor the kind of
+core; it is the measure of the work done. Unpinned, the counter of the
+two kinds of core is reported inflated (about twice) and its ratio alone
+can be read.
+
+So measured, baseline against the final tree (the release profile, one
+thread, CPU 2, one run each):
+
+| Case | Instructions, baseline | Final tree | Change |
+|---|---|---|---|
+| `lattice-gw` | 1.276e11 | 1.251e11 | -1.9 % |
+| `lattice-toa` | 1.350e11 | 1.354e11 | +0.3 % |
+| `lattice-flex` | 2.963e11 | 2.941e11 | -0.8 % |
+| `lattice-tpp` | 1.010e11 | 1.019e11 | +0.9 % |
+| `lattice-tph` | 9.82e10 | 9.796e10 | -0.2 % |
+| `lattice-2b` | 5.292e10 | 5.272e10 | -0.4 % |
+| `lattice-optical` | 5.295e10 | 5.275e10 | -0.4 % |
+| `holstein-migdal` | 1.183e11 | 1.188e11 | +0.4 % |
+| `2b+migdal` | 1.574e11 | 1.578e11 | +0.3 % |
+| `2b+migdal+cross` | 2.465e11 | 2.475e11 | +0.4 % |
+
+The cuts cost no work: within two percent of the instructions of the
+baseline, in both directions. The user times of the same pairs on the
+same core, under the foreign load and beside another run of the stage:
+within 7 percent in both directions, the noise of the load. The peaks
+were taken again on the final tree: within `1.2 MB` of the column After
+(`lattice-toa` 82.1 MB, `holstein-migdal` 73.1, `2b+migdal+cross`
+157.7, the conserving response 37.0, 81.2 and 162.0).
+
+*The finding on the way.* The tree of the first gate was slower: pinned
+on `lattice-optical` it took `5.685e10` instructions against `5.296e10`
+(`+7.35 %`) and `+9` to `+12 %` of wall time on one core; over the ten
+cases `+4` to `+20 %`. The profile (`perf record`, the instructions by
+symbol) showed the accessors of the new trait `Operand`
+(`src/kernels/bubble.rs`) as functions of their own: `Operand::ret` and
+`Operand::lmix` alone `3.3 %` of the instructions, one call per block
+in the kernels, besides the cost of the calls inside the kernels. The
+kernels of the baseline read the blocks of `ContourGreen` directly;
+through the trait the reads were not inlined. The fix: `#[inline]` on
+the five accessors of each of the two implementations (the declaration
+of a trait cannot carry the attribute). No arithmetic changes: the
+reference set is identical again (11.3).
+
+### 11.5 The estimate
+
+`src/run/memory.rs` follows the cuts: the lines of one step and the `k +
+3` records for what is kept as lines, one boson per chunk for the
+buffers, one `DysonWorkspace` per chunk; the table of the module doc and
+the pins of its unit tests follow. Measured against the estimate on the
+release profile, one thread:
+
+| | measured / estimate |
+|---|---|
+| the nineteen cases without `two_particle` (the three with the conserving response included) | 0.979 to 1.041 |
+| the five cases with `two_particle` | 1.08 to 1.52 (the blocks rebuilt for the observable and its output buffers are not counted, as before the stage) |
+
+*The property "the estimate never above the measured peak" depends on
+the boot.* The baseline binary measures 2.3 to 2.9 percent below the
+table of 9.5 in the boot in which the stage was resumed (`lattice-gw`
+150.5 MB against 154.3) while its estimates reproduce the column of 9.5
+exactly. So the property recorded in 4.3, 5.4 and 9.5, the estimate
+never above the measured peak, held partly because the resident set of
+the boot before was the larger. In this boot the baseline has its estimate
+above the measured peak in eighteen of the nineteen cases (the ratio
+0.980 to 0.998) and the final tree in thirteen (0.979 to 0.997); in the
+other six the estimate is below the peak (1.000 to 1.041). No transparent
+huge page was allocated during a run (`thp_fault_alloc` of `/proc/vmstat`
+unchanged although the mode of the kernel is `always`); the cause of the
+difference between the two boots was not established. The estimate lies
+within 4.1 percent of the peak, in both directions.
+
+### 11.6 The loss of the references and their rebuild
+
+The first reference set of the stage and the probe scripts were under
+`/tmp`, a tmpfs: the machine was restarted on 2026-12-11 (the uptime was
+8 minutes at the resume) and they were lost. The cuts 1 to 3 were
+complete and verified against them, but nothing of that verification
+was left on disk. Rebuilt: `git archive` of `2c36ef3` into
+`.omo/v23b/base/` with a target directory of its own, the reference
+outputs and the two scripts (`gen.sh`, `cmp.sh`) under `.omo/v23b/` on
+the disk, where a restart cannot lose them; the identity of the cuts 1
+to 3 was repeated in full on both grids (11.3). The loss cost time, not
+evidence.
+
+### 11.7 Deviations from the plan and mistakes
+
+* The plan listed `p` and `w` of `gw`, `source` and `screened` of the
+  ladders, `sets` of `2b`, `screened` and `scratch` of Migdal, `rung`
+  and `screened` of `toa` as "buffers per thread". Measured (11.1),
+  `w` and the two `screened` are read by the self-energy of every k
+  point in the step: they are the lines of the steps, not whole
+  buffers. `scratch` of Migdal was cut in V23; `source` of `toa` is
+  resident (the rung `Q U Q` reads the columns of the bubbles), and the
+  cut keeps it whole.
+* Item (b): no method on `SelfEnergy`; an `OnceLock` in each
+  approximation, read by the existing `auxiliaries()`.
+* The sets of the cross diagram of the class (i) were not cut: not in
+  the list of the stage (11.8).
+* My first script for the rebuild ran the baseline with the default
+  number of threads; seen from peaks 4 to 16 percent above the table of
+  9.5, rewritten for one thread (the peaks are compared back to back in
+  one boot, rule of the plan since this stage).
+* The first version of the estimator counted the records at their
+  largest step and one buffer too many; corrected against the
+  measurements (11.5).
+* Several edit batches rolled back by a range that stopped one line
+  short or took the next line: nothing had landed; re-applied after a
+  numbered read of the boundaries.
+* The accessors of the trait `Operand` stayed calls in the tree of the
+  first gate, and I had written that the cuts cost no time without a
+  measurement. The instruction count found it (11.4), `#[inline]` fixed
+  it, and the four gates ran again on the final tree.
+
+### 11.8 Open points for the owner
+
+1. *The step-local sets of the cross diagram.* `forward`, `backward` and
+   `combined` are three bosons of `n` site-orbitals per k point and
+   `mixed` one boson of `1 x 1`, about 23 percent of the peak of
+   `2b+migdal+cross` after the stage (37 of 157 MB on the release
+   profile). `combined` is read by the self-energy of every k point:
+   its cut would be the lines of the steps again, the other three would
+   be buffers per chunk. Not in the list of the stage, so not cut.
+2. *`for_chunks_zip` is removed from `feynman::driver`*: a public
+   function without a user after the cut 7.
+3. *The optional measurement of GW on `8 x 8` k points at `400 / 400`*
+   (decision 8: not run): its estimate is `5.97 GB` since the stage,
+   under the line of 7 GB; the run takes about 18 minutes with one
+   thread by the table of the README.
+4. *The estimate and the peak*: 11.5. The README says that the estimate
+   lies within 5 percent of the measured peak: it holds for every case of
+   11.4 (the widest: four threads, 4.1 percent; the bonded `tpp`, 2.1).
+
+### 11.9 Gates and the state of the tree
+
+On `2c36ef3` plus the stages V15b and V23b, against KadanoffBaym
+`9ba596d`, whose tree is clean. `cargo fmt --check`, `cargo clippy
+--all-targets -- -D warnings`, `cargo doc --no-deps` and the scripts
+workspace (`cargo check --workspace`, `cargo clippy --workspace
+--all-targets -- -D warnings`, `cargo fmt --all --check`) clean; the
+quick profile 892 passed / 0 failed / 35 ignored over 38 test binaries
+(00:38 to 00:50 of 2026-12-12), the release profile 892 / 0 / 35
+(00:50 to 01:08, under a load of about 20), the names identical to each
+other and to those of the first gate: 890 + 2, the unit tests of
+`kernels::step_lines`. The same four gates had passed on the tree before
+the fix of the time (23:07 to 23:21 of 2026-12-11), with the same counts.
+
+Working tree: 24 modified files and `src/kernels/step_lines.rs` new,
+nothing committed. The scratch of the stage (`.omo/v23b/`, the baseline
+tree and the reference outputs; `.omo/probe-v23b/`) is deleted at the
+close.
 
 ## Decisions for the owner
 
+The five points left to the owner after V23, with the two side items
+(the optional measurement and the way of proceeding), were put to the
+owner on 2026-12-11 as nine questions. The answers, and where each one
+lands (the plan, section 9, points 11 and 12, and its stage table):
+
 1. *The cross diagram with bonds (V21, R20).* With bonds the mixed order
    of `2b+migdal+cross` has a same-spin exchange diagram of the order
-   `V g^2`, which the approximation leaves out. Three options: (A)
-   accept the two-bubble term alone as a documented approximation and
-   let the configuration take `v` for `2b+migdal+cross`; (B) derive and
-   implement the exchange diagram first (a new kernel on three k points
-   with a phonon line, a sub-stage of its own), then take `v`; (C)
-   leave `v` refused there, the bonds of the phonon tables staying
-   with `2b+migdal` alone. Until the decision the configuration refuses
-   `v` for `2b+migdal+cross` and the code of the cross diagram is
-   unchanged.
-2. *The call of `check_targets`* (section 7.7): whether to pass its
-   three arrays in the order of the signature.
-3. *`double_occupancy_total` with a bond on `[lattice]`* (section 7.7):
-   whether to refuse it at the configuration too, as on
-   `[hubbard-holstein]` since V21.
-4. *The scope of V24* (the plan, section 9, point 12): after the memory
-   table and the scope recommendation of `docs/theory/kpoint-kanamori.md`
-   (sections 8 and 10): the two-orbital cell under `2b`, `gw` and `tph`,
-   the three- and four-orbital cells under `2b` and `gw` at `100 / 100`,
-   `tph` beyond the atom on the two-orbital cell alone; and the three
-   open points of the document: `hf` as a fourth name, `tpp` (a quarter
-   of the memory of `tph`), the keys `up`, `j`, `jp` with their listed
+   `V g^2`, which the approximation leaves out. *Decided:* option B,
+   before V24. The exchange diagram is derived and implemented first, as
+   the stage V21b (the theory in `docs/theory/migdal.md`, one Oracle
+   round on blocking problems, the kernel on three k points with a
+   phonon line, the acceptance by the degenerate limits, the
+   conservation and the `U g^2` scaling); `2b+migdal+cross` takes `v`
+   after that stage closes. Until then the configuration refuses `v`
+   for `2b+migdal+cross` and the code of the cross diagram is unchanged.
+2. *The call of `check_targets`* (section 7.7): *decided:* fixed. The
+   parameters take the order of the two calls, `(onsite, u, up, j,
+   zeeman, jp, hopping, v)`, with no change of behaviour (the stage
+   V15b). The second observation of section 7.7, the sentence of
+   `docs/theory/kanamori.md` section 5 on the exact reference, is
+   aligned with the code in the same stage.
+3. *`double_occupancy_total` with a bond.* Measured on 2026-12-11
+   before the question, with the release binary: on `[cluster]` as well
+   as on `[lattice]` (section 7.7 had recorded the lattice alone) the
+   run ends with the exit code 0, writes no file and prints
+   `run.double_occupancy_total_rows = 0` alone. *Decided:* implemented
+   with a bond, not refused. The stage V20b resolves the interaction
+   energy by channel (the Hubbard channel against the bond channel) so
+   that the file is written; the design follows principle 4 (the theory
+   first, one Oracle round on blocking problems).
+4. *The scope of V24:* the recommended scope, decided. The two-orbital
+   cell under every approximation; the three- and four-orbital cells
+   under `2b` and `gw` at `100 / 100`; `tph` on the two-orbital cell
+   alone beyond the atom; the line of 7 GB. `hf` becomes an
+   approximation name, and `tpp` joins the first phase (the pp channel
+   written into `docs/theory/kpoint-kanamori.md` and reviewed in one
+   Oracle round before the implementation); `tpp` follows the rule of
+   `tph` beyond the two-orbital cell, my reading, the owner having set
+   no rule for it. The keys are `up`, `j`, `jp` with their listed
    pairs.
-5. *Larger cuts of the memory* (section 9.2), each a reorganization of
-   the evaluation loops of the approximations, bit-identical by
-   construction but to be measured step by step: (a) the step-local sets
-   as one buffer per thread instead of one per k point, `p` and `w` of
-   `gw` (a quarter of its objects), `source` and `screened` of the
-   ladders (a third), `sets` of `2b` (all), `screened` and `scratch` of
-   Migdal, `rung` and `screened` of `toa`; (b) `chi_same` and `chi_opp`
-   of `gw` (a sixth of its objects) built after the solve, which needs a
-   hook on `SelfEnergy`; (c) one `DysonWorkspace` per thread instead of
-   one per block.
+5. *Larger cuts of the memory* (section 9.2): *decided:* done before
+   V24, as the stage V23b: (a) the step-local sets as one buffer per
+   thread instead of one per k point (`p` and `w` of `gw`, `source` and
+   `screened` of the ladders, `sets` of `2b`, `screened` and `scratch`
+   of Migdal, `rung` and `screened` of `toa`); (b) `chi_same` and
+   `chi_opp` of `gw` built after the solve, which needs a hook on
+   `SelfEnergy`; (c) one `DysonWorkspace` per thread instead of one per
+   block. The rule of V23 applies to each cut (the outputs
+   bit-identical, the thread equivalence, the peak before and after).
 
-One optional item stays. When the machine has about `11 GB` free: the
-measurement of GW on `8 x 8` k points at `400/400` (the estimate is
-`9.92 GB`), to replace the dated figure of the README. The duplicated
+The optional measurement of GW on `8 x 8` k points at `400 / 400` (the
+estimate `9.26 GB` after V23) is *not run*: the README keeps the
+estimate and says that the case was not measured. The duplicated
 paragraph of `docs/theory/optical.md` was deleted on the owner's
 instruction (section 5.8).
+
+*The order of work*, decided by the owner: continuous, a report at the
+end of every stage and no stop for acceptance in between. The order of
+the four stages inserted before V24 is mine, the owner having set
+"before V24" for two of them and nothing for the others: V15b (the two
+small fixes), V23b (the cuts, before the code that follows the loops
+they reorganize), V21b (the exchange diagram), V20b (the energy by
+channel, after the new piece of the self-energy of V21b), then V24, V25
+and V26.

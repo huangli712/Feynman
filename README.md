@@ -119,13 +119,13 @@ budget prints one warning on stderr before the run and never stops it, so
 a dry run tells whether a configuration fits:
 
 ```
-$ feynman lattice configs/lattice-gw.toml --dry-run --profile release --memory-budget 0.15
+$ feynman lattice configs/lattice-gw.toml --dry-run --profile release --memory-budget 0.1
 ...
-memory.payload = 0.15823872
-memory.workspaces = 0.0015257599999999999
-memory.estimated_peak = 0.16426447999999999
-memory.budget = 0.1610612736
-warning: the run is estimated to keep 0.16426447999999999 GB at its peak, above the memory budget of 0.1610612736 GB
+memory.payload = 0.111247872
+memory.workspaces = 0.001257408
+memory.estimated_peak = 0.11700528
+memory.budget = 0.1073741824
+warning: the run is estimated to keep 0.11700528 GB at its peak, above the memory budget of 0.1073741824 GB
 ```
 
 Exit codes: 0 success, 1 configuration error (diagnostics with the key path
@@ -656,20 +656,23 @@ The memory is dominated by the two-time functions: one scalar contour (one
 `16 B` bytes with `B = (nt + 1)(nt + 2) + (ntau + 1)(nt + 2)`. The dry run
 counts them (`memory.*`, `src/run/memory.rs`): per k point of a one-orbital
 model the driver keeps `G`, `Sigma` and the buffer of the previous iterate
-(six contours) and the approximation its own objects, `28` contours for GW,
-`16` for the on-site ladders, `14` for Migdal, `18` for Hubbard-Holstein
-and `32` with the cross diagram, the six of the driver included (since V23
-of the v5 plan an approximation reads `G` itself instead of a
-cell-periodic copy when every site of the basis has the same position), so
-the memory grows linearly in the number of k points and quadratically in
-`nt`. The two-time objects alone (`memory.payload` of the dry run):
+(six contours) and the approximation its own objects, `18` contours for GW,
+`12` for the on-site ladders, `13` for Migdal, `15` for
+Hubbard-Holstein and `29` with the cross diagram, the six of the driver
+included (since V23 of the v5 plan an approximation reads `G` itself
+instead of a cell-periodic copy when every site of the basis has the same
+position; since V23b the objects a step writes and reads alone are buffers
+per thread, and the ones the self-energy of every k point reads in the
+step are kept as the lines of their steps), so the memory grows linearly
+in the number of k points and quadratically in `nt`. The two-time objects
+alone (`memory.payload` of the dry run, one thread):
 
 | k points | `nt = ntau` | GW | TPP, TPH | Migdal |
 |---|---|---|---|---|
-| 16 x 16 | 400 | 37.0 GB | 21.1 GB | 18.5 GB |
-| 16 x 16 | 1000 | 230.1 GB | 131.5 GB | 115.0 GB |
-| 32 x 32 | 400 | 147.9 GB | 84.5 GB | 74.0 GB |
-| 64 x 64 | 400 | 591.6 GB | 338.1 GB | 295.8 GB |
+| 16 x 16 | 400 | 23.8 GB | 15.9 GB | 17.2 GB |
+| 16 x 16 | 1000 | 148.1 GB | 98.7 GB | 106.9 GB |
+| 32 x 32 | 400 | 95.2 GB | 63.5 GB | 68.7 GB |
+| 64 x 64 | 400 | 380.8 GB | 254.0 GB | 274.9 GB |
 
 The conserving optical response (`response = "conserving"`) costs solves,
 not memory: `2 (window + 1)` probe solves per probe step and axis, each the
@@ -693,10 +696,13 @@ against 3 s at the bubble level, 114.8 MB (estimate 108.0 MB) against
 (`docs/acceptance/v5-index.md`, section 5).
 
 Measured configurations (release build, order 4, single thread unless
-stated; the peak memories re-measured on 2026-12-10 with the estimate of the
-dry run in brackets, `docs/acceptance/v5-index.md`, section 4, where the
-calibration of 41 cases never finds the estimate above the measured peak;
-`PLAN.md` section 6.4 has the earlier table):
+stated; the peak memories of the momentum-space rows of `4 x 4` k points
+re-measured on 2026-12-11 after V23b of the v5 plan with the estimate of
+the dry run in brackets, `docs/acceptance/v5-index.md`, section 11, where
+the estimate lies within 5 percent of the measured peak; the other rows
+were measured on 2026-12-10 (section 4, a calibration of 41 cases that
+never finds the estimate above the measured peak); `PLAN.md` section 6.4
+has the earlier table):
 
 | approximation | size | `nt`/`ntau` | time | peak memory (estimate) |
 |---|---|---|---|---|
@@ -711,10 +717,10 @@ calibration of 41 cases never finds the estimate above the measured peak;
 | FLEX | ring of 2 cells with 2 orbitals (`d = 8`) | 40/64 | 16.4 s | not measured |
 | FLEX | ring of 4 cells with 2 orbitals (`d = 16`) | 40/64 | 230 s | not measured |
 | FLEX | the dimer of `configs/cluster-flex.toml` (`d = 4`) | 200/200 | 46.9 s | 466.5 MB (463.8 MB) |
-| GW | 6 x 6 k points | 400/400 | 8.4 min with 4 threads (machine loaded) | 5.60 GB measured before V23 of the v5 plan (estimate then 5.58 GB, 5.21 GB since) |
-| GW | 8 x 8 k points | 400/400 | 17.8 min (7.1 min with 4 threads, 2.51x) | 5.84 GB, measured 2026-12-02 with thirteen contours per k point; the GW of the current code keeps twenty-eight, 9.26 GB by the estimate |
-| GW | 12 x 12 k points | 400/400 | not completed (step 195 of 400 after 34.5 min, single thread; the corrector stalls at the rounding floor, `docs/acceptance/p9-cases.md`, section 4) | 13.1 GB, same date; 20.8 GB by the estimate of the current code |
-| TPP, TPH, Migdal, 2B, TOA, FLEX, Hubbard-Holstein with and without the cross diagram, the one-shot mode and the conserving response | 4 x 4 k points | 100/100 | 4-33 s, 2.0-2.6 min for the phonon tables with the conserving response at `T = 90` | 48.0-292.4 MB (47.3-290.0 MB) after V23 of the v5 plan, 58.6-334.3 MB (57.9-332.2 MB) before it |
+| GW | 6 x 6 k points | 400/400 | 8.4 min with 4 threads (machine loaded) | 5.60 GB measured before V23 of the v5 plan (estimate then 5.58 GB, 3.37 GB since V23b) |
+| GW | 8 x 8 k points | 400/400 | 17.8 min (7.1 min with 4 threads, 2.51x) | 5.84 GB, measured 2026-12-02 with thirteen contours per k point; the GW of the current code keeps eighteen, 5.97 GB by the estimate |
+| GW | 12 x 12 k points | 400/400 | not completed (step 195 of 400 after 34.5 min, single thread; the corrector stalls at the rounding floor, `docs/acceptance/p9-cases.md`, section 4) | 13.1 GB, same date; 13.41 GB by the estimate of the current code |
+| TPP, TPH, Migdal, 2B, TOA, FLEX, Hubbard-Holstein with and without the cross diagram, the one-shot mode and the conserving response | 4 x 4 k points | 100/100 | 4-33 s, 2.0-2.6 min for the phonon tables with the conserving response at `T = 90` | 36.8-187.2 MB (37.0-188.5 MB) after V23b of the v5 plan, measured in the boot of 2026-12-11 whose peaks lie 2.3 to 2.9 percent below those of the boot before for the same binary; 48.0-292.4 MB (47.3-290.0 MB) after V23, 58.6-334.3 MB (57.9-332.2 MB) before it |
 
 The ladders with bonds and the Kanamori ladders run in the pair basis,
 whose cost grows as the cube of the number of pairs `m` per Matsubara
@@ -724,7 +730,7 @@ section 5, where the four-site Kanamori chains with 24 and 48 pairs take
 files of `configs/scale/`.
 
 The first target of the plan, 16 x 16 k points at `nt` about 1000, needs
-about 132 GB for the ladders, 115 GB for Migdal and 230 GB for GW
+about 99 GB for the ladders, 107 GB for Migdal and 148 GB for GW
 (`memory.payload`, by the count of the current code; the 29 GB of the first
 estimate took five contours per k point) and has not been run here; the
 threading over the k points shortens the time and does not change the

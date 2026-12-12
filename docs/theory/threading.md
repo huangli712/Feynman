@@ -14,11 +14,11 @@ k point (`greens.rs`, `as_mut_slice`). A parallel loop cuts the index
 range `0..n` into `min(threads, n)` contiguous chunks, the first
 `n mod n_chunks` of them one item longer (`chunks`), and runs one thread
 per chunk (`std::thread::scope`) with a workspace of its own
-(`for_chunks_with`: one workspace per chunk; `for_chunks_zip`: one
-workspace per item, the part of the chunk); a loop over a single chunk
-runs inline, so the real-space cluster (one k point) and `threads = 1`
-never spawn a thread. `threads` is the setting of the `[solver]` table,
-by default the number of the available cores.
+(`for_chunks_with`: one workspace per chunk, shared by the items of the
+chunk); a loop over a single chunk runs inline, so the real-space
+cluster (one k point) and `threads = 1` never spawn a thread. `threads`
+is the setting of the `[solver]` table, by default the number of the
+available cores.
 
 ## 2. The synchronization points
 
@@ -40,7 +40,7 @@ and `G` is updated only after `Sigma` is complete. Concretely, with
    is summed over `q` inside the chunk that owns `k`;
 3. the update of `G`: the library solvers of the driver (`dyson_mat`,
    `dyson_start`, `dyson_timestep_ws`) run block by block on the
-   chunks, each block with its own `DysonWorkspace` as before, and the
+   chunks, one `DysonWorkspace` per chunk (V23b of the v5 plan), and the
    predictor (`extrapolate_timestep`) and the mixing run on the same
    chunks.
 
@@ -53,14 +53,17 @@ depend on the number of threads, and the runs with `threads = 1` and
 
 ## 3. The workspaces
 
-Every block keeps its own `DysonWorkspace` of the driver (the library
-caches the `f_0 B^M` blocks of the Matsubara component and the
-lesser-path convolution per workspace, keyed by the inputs; one
-workspace per block, handed out with the chunk by `for_chunks_zip`,
-keeps that cache valid as in the single-thread run). The GW keeps one
-`Vie2Workspace` of the library per chunk, reset before every
-propagation solve as before. The library has two global caches, both
-protected by a mutex (PLAN.md, P10: the integrator weights and the
+One `DysonWorkspace` of the driver serves the blocks of a chunk (V23b of
+the v5 plan): the library keeps no input of a block in it, it is pure
+scratch, so the blocks of a chunk share it and the numbers do not
+change. The cache of the `f_0 B^M` blocks of the Matsubara component,
+keyed by its inputs, belongs to `ConvWorkspace` and to
+`convolution_timestep` alone, the routine of the phonon kernels: it
+compares its inputs on every use and rebuilds itself when they change,
+and the Migdal part keeps one such workspace per equation and per chunk.
+The GW keeps one `Vie2Workspace` of the library per chunk, reset before
+every propagation solve as before. The library has two global caches,
+both protected by a mutex (PLAN.md, P10: the integrator weights and the
 Fourier plans), neither on the propagation path, so its calls from
 several threads do not race and do not contend.
 

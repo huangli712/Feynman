@@ -271,54 +271,58 @@ same objects as the Kanamori lists, sections 3, 5 and 6. The unit test
 `run::memory::tests::l3_on_site_inter_orbital_bonds_table` computes and
 prints the table (`n_types` for the counts, `lattice_objects` for the
 objects, the solver order 4, one thread); the peaks are in GB. The table
-is the one recomputed on 2026-12-11 after V23 of the v5 plan (with one
-site per cell no approximation holds a cell-periodic copy of `G`, and
-the bonded `2b` builds the screened blocks of equal spins alone): every
-peak fell by one set of `G`, `2b` by one set more; the table of V22 is
-in `docs/acceptance/v5-index.md`, section 8.4.
+is the one recomputed on 2026-12-11 after V23b of the v5 plan (the
+objects a step writes and reads alone are buffers per thread, and the
+ones the self-energy of every k point reads in the step are kept as the
+lines of their steps): against the table after V23 every peak fell by a
+quarter to two fifths; the tables of V22 and of V23 are in
+`docs/acceptance/v5-index.md`, sections 8.4 and 9.6.
 
 *The grid `nt = 400`, `ntau = 400`*
 
 | `n_orb` | `m_{p p} / m_{p h}` | k points | `2b` | `gw` | `tph` | (`tpp`) |
 |---|---|---|---|---|---|---|
-| 1 | 1 / 2 | 1 | 0.046 | 0.149 | 0.087 | 0.087 |
-| 1 | 1 / 2 | 64 | 2.655 | 9.258 | 5.296 | 5.296 |
-| 2 | 6 / 12 | 1 | 0.211 | 0.584 | 3.851 | 1.059 |
-| 2 | 6 / 12 | 4 | 0.832 | 2.319 | 15.366 | 4.218 |
-| 2 | 6 / 12 | 16 | 3.315 | 9.259 | 61.428 | 16.853 |
-| 2 | 6 / 12 | 64 | 13.247 | 37.018 | 245.674 | 67.392 |
-| 3 | 15 / 30 | 1 | 0.470 | 1.308 | 23.545 | 6.099 |
-| 3 | 15 / 30 | 4 | 1.867 | 5.211 | 94.024 | 24.349 |
-| 4 | 28 / 56 | 1 | 0.832 | 2.321 | 81.552 | 20.764 |
+| 1 | 1 / 2 | 1 | 0.046 | 0.113 | 0.077 | 0.077 |
+| 1 | 1 / 2 | 64 | 1.998 | 5.970 | 3.984 | 3.984 |
+| 2 | 6 / 12 | 1 | 0.211 | 0.439 | 3.859 | 1.061 |
+| 2 | 6 / 12 | 4 | 0.584 | 1.555 | 10.941 | 3.110 |
+| 2 | 6 / 12 | 16 | 2.073 | 6.018 | 39.268 | 11.306 |
+| 2 | 6 / 12 | 64 | 8.030 | 23.868 | 152.579 | 44.091 |
+| 3 | 15 / 30 | 1 | 0.470 | 0.983 | 23.597 | 6.112 |
+| 3 | 15 / 30 | 4 | 1.308 | 3.493 | 66.373 | 17.433 |
+| 4 | 28 / 56 | 1 | 0.832 | 1.744 | 81.733 | 20.809 |
 
 *The grid `nt = 100`, `ntau = 100`*
 
 | `n_orb` | k points | `2b` | `gw` | `tph` | (`tpp`) |
 |---|---|---|---|---|---|
-| 2 | 1 | 0.018 | 0.042 | 0.252 | 0.072 |
-| 2 | 4 | 0.058 | 0.153 | 0.988 | 0.275 |
-| 2 | 16 | 0.218 | 0.598 | 3.933 | 1.083 |
-| 2 | 64 | 0.858 | 2.378 | 15.714 | 4.319 |
-| 3 | 1 | 0.035 | 0.088 | 1.519 | 0.397 |
-| 3 | 4 | 0.125 | 0.339 | 6.024 | 1.564 |
-| 3 | 16 | 0.485 | 1.340 | 24.043 | 6.232 |
-| 3 | 64 | 1.925 | 5.344 | 96.122 | 24.905 |
-| 4 | 1 | 0.058 | 0.154 | 5.251 | 1.340 |
-| 4 | 4 | 0.218 | 0.599 | 20.855 | 5.314 |
-| 4 | 16 | 0.858 | 2.378 | 83.271 | 21.208 |
-| 4 | 64 | 3.420 | 9.497 | 332.938 | 84.786 |
+| 2 | 1 | 0.018 | 0.033 | 0.254 | 0.073 |
+| 2 | 4 | 0.042 | 0.104 | 0.712 | 0.205 |
+| 2 | 16 | 0.138 | 0.390 | 2.541 | 0.734 |
+| 2 | 64 | 0.521 | 1.536 | 9.861 | 2.848 |
+| 3 | 1 | 0.035 | 0.068 | 1.532 | 0.400 |
+| 3 | 4 | 0.088 | 0.229 | 4.297 | 1.131 |
+| 3 | 16 | 0.304 | 0.873 | 15.354 | 4.056 |
+| 3 | 64 | 1.167 | 3.449 | 59.582 | 15.753 |
+| 4 | 1 | 0.058 | 0.117 | 5.297 | 1.352 |
+| 4 | 4 | 0.154 | 0.403 | 14.838 | 3.808 |
+| 4 | 16 | 0.537 | 1.548 | 53.001 | 13.634 |
+| 4 | 64 | 2.071 | 6.129 | 205.653 | 52.936 |
 
 *Remarks* :
 
-* `gw` holds four stacked sets of `2 n_{orb} x 2 n_{orb}` and three
-  sets of two `n_{orb} x n_{orb}` blocks: `22 n_{orb}^2` scalar contours
-  per k point; `tph` five bosons of the pair basis, `5 m_{p h}^2` per k
-  point; `tpp` the same with `m_{p p}`, a quarter of `tph`. The row
-  `n_orb = 1`, 64 k points, GW, is the `9.26 GB` of the README.
-* The column `2b` is the density part alone, `4 n_{orb}^2` scalar
-  contours per k point (the polarization of the two spins and the
-  screened blocks of the bonds). The kernels of the spin flip and of the
-  pair hopping add their bubbles, at most `2 n_{orb}^2` per k point (the
+* `gw` holds three stacked sets of `2 n_{orb} x 2 n_{orb}`,
+  `12 n_{orb}^2` scalar contours per k point, its polarization and its
+  screened interaction being buffers per thread and lines of the steps
+  since V23b; `tph` three bosons of the pair basis (the kernel, its
+  partner and the solution), `3 m_{p h}^2` per k point; `tpp` the same
+  with `m_{p p}`, a quarter of `tph`. The row `n_orb = 1`, 64 k points,
+  GW, is the `5.97 GB` of the README.
+* The column `2b` is the density part alone: no contour of its own per k
+  point since V23b (its polarization and the screened blocks of the bonds
+  are buffers per thread and lines of the steps; the sets of the driver
+  remain). The kernels of the spin flip and of the pair hopping add
+  their bubbles, at most `2 n_{orb}^2` per k point (the
   `n` scalar bubbles of the spin flip and the
   `n_{orb} (n_{orb} - 1)` of the pair hopping, for each spin), and the
   mixed pairs add time alone. V24 estimates `2b` again from the objects
@@ -375,13 +379,16 @@ of section 8:
 
 | approximation | two orbitals | three orbitals | four orbitals |
 |---|---|---|---|
-| `2b` | 16 k points at `400 / 400` (`3.3 GB`), 64 at `100 / 100` (`0.9 GB`) | 4 at `400 / 400` (`1.9 GB`), 64 at `100 / 100` (`1.9 GB`) | 4 at `400 / 400` (`3.3 GB`), 64 at `100 / 100` (`3.4 GB`) |
-| `gw` | 4 at `400 / 400` (`2.3 GB`), 64 at `100 / 100` (`2.4 GB`) | 4 at `400 / 400` (`5.2 GB`), 64 at `100 / 100` (`5.3 GB`) | 1 at `400 / 400` (`2.3 GB`), 16 at `100 / 100` (`2.4 GB`) |
-| `tph` | 1 at `400 / 400` (`3.9 GB`), 16 at `100 / 100` (`3.9 GB`) | 4 at `100 / 100` (`6.0 GB`) | 1 at `100 / 100` (`5.3 GB`) |
+| `2b` | 16 k points at `400 / 400` (`2.1 GB`), 64 at `100 / 100` (`0.5 GB`) | 16 at `400 / 400` (`4.7 GB`), 64 at `100 / 100` (`1.2 GB`) | 4 at `400 / 400` (`2.3 GB`), 64 at `100 / 100` (`2.1 GB`) |
+| `gw` | 16 at `400 / 400` (`6.0 GB`), 64 at `100 / 100` (`1.5 GB`) | 4 at `400 / 400` (`3.5 GB`), 64 at `100 / 100` (`3.4 GB`) | 4 at `400 / 400` (`6.2 GB`), 64 at `100 / 100` (`6.1 GB`) |
+| `tph` | 1 at `400 / 400` (`3.9 GB`), 16 at `100 / 100` (`2.5 GB`) | 4 at `100 / 100` (`4.3 GB`) | 1 at `100 / 100` (`5.3 GB`) |
 
 and the next count of k points of each cell crosses the line (two
-orbitals, GW, 16 k points at `400 / 400`: `9.3 GB`). The peaks of `2b`
-are those of its density part, half more at most (section 8).
+orbitals, GW, 64 k points at `400 / 400`: `23.9 GB`). The peaks of `2b`
+are those of its density part, half more at most (section 8). The table
+is the one after V23b of the v5 plan: the line lies further out than
+when the scope below was agreed, and the scope the owner approved is
+not changed by it.
 
 The recommendation: the first phase runs the two-orbital cell on every
 approximation, the three-orbital and the four-orbital cells under `2b`
@@ -434,5 +441,7 @@ table):
 of the stage (seven findings, all adopted: the review log R23 to R29 in
 section 8 of the plan, the record in `docs/acceptance/v5-index.md`,
 section 8) and after V23 of the v5 plan (the memory table and the scope
-table recomputed, sections 8 and 10). The scope of V24 is the decision
+table recomputed, sections 8 and 10) and after V23b of the v5 plan (the
+same two tables, on the objects of the cuts). The scope of V24 is the
+decision
 of the owner.

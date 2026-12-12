@@ -121,16 +121,20 @@ positions in `G_k` only (`lattice.md`, section 4).
 
 ## 5. The parallel loop
 
-The channels `(q, sigma)` are independent: each holds its bubble, its
-kernels, its solution and its screened ladder (five bosonic sets, one
-block per `(q, sigma)`) and its own history, so the k points run in
+The channels `(q, sigma)` are independent: each holds its kernels and
+its solution with their own history, and its bubble and its screened
+ladder are written and read within a step, so the k points run in
 parallel, one chunk per thread with its own VIE2 workspace of the
-library (`threading.rs`), the bubble sum over `k` taken inside the
+library (`threading.rs`), one bubble and one screened block as buffers
+per chunk and the lines of the steps per `(q, sigma)` since V23b of the
+v5 plan (`kernels::StepRecords`, the whole blocks rebuilt after the
+solve for `two_particle`), the bubble sum over `k` taken inside the
 chunk that owns `q` and the self-energy sum over `q` inside the chunk
 that owns `k`: the runs with `threads = 1` and `threads = 4` agree bit
-for bit. The memory is five bosonic contours per `(q, sigma)`, the same
-order as the GW of `lattice.md`, and the cost per step is the VIE2 of
-every `(q, sigma)` and the `n_k^2` pairwise contractions of the bubbles
+for bit. The memory is three bosonic contours per `(q, sigma)` (the
+kernel, its partner and the solution), and the cost per step is the VIE2
+of every `(q, sigma)` and the `n_k^2` pairwise contractions of the
+bubbles and of the self-energies.
 and of the self-energies.
 
 ## 6. The non-local `V`: the pair basis in momentum space
