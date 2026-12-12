@@ -34,23 +34,30 @@
 //!
 //! *Remarks* : *Workspace*
 //!
-//! Five bosonic sets, one block per `(q, spin)`: the bubble, the kernel,
-//! its partner, the solution and the screened ladder, and the
-//! cell-periodic copy of the step. The time stepping of a `(q, spin)`
-//! needs the whole history of its own kernel and solution, so nothing is
-//! shared between the channels: the k points run in parallel, one chunk
-//! per thread with its own VIE2 workspace of the library
-//! (`threading.rs`), reset before every propagation solve.
+//! Four bosonic sets, one block per `(q, spin)`: the kernel, its
+//! partner, the solution, and the lines of the step of the screened
+//! ladder, and the cell-periodic copy of the step. The time stepping of a
+//! `(q, spin)` needs the whole history of its own kernel and solution,
+//! so nothing is shared between the channels: the k points run in
+//! parallel, one chunk per thread with its own bubble, its own screened
+//! block and its own VIE2 workspace of the library (`threading.rs`),
+//! reset before every propagation solve. The bubble is written and read
+//! within one step alone, and the screened ladder is read by the
+//! self-energy of every k point in the same step alone: the first is a
+//! buffer of the chunk, the second is kept as the lines of the step
+//! (`kernels::StepRecords`), and as whole blocks it is built from the
+//! solution at the first call of `auxiliaries` (V23b of the v5 plan).
 //!
 //! The on-site `U` alone: a lattice with non-local bonds takes the pair
 //! basis of `kpoint_pairs.rs`, which shares the solve of the VIE2.
 //!
 
 use std::ops::RangeInclusive;
+use std::sync::OnceLock;
 
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::linalg::DenseMat;
-use kadanoffbaym::types::{ContourGreen, Sign};
+use kadanoffbaym::types::{Contour, ContourGreen, Sign};
 use kadanoffbaym::vie2::Vie2Workspace;
 
 use kadanoffbaym::types::MATSUBARA;
@@ -60,7 +67,7 @@ use kadanoffbaym::vie2::{vie2_start, vie2_timestep_ws};
 use crate::driver::SolverContext;
 use crate::driver::Vie2Failure;
 use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
-use crate::kernels::Pair;
+use crate::kernels::{Pair, StepRecords};
 use crate::model::Lattice;
 use crate::sigma::kpoint_hf::Core;
 use crate::sigma::{AuxBasis, AuxChannel, Auxiliary, SolveError};
@@ -70,7 +77,7 @@ use crate::greens::SPIN;
 use crate::driver::{for_chunks, n_chunks, try_for_chunks_with};
 
 use crate::driver::solve_vie2_mat;
-use crate::kernels::{bubble1_step, bubble2_lines_step, clear_step};
+use crate::kernels::{bubble1_step, bubble2_lines_of, bubble2_lines_step, clear_step};
 use crate::model::index;
 use crate::sigma::kpoint_hf::{check_layout, instantaneous};
 use crate::sigma::ladder::{kernels, screen};
@@ -112,12 +119,9 @@ impl Channel {
     }
 }
 
-/// The bosonic sets of every `(q, spin)` and the cell-periodic copy of
-/// the step.
+/// The bosonic sets of every `(q, spin)`, the tools of every chunk of
+/// blocks, and the cell-periodic copy of the step.
 struct Workspace {
-    /// The bubble `Q`, the source of the ladder equation.
-    source: GreenSet,
-
     /// The kernel `F = s Q U`.
     kernel: GreenSet,
 
@@ -127,11 +131,22 @@ struct Workspace {
     /// The solution `T` of the ladder equation.
     solution: GreenSet,
 
-    /// The screened ladder `W = U T U`.
-    screened: GreenSet,
+    /// The lines of the step records of the screened ladder `W = U T U`
+    /// per `(q, spin)`, the spin block following the k point (V23b of the
+    /// v5 plan).
+    screened: Vec<StepRecords>,
 
-    /// The VIE2 workspaces of the library, one per chunk of k points.
-    vie2: Vec<Vie2Workspace>,
+    /// The bubble, the screened block of the step and the VIE2 workspace
+    /// of the library, one of each per chunk of `(q, spin)` blocks (V23b
+    /// of the v5 plan).
+    tools: Vec<Tools>,
+
+    /// The contour of the grid, for the blocks of `auxiliaries`.
+    contour: Contour,
+
+    /// The screened ladder of every step record: unset until the first
+    /// call of `auxiliaries` (V23b of the v5 plan).
+    blocks: OnceLock<GreenSet>,
 
     /// The step blocks of `g` in the cell-periodic gauge, for a basis of
     /// several positions alone: with coincident positions
@@ -140,36 +155,82 @@ struct Workspace {
     cell: Option<GreenSet>,
 }
 
+/// The tools of one chunk of `(q, spin)` blocks: the bubble is written
+/// and read within one step alone, and the screened block of the step is
+/// copied into the lines, so every block of the chunk reuses them.
+struct Tools {
+    /// The VIE2 workspace of the library.
+    vie2: Vie2Workspace,
+
+    /// The bubble `Q`, the source of the ladder equation.
+    source: ContourGreen,
+
+    /// The screened ladder `W = U T U` of the step.
+    screened: ContourGreen,
+}
+
 impl Workspace {
     /// The sets on a block contour of the site-orbitals of the lattice.
     fn new(ctx: &SolverContext, core: &Core) -> Workspace {
+        let n = core.lattice().n_site_orbitals();
         let build = || {
             GreenSet::from_fn(
                 ctx.contour,
-                SpinLayout::Diagonal {
-                    n_orb: core.lattice().n_site_orbitals(),
-                },
+                SpinLayout::Diagonal { n_orb: n },
                 core.nk(),
                 |c, _, _| ContourGreen::new(c, Sign::Bose, Complex::ZERO),
             )
         };
+        // the grid of the solver with the block of the site-orbitals
+        let block = Contour::new(
+            ctx.contour.nt,
+            ctx.contour.ntau,
+            n as i64,
+            n as i64,
+            ctx.contour.tmax(),
+            ctx.contour.beta,
+        );
+        let tools = || Tools {
+            vie2: Vie2Workspace::new(ctx.order(), n, ctx.contour.ntau as usize),
+            source: ContourGreen::new(&block, Sign::Bose, Complex::ZERO),
+            screened: ContourGreen::new(&block, Sign::Bose, Complex::ZERO),
+        };
         Workspace {
-            source: build(),
             kernel: build(),
             kernel_cc: build(),
             solution: build(),
-            screened: build(),
-            vie2: (0..n_chunks(ctx.solver.threads, SPIN * core.nk()))
-                .map(|_| {
-                    Vie2Workspace::new(
-                        ctx.order(),
-                        core.lattice().n_site_orbitals(),
-                        ctx.contour.ntau as usize,
-                    )
-                })
+            screened: (0..SPIN * core.nk())
+                .map(|_| StepRecords::new(ctx.order()))
                 .collect(),
+            tools: (0..n_chunks(ctx.solver.threads, SPIN * core.nk()))
+                .map(|_| tools())
+                .collect(),
+            contour: ctx.contour.clone(),
+            blocks: OnceLock::new(),
             cell: None,
         }
+    }
+
+    /// The screened ladder of every `(q, spin)` built from the solution:
+    /// `W = U T U` of every step record, that `auxiliaries` exposes.
+    fn screened_of(&self, vertex: &[DenseMat]) -> GreenSet {
+        let nk = self.solution.n_points();
+        let n = self.solution.get(KPointIdx(0), 0).size1;
+        let mut set = GreenSet::from_fn(
+            &self.contour,
+            SpinLayout::Diagonal { n_orb: n },
+            nk,
+            |c, _, _| ContourGreen::new(c, Sign::Bose, Complex::ZERO),
+        );
+        {
+            let w = set.as_mut_slice();
+            for (i, t) in self.solution.as_slice().iter().enumerate() {
+                for tstp in (MATSUBARA..=MATSUBARA).chain(0..=self.contour.nt) {
+                    screen(tstp, t, vertex, &mut w[i]);
+                }
+            }
+        }
+        set
     }
 
     /// The bubble and the kernel of the steps `tstps` and the solve of
@@ -191,39 +252,45 @@ impl Workspace {
         g: &GreenSet,
     ) -> Result<(), SolveError> {
         let Workspace {
-            source,
             kernel,
             kernel_cc,
             solution,
             screened,
-            vie2,
+            tools,
             cell,
+            ..
         } = self;
         let cell = core.cell_view(g, cell);
         let threads = ctx.solver.threads;
-        // the five bosonic blocks of every `(q, spin)`, channel by channel
-        let mut blocks: Vec<_> = source
+        // the three bosonic blocks and the lines of every `(q, spin)`,
+        // channel by channel
+        let mut blocks: Vec<_> = kernel
             .as_mut_slice()
             .iter_mut()
-            .zip(kernel.as_mut_slice())
             .zip(kernel_cc.as_mut_slice())
             .zip(solution.as_mut_slice())
-            .zip(screened.as_mut_slice())
+            .zip(screened.iter_mut())
             .collect();
         let tol = ctx.solver.residual_tol;
-        try_for_chunks_with(threads, &mut blocks, vie2, |q0, chunk, vie2| {
-            for (offset, ((((b, f), fcc), t), w)) in chunk.iter_mut().enumerate() {
+        try_for_chunks_with(threads, &mut blocks, tools, |q0, chunk, tools| {
+            let Tools {
+                vie2,
+                source,
+                screened: w,
+            } = tools;
+            for (offset, (((f, fcc), t), lines)) in chunk.iter_mut().enumerate() {
                 let i = q0 + offset;
                 let (q, spin) = (i / SPIN, i % SPIN);
                 for tstp in tstps.clone() {
-                    bubble(tstp, core, channel, pairs, cell, b, q, spin);
-                    kernels(tstp, b, vertex, channel.sign(), f, fcc);
+                    bubble(tstp, core, channel, pairs, cell, source, q, spin);
+                    kernels(tstp, source, vertex, channel.sign(), f, fcc);
                 }
-                solve(*tstps.end(), ctx, stage, t, f, fcc, b, vie2).map_err(|failure| {
+                solve(*tstps.end(), ctx, stage, t, f, fcc, source, vie2).map_err(|failure| {
                     SolveError::residual(format!("T (q = {q}, spin = {spin})"), failure, tol)
                 })?;
                 for tstp in tstps.clone() {
                     screen(tstp, t, vertex, w);
+                    lines.take(tstp, w);
                 }
             }
             Ok(())
@@ -273,11 +340,14 @@ impl Ladder {
             Channel::Pair => AuxChannel::Pair,
             Channel::Hole => AuxChannel::Hole,
         };
-        // the spin block follows the q point in the flat index
+        // the screened ladder is built from the solution at the first call
+        // (V23b of the v5 plan); the spin block follows the q point in the
+        // flat index
+        let screened = ws.blocks.get_or_init(|| ws.screened_of(&self.vertex));
         ws.solution
             .as_slice()
             .iter()
-            .zip(ws.screened.as_slice())
+            .zip(screened.as_slice())
             .enumerate()
             .flat_map(|(i, (solution, screened))| {
                 channel_pair(
@@ -537,7 +607,7 @@ pub(crate) fn contract(
     pairs: &[Pair],
     cell: &GreenSet,
     sigma: &mut GreenSet,
-    screened: &GreenSet,
+    screened: &[StepRecords],
 ) {
     let (nk, weight) = (core.nk(), core.weight());
     let gs = cell.as_slice();
@@ -552,10 +622,10 @@ pub(crate) fn contract(
                     Channel::Hole => core.difference(k, q),
                 };
                 let gb = &gs[other * SPIN + (SPIN - 1 - spin)];
-                let wq = screened.get(KPointIdx(q), spin);
+                let wq = screened[q * SPIN + spin].lines(tstp);
                 match channel {
                     Channel::Pair => bubble1_step(tstp, sb, wq, wq, gb, gb, pairs, alpha),
-                    Channel::Hole => bubble2_lines_step(tstp, sb, gb, gb, wq, wq, pairs, alpha),
+                    Channel::Hole => bubble2_lines_of(tstp, sb, gb, gb, wq, pairs, alpha),
                 }
             }
         }

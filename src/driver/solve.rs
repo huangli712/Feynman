@@ -29,7 +29,9 @@ use crate::sigma::{SelfEnergy, SolveError};
 
 use crate::driver::KB_MATSUBARA;
 
-use crate::driver::{RESIDUAL_STEP, equation_residual, for_chunks, for_chunks_zip, library_step};
+use crate::driver::{
+    RESIDUAL_STEP, equation_residual, for_chunks, for_chunks_with, library_step, n_chunks,
+};
 
 /// Tolerance of the conjugate-gradient Matsubara solver of the library
 /// (the fixpoint and Fourier methods take no tolerance).
@@ -485,7 +487,9 @@ pub fn real_time_stage(
 
     // --- 3. the propagation: predictor and corrector ---
     let first = &g.as_slice()[0];
-    let mut workspaces: Vec<DysonWorkspace> = (0..n_blocks)
+    // one workspace per chunk of blocks: the library keeps nothing of a
+    // block in it, so the blocks of a chunk share it (V23b of the v5 plan)
+    let mut workspaces: Vec<DysonWorkspace> = (0..n_chunks(threads, n_blocks))
         .map(|_| DysonWorkspace::new(k, first.size1, first.ntau))
         .collect();
     for kb in (k + 2)..=(t_end + 1) {
@@ -516,12 +520,12 @@ pub fn real_time_stage(
                 .step(ctx, tstp, g, sigma, h_eff)
                 .map_err(inner(Stage::Propagate, kb))?;
             let (ss, hs) = (sigma.as_slice(), h_eff.as_slice());
-            for_chunks_zip(
+            for_chunks_with(
                 threads,
                 g.as_mut_slice(),
                 &mut workspaces,
                 |start, chunk, ws| {
-                    for (i, (gb, ws)) in chunk.iter_mut().zip(ws.iter_mut()).enumerate() {
+                    for (i, gb) in chunk.iter_mut().enumerate() {
                         dyson_timestep_ws(
                             tstp,
                             gb,
@@ -578,12 +582,12 @@ pub fn real_time_stage(
         }
         if checked {
             let (gs, ss, hs) = (g.as_slice(), sigma.as_slice(), h_eff.as_slice());
-            for_chunks_zip(
+            for_chunks_with(
                 threads,
                 g_old.as_mut_slice(),
                 &mut workspaces,
                 |start, chunk, ws| {
-                    for ((i, rb), ws) in chunk.iter_mut().enumerate().zip(ws.iter_mut()) {
+                    for (i, rb) in chunk.iter_mut().enumerate() {
                         rb.memcpy_from(&gs[start + i]);
                         dyson_timestep_ws(
                             tstp,

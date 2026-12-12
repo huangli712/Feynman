@@ -110,40 +110,6 @@ pub fn try_for_chunks_with<T: Send, W: Send, E: Send>(
     }
 }
 
-/// Runs `f(start, chunk, ws)` for every chunk on a thread per chunk,
-/// where `ws` is the part of `workspaces` of the chunk: one workspace
-/// per item of `states` (the two slices have the same length); a single
-/// chunk runs inline.
-pub fn for_chunks_zip<T: Send, W: Send>(
-    threads: usize,
-    states: &mut [T],
-    workspaces: &mut [W],
-    f: impl Fn(usize, &mut [T], &mut [W]) + Sync + Send,
-) {
-    assert_eq!(
-        states.len(),
-        workspaces.len(),
-        "for_chunks_zip: one workspace per item"
-    );
-    let ranges = chunks(threads, states.len());
-    if ranges.len() == 1 {
-        f(0, states, workspaces);
-        return;
-    }
-    let f = &f;
-    let (mut rest, mut rest_w) = (states, workspaces);
-    std::thread::scope(|s| {
-        for range in &ranges {
-            let (chunk, tail) = rest.split_at_mut(range.len());
-            rest = tail;
-            let (ws, tail_w) = rest_w.split_at_mut(range.len());
-            rest_w = tail_w;
-            let start = range.start;
-            s.spawn(move || f(start, chunk, ws));
-        }
-    });
-}
-
 /// Runs `f(start, chunk)` for every chunk of `states` on a thread per
 /// chunk, without a workspace; a single chunk runs inline.
 pub fn for_chunks<T: Send>(

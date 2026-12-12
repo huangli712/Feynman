@@ -50,6 +50,7 @@ use std::ops::RangeInclusive;
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::linalg::DenseMat;
 use kadanoffbaym::types::{ContourGreen, Sign, TimeFunction};
+use kadanoffbaym::weights::Integrator;
 
 use kadanoffbaym::types::MATSUBARA;
 
@@ -333,12 +334,27 @@ pub(crate) fn rung(
     q: &ContourGreen,
     v: &TimeFunction,
 ) {
+    rung_with(tstp, ctx.integ, ctx.solver.beta, ctx.hstep(), r, q, v);
+}
+
+/// `rung` with the integrator, the inverse temperature and the step in
+/// place of the context: the truncated ladders of the lattice are built
+/// from the bubbles again after the solve (V23b of the v5 plan).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rung_with(
+    tstp: i64,
+    integ: &Integrator,
+    beta: f64,
+    hstep: f64,
+    r: &mut ContourGreen,
+    q: &ContourGreen,
+    v: &TimeFunction,
+) {
     clear_step(tstp, r);
-    let (integ, beta) = (ctx.integ, ctx.solver.beta);
     if tstp == MATSUBARA {
         incr_convolution_mat(r, q, Some(v), q, integ, beta, Complex::ONE);
     } else {
-        convolution_timestep(tstp, r, q, q, Some(v), q, q, integ, beta, ctx.hstep(), None);
+        convolution_timestep(tstp, r, q, q, Some(v), q, q, integ, beta, hstep, None);
     }
 }
 

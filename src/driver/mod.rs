@@ -44,8 +44,9 @@
 //!
 //! *Remarks* : *Workspaces*
 //!
-//! One `DysonWorkspace` per block serves the whole propagation; the
-//! library caches no input blocks in it, so it needs no reset.
+//! One `DysonWorkspace` per chunk of blocks serves the whole propagation
+//! (V23b of the v5 plan); the library caches no input blocks in it, so it
+//! needs no reset.
 //!
 //! *Remarks* : *Threads*
 //!
@@ -90,6 +91,4 @@ pub use solve::{
     solve_with_sigma_diagnostics,
 };
 pub use steps::{kb_step, library_step};
-pub use threading::{
-    chunks, for_chunks, for_chunks_with, for_chunks_zip, n_chunks, try_for_chunks_with,
-};
+pub use threading::{chunks, for_chunks, for_chunks_with, n_chunks, try_for_chunks_with};

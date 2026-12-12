@@ -45,10 +45,12 @@
 //!
 //! *Remarks* : *Workspace*
 //!
-//! Six bosonic sets with a `1 x 1` block per q point: the free
-//! propagator, the polarization, the two kernels, the solution and the
-//! screened propagator `g_q g_q D_q`, and the cell-periodic copy of the
-//! step of `G`. The correlation term `D_q * Pi_q` of the interaction
+//! Five bosonic sets with a `1 x 1` block per q point: the free
+//! propagator, the polarization, the two kernels and the solution; the
+//! screened propagator `g_q g_q D_q` is read by the self-energy of every
+//! k point in the step of its writing alone, so it is kept as the lines of
+//! its step records (V23b of the v5 plan); and the cell-periodic copy of
+//! the step of `G`. The correlation term `D_q * Pi_q` of the interaction
 //! energy and its part of an extra polarization (the cross polarization
 //! of the Hubbard-Holstein combination, `hubbard_holstein.rs`) are not
 //! sets (V23 of the v5 plan): the solve reads them nowhere, the energy
@@ -79,7 +81,7 @@ use kadanoffbaym::vie2::{vie2_start, vie2_timestep_ws};
 use crate::driver::SolverContext;
 use crate::driver::Vie2Failure;
 use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
-use crate::kernels::Pair;
+use crate::kernels::{Pair, StepRecords};
 use crate::model::{Holstein, Propagator};
 use crate::sigma::kpoint_hf::{Core, check_layout};
 use crate::sigma::{AuxBasis, AuxQuantity, Auxiliary, SelfEnergy, SolveError};
@@ -124,6 +126,10 @@ struct Tools {
     /// The scratch contour of the correlation terms `D * Pi` of a step:
     /// their lesser component on the diagonal alone is kept.
     scratch: ContourGreen,
+
+    /// The screened propagator `g_q g_q D_q` of the step, copied into the
+    /// lines of its record.
+    screened: ContourGreen,
 }
 
 /// A bosonic `1 x 1` contour on the grid of the solver: the scratch of a
@@ -158,8 +164,9 @@ struct Workspace {
     /// The solutions `D_q`.
     solution: GreenSet,
 
-    /// The screened propagators `g_q g_q D_q`.
-    screened: GreenSet,
+    /// The lines of the step records of the screened propagators
+    /// `g_q g_q D_q`, one set of records per q point (V23b of the v5 plan).
+    screened: Vec<StepRecords>,
 
     /// The lesser component on the diagonal of the correlation terms
     /// `D_q * Pi_q` of the interaction energy, per step record.
@@ -232,6 +239,7 @@ impl Workspace {
                 backward: ConvWorkspace::new(1, 1, 1, 1),
                 mixed: ConvWorkspace::new(1, 1, 1, 1),
                 scratch: scalar_contour(ctx),
+                screened: scalar_contour(ctx),
             })
             .collect();
         // the step records of the diagonal of the correlation terms: the
@@ -243,7 +251,9 @@ impl Workspace {
             kernel: build(),
             kernel_cc: build(),
             solution: build(),
-            screened: build(),
+            screened: (0..core.nk())
+                .map(|_| StepRecords::new(ctx.order()))
+                .collect(),
             correlation: records(),
             extra_correlation: if extra { records() } else { Vec::new() },
             tools,
@@ -294,7 +304,7 @@ impl Workspace {
             .zip(kernel.as_mut_slice())
             .zip(kernel_cc.as_mut_slice())
             .zip(solution.as_mut_slice())
-            .zip(screened.as_mut_slice())
+            .zip(screened.iter_mut())
             .zip(correlation.iter_mut())
             .zip(
                 extra_correlation
@@ -326,7 +336,8 @@ impl Workspace {
                     |failure| SolveError::residual(format!("D (q = {q})"), failure, tol),
                 )?;
                 for tstp in tstps.clone() {
-                    screen(tstp, d, g, q, wd);
+                    screen(tstp, d, g, q, &mut tools.screened);
+                    wd.take(tstp, &tools.screened);
                     // the whole term of the step is the scratch of the
                     // chunk; its lesser component on the diagonal is kept
                     let i = index(tstp, cd.len());
@@ -1031,7 +1042,7 @@ fn contract(
     threads: usize,
     pairs: &[Pair],
     cell: &GreenSet,
-    screened: &GreenSet,
+    screened: &[StepRecords],
     sigma: &mut GreenSet,
     accumulate: bool,
 ) {
@@ -1047,7 +1058,7 @@ fn contract(
             for q in 0..nk {
                 let kmq = core.difference(k, q);
                 let gb = &gs[kmq * SPIN + spin];
-                let wd = screened.get(KPointIdx(core.opposite(q)), 0);
+                let wd = screened[core.opposite(q)].lines(tstp);
                 bubble2_lines_step(tstp, sb, wd, wd, gb, gb, pairs, alpha);
             }
         }
@@ -1353,6 +1364,7 @@ mod tests {
             backward: ConvWorkspace::new(1, 1, 1, 1),
             mixed: ConvWorkspace::new(1, 1, 1, 1),
             scratch: scalar_contour(&ctx),
+            screened: scalar_contour(&ctx),
         };
         let (mut worst, mut residual) = (0.0f64, 0.0f64);
         for q in 0..4 {
@@ -1560,6 +1572,7 @@ mod tests {
                 backward: ConvWorkspace::new(1, 1, 1, 1),
                 mixed: ConvWorkspace::new(1, 1, 1, 1),
                 scratch: scalar_contour(&ctx),
+                screened: scalar_contour(&ctx),
             };
             let (mut f, mut fcc, mut d) = (new(), new(), new());
             for tstp in MATSUBARA..=6 {

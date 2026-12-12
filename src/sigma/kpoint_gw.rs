@@ -52,22 +52,28 @@
 //!
 //! *Remarks* : *Workspace*
 //!
-//! Four bosonic sets on the `2 n x 2 n` blocks, one per k point: the
-//! polarization, the kernel and its partner and the solution; three on
-//! the `n x n` spin blocks, per k point and spin: the two susceptibilities
-//! `chi^{sigma sigma}` and `chi^{sigma -sigma}` and the screened
-//! interaction `W^{sigma sigma}` of the channel. The time stepping of a k
-//! point needs the whole history of its own kernel and solution, so
-//! nothing is shared between the k points: the k points run in parallel,
-//! one chunk per thread with its own VIE2 workspace of the library
-//! (`threading.rs`), reset before every propagation solve.
+//! Three bosonic sets on the `2 n x 2 n` blocks, one per k point: the
+//! kernel, its partner and the solution. The time stepping of a k point
+//! needs the whole history of its own kernel and solution, so nothing of
+//! them is shared between the k points: the k points run in parallel,
+//! one chunk per thread with its own polarization, its own screened
+//! blocks and its own VIE2 workspace of the library (`threading.rs`),
+//! reset before every propagation solve. The polarization is written and
+//! read within one step alone, and the screened interaction
+//! `W^{sigma sigma}` is read by the self-energy of every k point in the
+//! same step alone: the first is a buffer of the chunk, the second is
+//! kept as the lines of the step (`kernels::StepRecords`), and the two
+//! susceptibilities `chi^{sigma sigma}` and `chi^{sigma -sigma}` and the
+//! screened interaction as whole blocks are built from the solution at
+//! the first call of `auxiliaries` (V23b of the v5 plan).
 //!
 
 use std::ops::RangeInclusive;
+use std::sync::OnceLock;
 
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::linalg::DenseMat;
-use kadanoffbaym::types::{ContourGreen, Sign};
+use kadanoffbaym::types::{Contour, ContourGreen, Sign};
 use kadanoffbaym::vie2::Vie2Workspace;
 
 use kadanoffbaym::types::MATSUBARA;
@@ -77,7 +83,7 @@ use kadanoffbaym::vie2::{vie2_start, vie2_timestep_ws};
 use crate::driver::SolverContext;
 use crate::driver::Vie2Failure;
 use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
-use crate::kernels::Pair;
+use crate::kernels::{Pair, StepRecords};
 use crate::model::{Coupling, Lattice};
 use crate::sigma::kpoint_hf::Core;
 use crate::sigma::{AuxBasis, AuxChannel, AuxQuantity, Auxiliary, SelfEnergy, SolveError};
@@ -87,7 +93,7 @@ use crate::greens::SPIN;
 use crate::driver::{for_chunks, n_chunks, try_for_chunks_with};
 
 use crate::driver::solve_vie2_mat;
-use crate::kernels::{bubble1_step, bubble2_lines_step, clear_step};
+use crate::kernels::{bubble1_step, bubble2_lines_of, clear_step};
 use crate::model::index;
 use crate::sigma::kpoint_hf::{check_layout, instantaneous};
 use crate::sigma::ladder::{block, block_mut, kernels, step_blocks};
@@ -105,15 +111,11 @@ enum Solve {
     Step,
 }
 
-/// The bosonic sets of every k point: the polarization, the kernel and
-/// its partner and the solution on the `2 n x 2 n` blocks of the spin
-/// structure, and the susceptibilities and the screened interaction on
-/// the `n x n` spin blocks.
+/// The bosonic sets of every k point: the kernel and its partner and
+/// the solution on the `2 n x 2 n` blocks of the spin structure, and the
+/// lines of the step of the screened interaction; the tools of every
+/// chunk of k points.
 struct Workspace {
-    /// The polarization `P`, one block per k point: the spin channels
-    /// on the diagonal.
-    p: GreenSet,
-
     /// The kernel `F = -P cal{V}`.
     f: GreenSet,
 
@@ -123,23 +125,46 @@ struct Workspace {
     /// The solution `chi`, the four spin blocks.
     chi: GreenSet,
 
-    /// `chi^{sigma sigma}` per `(q, spin)`.
-    chi_same: GreenSet,
+    /// The lines of the step of the screened interaction `W^{sigma sigma}`
+    /// per `(q, spin)`, the spin block following the k point (V23b of the
+    /// v5 plan).
+    w: Vec<StepRecords>,
 
-    /// `chi^{sigma -sigma}` per `(q, spin)`.
-    chi_opp: GreenSet,
+    /// The polarization, the screened blocks and the VIE2 workspace of the
+    /// library, one of each per chunk of k points (V23b of the v5 plan).
+    tools: Vec<Tools>,
 
-    /// The screened interaction `W^{sigma sigma}` per `(q, spin)`.
-    w: GreenSet,
+    /// The contour of the grid, for the blocks of `auxiliaries`.
+    contour: Contour,
 
-    /// The VIE2 workspaces of the library, one per chunk of k points.
-    vie2: Vec<Vie2Workspace>,
+    /// The susceptibilities `chi^{sigma sigma}` and `chi^{sigma -sigma}`
+    /// per `(q, spin)`: unset until the first call of `auxiliaries`,
+    /// which builds them from the solution (V23b of the v5 plan).
+    spins: OnceLock<(GreenSet, GreenSet)>,
+
+    /// The screened interaction `W^{sigma sigma}` of every step record:
+    /// unset until the first call of `auxiliaries` (V23b of the v5 plan).
+    screened: OnceLock<GreenSet>,
 
     /// The step blocks of `g` in the cell-periodic gauge, for a basis of
     /// several positions alone: with coincident positions
     /// (`Core::gauge_is_identity`) the approximation reads `g` itself and
     /// allocates no copy (V23 of the v5 plan).
     cell: Option<GreenSet>,
+}
+
+/// The tools of one chunk of k points: the polarization is written and
+/// read within one step alone, and the screened blocks of the step are
+/// copied into the lines, so every k point of the chunk reuses them.
+struct Tools {
+    /// The VIE2 workspace of the library.
+    vie2: Vie2Workspace,
+
+    /// The polarization `P`, the spin channels on the diagonal.
+    p: ContourGreen,
+
+    /// The screened interaction of the step, per spin.
+    w: [ContourGreen; SPIN],
 }
 
 impl Workspace {
@@ -154,37 +179,98 @@ impl Workspace {
                 |c, _, _| ContourGreen::new(c, Sign::Bose, Complex::ZERO),
             )
         };
-        let spin = || {
-            GreenSet::from_fn(
-                ctx.contour,
-                SpinLayout::Diagonal { n_orb: n },
-                core.nk(),
-                |c, _, _| ContourGreen::new(c, Sign::Bose, Complex::ZERO),
+        // the grid of the solver with the block of the site-orbitals, and
+        // with that of the stacked spin structure
+        let contour = |s: usize| {
+            Contour::new(
+                ctx.contour.nt,
+                ctx.contour.ntau,
+                s as i64,
+                s as i64,
+                ctx.contour.tmax(),
+                ctx.contour.beta,
             )
         };
-        let vie2 = || Vie2Workspace::new(ctx.order(), SPIN * n, ctx.contour.ntau as usize);
+        let (spin, block) = (contour(n), contour(SPIN * n));
+        let tools = || Tools {
+            vie2: Vie2Workspace::new(ctx.order(), SPIN * n, ctx.contour.ntau as usize),
+            p: ContourGreen::new(&block, Sign::Bose, Complex::ZERO),
+            w: [(); SPIN].map(|()| ContourGreen::new(&spin, Sign::Bose, Complex::ZERO)),
+        };
         Workspace {
-            p: stacked(),
             f: stacked(),
             fcc: stacked(),
             chi: stacked(),
-            chi_same: spin(),
-            chi_opp: spin(),
-            w: spin(),
-            vie2: (0..n_chunks(ctx.solver.threads, core.nk()))
-                .map(|_| vie2())
+            w: (0..SPIN * core.nk())
+                .map(|_| StepRecords::new(ctx.order()))
                 .collect(),
+            tools: (0..n_chunks(ctx.solver.threads, core.nk()))
+                .map(|_| tools())
+                .collect(),
+            contour: ctx.contour.clone(),
+            spins: OnceLock::new(),
+            screened: OnceLock::new(),
             cell: None,
         }
     }
 
+    /// The susceptibilities of every `(q, spin)` built from the solution:
+    /// the blocks `chi^{sigma sigma}` and `chi^{sigma -sigma}` of every
+    /// step record, those `auxiliaries` exposes.
+    fn spins_of(&self, vertex: &[Vec<DenseMat>]) -> (GreenSet, GreenSet) {
+        let nk = self.chi.n_points();
+        let n = self.chi.get(KPointIdx(0), 0).size1 / SPIN;
+        let spin = || {
+            GreenSet::from_fn(
+                &self.contour,
+                SpinLayout::Diagonal { n_orb: n },
+                nk,
+                |c, _, _| ContourGreen::new(c, Sign::Bose, Complex::ZERO),
+            )
+        };
+        let (mut same, mut opp) = (spin(), spin());
+        let initial = vertex[0].len() - 1;
+        {
+            let (same, _) = same.as_mut_slice().as_chunks_mut::<SPIN>();
+            let (opp, _) = opp.as_mut_slice().as_chunks_mut::<SPIN>();
+            for (q, chi) in self.chi.as_slice().iter().enumerate() {
+                for tstp in (MATSUBARA..=MATSUBARA).chain(0..=self.contour.nt) {
+                    split(tstp, chi, initial, &mut same[q], &mut opp[q]);
+                }
+            }
+        }
+        (same, opp)
+    }
+
+    /// The screened interaction of every `(q, spin)` built from the
+    /// solution: `W^{sigma sigma}` of every step record, that
+    /// `auxiliaries` exposes.
+    fn screened_of(&self, vertex: &[Vec<DenseMat>]) -> GreenSet {
+        let nk = self.chi.n_points();
+        let n = self.chi.get(KPointIdx(0), 0).size1 / SPIN;
+        let mut set = GreenSet::from_fn(
+            &self.contour,
+            SpinLayout::Diagonal { n_orb: n },
+            nk,
+            |c, _, _| ContourGreen::new(c, Sign::Bose, Complex::ZERO),
+        );
+        {
+            let (w, _) = set.as_mut_slice().as_chunks_mut::<SPIN>();
+            for (q, chi) in self.chi.as_slice().iter().enumerate() {
+                for tstp in (MATSUBARA..=MATSUBARA).chain(0..=self.contour.nt) {
+                    screen(tstp, chi, &vertex[q], &mut w[q]);
+                }
+            }
+        }
+        set
+    }
+
     /// The polarization and the kernel of the steps `tstps`, the solve
-    /// of the stage and the spin blocks of the solution of those steps,
-    /// for every k point in parallel (the start-up block solves
-    /// `0..=k` after building all of its steps; a propagation step does
-    /// both for its step alone). On the Matsubara stage every solve is
-    /// repeated until its residual meets `residual_tol`
-    /// (`solve_vie2_mat`).
+    /// of the stage and the screened interaction of those steps, for
+    /// every k point in parallel (the start-up block solves `0..=k`
+    /// after building all of its steps; a propagation step does both for
+    /// its step alone). On the Matsubara stage every solve is repeated
+    /// until its residual meets `residual_tol` (`solve_vie2_mat`).
     #[allow(clippy::too_many_arguments)]
     fn channels(
         &mut self,
@@ -197,54 +283,31 @@ impl Workspace {
         g: &GreenSet,
     ) -> Result<(), SolveError> {
         let Workspace {
-            p,
             f,
             fcc,
             chi,
-            chi_same,
-            chi_opp,
             w,
-            vie2,
+            tools,
             cell,
+            ..
         } = self;
         let cell = core.cell_view(g, cell);
         let threads = ctx.solver.threads;
-        // the blocks of every k point, k point by k point
-        let (same, _) = chi_same.as_mut_slice().as_chunks_mut::<SPIN>();
-        let (opp, _) = chi_opp.as_mut_slice().as_chunks_mut::<SPIN>();
-        let (w, _) = w.as_mut_slice().as_chunks_mut::<SPIN>();
-        let mut blocks: Vec<Blocks> = p
+        // the three bosonic blocks of every k point, k point by k point
+        let mut blocks: Vec<Blocks> = f
             .as_mut_slice()
             .iter_mut()
-            .zip(f.as_mut_slice())
             .zip(fcc.as_mut_slice())
             .zip(chi.as_mut_slice())
-            .zip(same.iter_mut())
-            .zip(opp.iter_mut())
-            .zip(w.iter_mut())
-            .map(|((((((p, f), fcc), chi), same), opp), w)| Blocks {
-                p,
-                f,
-                fcc,
-                chi,
-                same: same.as_mut_slice(),
-                opp: opp.as_mut_slice(),
-                w: w.as_mut_slice(),
-            })
+            .zip(w.chunks_mut(SPIN))
+            .map(|(((f, fcc), chi), w)| Blocks { f, fcc, chi, w })
             .collect();
         let tol = ctx.solver.residual_tol;
-        try_for_chunks_with(threads, &mut blocks, vie2, |q0, chunk, vie2| {
+        try_for_chunks_with(threads, &mut blocks, tools, |q0, chunk, tools| {
+            let Tools { vie2, p, w: buf } = tools;
             for (offset, b) in chunk.iter_mut().enumerate() {
                 let q = q0 + offset;
-                let Blocks {
-                    p,
-                    f,
-                    fcc,
-                    chi,
-                    same,
-                    opp,
-                    w,
-                } = &mut *b;
+                let Blocks { f, fcc, chi, w } = &mut *b;
                 for tstp in tstps.clone() {
                     self_polarize(tstp, core, pairs, cell, p, q);
                     kernels(tstp, p, &vertex[q], -1.0, f, fcc);
@@ -253,7 +316,10 @@ impl Workspace {
                     SolveError::residual(format!("chi (q = {q})"), failure, tol)
                 })?;
                 for tstp in tstps.clone() {
-                    split_and_screen(tstp, chi, &vertex[q], same, opp, w);
+                    screen(tstp, chi, &vertex[q], buf);
+                    for (lines, g) in w.iter_mut().zip(buf.iter()) {
+                        lines.take(tstp, g);
+                    }
                 }
             }
             Ok(())
@@ -264,9 +330,6 @@ impl Workspace {
 
 /// The blocks of one k point, the pieces of the parallel loop.
 struct Blocks<'a> {
-    /// The polarization.
-    p: &'a mut ContourGreen,
-
     /// The kernel.
     f: &'a mut ContourGreen,
 
@@ -276,14 +339,8 @@ struct Blocks<'a> {
     /// The solution.
     chi: &'a mut ContourGreen,
 
-    /// `chi^{sigma sigma}`, per spin.
-    same: &'a mut [ContourGreen],
-
-    /// `chi^{sigma -sigma}`, per spin.
-    opp: &'a mut [ContourGreen],
-
     /// `W^{sigma sigma}`, per spin.
-    w: &'a mut [ContourGreen],
+    w: &'a mut [StepRecords],
 }
 
 /// The GW approximation of the lattice in momentum space.
@@ -522,6 +579,10 @@ impl SelfEnergy for KPointGW {
         let Some(ws) = self.workspace.as_ref() else {
             return Vec::new();
         };
+        // the susceptibilities are built from the solution at the first
+        // call (V23b of the v5 plan)
+        let (chi_same, chi_opp) = ws.spins.get_or_init(|| ws.spins_of(&self.vertex));
+        let screened = ws.screened.get_or_init(|| ws.screened_of(&self.vertex));
         // per q point and spin: `chi^{sigma sigma}` as `charge` and
         // `chi^{sigma -sigma}` as `spin`, and the screened `W^{sigma sigma}`
         let mut out = Vec::new();
@@ -534,7 +595,7 @@ impl SelfEnergy for KPointGW {
                     Some(q),
                     Some(spin),
                     AuxBasis::SiteOrbital,
-                    ws.chi_same.get(k, spin),
+                    chi_same.get(k, spin),
                 ));
                 out.push(Auxiliary::new(
                     AuxQuantity::Chi,
@@ -542,7 +603,7 @@ impl SelfEnergy for KPointGW {
                     Some(q),
                     Some(spin),
                     AuxBasis::SiteOrbital,
-                    ws.chi_opp.get(k, spin),
+                    chi_opp.get(k, spin),
                 ));
                 out.push(Auxiliary::new(
                     AuxQuantity::Screened,
@@ -550,7 +611,7 @@ impl SelfEnergy for KPointGW {
                     Some(q),
                     Some(spin),
                     AuxBasis::SiteOrbital,
-                    ws.w.get(k, spin),
+                    screened.get(k, spin),
                 ));
             }
         }
@@ -650,30 +711,40 @@ fn solve(
     }
 }
 
-/// Splits the solution of the step into its spin blocks, per spin
-/// `chi^{sigma sigma}` into `same[sigma]` and `chi^{sigma -sigma}` into
-/// `opp[sigma]`, and screens, `W = cal{V} chi cal{V}` of the step into
-/// the diagonal spin block `w[sigma]`; the vertices at the two time
+/// Screens the solution of the step, `W = cal{V} chi cal{V}` of the step
+/// into the diagonal spin block `w[sigma]`; the vertices at the two time
 /// arguments of every block.
-fn split_and_screen(
-    tstp: i64,
-    chi: &ContourGreen,
-    vertex: &[DenseMat],
-    same: &mut [ContourGreen],
-    opp: &mut [ContourGreen],
-    w: &mut [ContourGreen],
-) {
+fn screen(tstp: i64, chi: &ContourGreen, vertex: &[DenseMat], w: &mut [ContourGreen]) {
     let (d, d2) = (chi.size1, chi.size2);
     let n = d / SPIN;
     let initial = vertex.len() - 1;
     for (c, k, first, second) in step_blocks(tstp, chi, initial) {
         let xb = DenseMat::from_slice(d, d2, block(chi, c, k));
         let wb = vertex[first].mat_mul(&xb).mat_mul(&vertex[second]);
+        for (s, w) in w.iter_mut().enumerate() {
+            block_mut(w, c, k).copy_from_slice(part(&wb, n, s, s).raw());
+        }
+    }
+}
+
+/// Splits the solution of the step into its spin blocks, per spin
+/// `chi^{sigma sigma}` into `same[sigma]` and `chi^{sigma -sigma}` into
+/// `opp[sigma]`.
+fn split(
+    tstp: i64,
+    chi: &ContourGreen,
+    initial: usize,
+    same: &mut [ContourGreen],
+    opp: &mut [ContourGreen],
+) {
+    let (d, d2) = (chi.size1, chi.size2);
+    let n = d / SPIN;
+    for (c, k, _, _) in step_blocks(tstp, chi, initial) {
+        let xb = DenseMat::from_slice(d, d2, block(chi, c, k));
         for s in 0..SPIN {
             let o = SPIN - 1 - s;
             block_mut(&mut same[s], c, k).copy_from_slice(part(&xb, n, s, s).raw());
             block_mut(&mut opp[s], c, k).copy_from_slice(part(&xb, n, s, o).raw());
-            block_mut(&mut w[s], c, k).copy_from_slice(part(&wb, n, s, s).raw());
         }
     }
 }
@@ -722,7 +793,7 @@ fn contract(
     pairs: &[Pair],
     g: &GreenSet,
     sigma: &mut GreenSet,
-    w: &GreenSet,
+    w: &[StepRecords],
 ) {
     let (nk, weight) = (core.nk(), core.weight());
     let gs = g.as_slice();
@@ -733,8 +804,8 @@ fn contract(
             for q in 0..nk {
                 let kq = core.difference(k, q);
                 let gb = &gs[kq * SPIN + spin];
-                let wq = w.get(KPointIdx(q), spin);
-                bubble2_lines_step(tstp, sb, gb, gb, wq, wq, pairs, Complex::new(weight, 0.0));
+                let wq = w[q * SPIN + spin].lines(tstp);
+                bubble2_lines_of(tstp, sb, gb, gb, wq, pairs, Complex::new(weight, 0.0));
             }
         }
     });

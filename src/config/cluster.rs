@@ -509,7 +509,7 @@ pub fn read_cluster(
 }
 
 /// Checks the targets of the drives against the arrays of the table. A
-/// table the file does not give (`onsite`, `u`, `zeeman`, `up`, `j`, `jp`) takes
+/// table the file does not give (`onsite`, `u`, `up`, `j`, `zeeman`, `jp`) takes
 /// `n` zero entries: a drive of one of them is valid within `n`; a drive of
 /// `hopping` or `v` needs the table.
 #[allow(clippy::too_many_arguments)]
@@ -519,9 +519,9 @@ pub(crate) fn check_targets(
     n: usize,
     onsite: Option<&[f64]>,
     u: Option<&[f64]>,
-    zeeman: Option<&[f64]>,
     up: Option<&[f64]>,
     j: Option<&[f64]>,
+    zeeman: Option<&[f64]>,
     jp: Option<&[f64]>,
     hopping: Option<&[(usize, usize, f64)]>,
     v: Option<&[(usize, usize, f64)]>,

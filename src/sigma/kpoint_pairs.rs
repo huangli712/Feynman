@@ -54,17 +54,18 @@
 //!
 
 use std::ops::RangeInclusive;
+use std::sync::OnceLock;
 
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::linalg::DenseMat;
-use kadanoffbaym::types::{ContourGreen, Sign};
+use kadanoffbaym::types::{Contour, ContourGreen, Sign};
 use kadanoffbaym::vie2::Vie2Workspace;
 
 use kadanoffbaym::types::MATSUBARA;
 
 use crate::driver::SolverContext;
 use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
-use crate::kernels::Pair;
+use crate::kernels::{Operand, Pair, StepRecords};
 use crate::model::{Coupling, Lattice};
 use crate::sigma::kpoint_hf::Core;
 use crate::sigma::kpoint_ladder::{Channel, Solve};
@@ -550,11 +551,9 @@ fn closings(types: &Types) -> [Vec<Group>; SPIN] {
 }
 
 /// The bosonic sets of every k point, one `m x m` block of the pair
-/// types, and the cell-periodic copy of the step.
+/// types, the tools of every chunk of k points, and the cell-periodic
+/// copy of the step.
 struct Workspace {
-    /// The bubble `Phi`, the source of the ladder equation.
-    source: GreenSet,
-
     /// The kernel `F = Phi V`.
     kernel: GreenSet,
 
@@ -564,17 +563,41 @@ struct Workspace {
     /// The solution `T` of the ladder equation.
     solution: GreenSet,
 
-    /// The screened ladder `W = V T V`.
-    screened: GreenSet,
+    /// The lines of the step records of the screened ladder `W = V T V`
+    /// per k point (V23b of the v5 plan).
+    screened: Vec<StepRecords>,
 
-    /// The VIE2 workspaces of the library, one per chunk of k points.
-    vie2: Vec<Vie2Workspace>,
+    /// The bubble, the screened block of the step and the VIE2 workspace
+    /// of the library, one of each per chunk of k points (V23b of the
+    /// v5 plan).
+    tools: Vec<Tools>,
+
+    /// The contour of the grid, for the blocks of `auxiliaries`.
+    contour: Contour,
+
+    /// The screened ladder of every step record: unset until the first
+    /// call of `auxiliaries` (V23b of the v5 plan).
+    blocks: OnceLock<GreenSet>,
 
     /// The step blocks of `g` in the cell-periodic gauge, for a basis of
     /// several positions alone: with coincident positions
     /// (`Core::gauge_is_identity`) the approximation reads `g` itself and
     /// allocates no copy (V23 of the v5 plan).
     cell: Option<GreenSet>,
+}
+
+/// The tools of one chunk of k points: the bubble is written and read
+/// within one step alone, and the screened block of the step is copied
+/// into the lines, so every k point of the chunk reuses them.
+struct Tools {
+    /// The VIE2 workspace of the library.
+    vie2: Vie2Workspace,
+
+    /// The bubble `Phi`, the source of the ladder equation.
+    source: ContourGreen,
+
+    /// The screened ladder `W = V T V` of the step.
+    screened: ContourGreen,
 }
 
 impl Workspace {
@@ -588,17 +611,54 @@ impl Workspace {
                 |c, _, _| ContourGreen::new(c, Sign::Bose, Complex::ZERO),
             )
         };
+        // the grid of the solver with the block of the pair types
+        let block = Contour::new(
+            ctx.contour.nt,
+            ctx.contour.ntau,
+            m as i64,
+            m as i64,
+            ctx.contour.tmax(),
+            ctx.contour.beta,
+        );
+        let tools = || Tools {
+            vie2: Vie2Workspace::new(ctx.order(), m, ctx.contour.ntau as usize),
+            source: ContourGreen::new(&block, Sign::Bose, Complex::ZERO),
+            screened: ContourGreen::new(&block, Sign::Bose, Complex::ZERO),
+        };
         Workspace {
-            source: build(),
             kernel: build(),
             kernel_cc: build(),
             solution: build(),
-            screened: build(),
-            vie2: (0..n_chunks(ctx.solver.threads, core.nk()))
-                .map(|_| Vie2Workspace::new(ctx.order(), m, ctx.contour.ntau as usize))
+            screened: (0..core.nk())
+                .map(|_| StepRecords::new(ctx.order()))
                 .collect(),
+            tools: (0..n_chunks(ctx.solver.threads, core.nk()))
+                .map(|_| tools())
+                .collect(),
+            contour: ctx.contour.clone(),
+            blocks: OnceLock::new(),
             cell: None,
         }
+    }
+
+    /// The screened ladder of every k point built from the solution:
+    /// `W = V T V` of every step record, that `auxiliaries` exposes.
+    fn screened_of(&self, rung: &[DenseMat]) -> GreenSet {
+        let nk = self.solution.n_points();
+        let m = self.solution.get(KPointIdx(0), 0).size1;
+        let mut set = GreenSet::from_fn(
+            &self.contour,
+            SpinLayout::Bosonic { n_orb: m },
+            nk,
+            |c, _, _| ContourGreen::new(c, Sign::Bose, Complex::ZERO),
+        );
+        for (q, t) in self.solution.as_slice().iter().enumerate() {
+            let w = set.get_mut(KPointIdx(q), 0);
+            for tstp in (MATSUBARA..=MATSUBARA).chain(0..=self.contour.nt) {
+                screen(tstp, t, rung, w);
+            }
+        }
+        set
     }
 
     /// The bubble and the kernel of the steps `tstps` and the solve of
@@ -619,38 +679,43 @@ impl Workspace {
         g: &GreenSet,
     ) -> Result<(), SolveError> {
         let Workspace {
-            source,
             kernel,
             kernel_cc,
             solution,
             screened,
-            vie2,
+            tools,
             cell,
+            ..
         } = self;
         let cell = core.cell_view(g, cell);
         let threads = ctx.solver.threads;
-        // the five bosonic blocks of every k point, one block per k point
-        let mut blocks: Vec<_> = source
+        // the three bosonic blocks and the lines of every k point
+        let mut blocks: Vec<_> = kernel
             .as_mut_slice()
             .iter_mut()
-            .zip(kernel.as_mut_slice())
             .zip(kernel_cc.as_mut_slice())
             .zip(solution.as_mut_slice())
-            .zip(screened.as_mut_slice())
+            .zip(screened.iter_mut())
             .collect();
         let tol = ctx.solver.residual_tol;
-        try_for_chunks_with(threads, &mut blocks, vie2, |q0, chunk, vie2| {
-            for (offset, ((((b, f), fcc), t), w)) in chunk.iter_mut().enumerate() {
+        try_for_chunks_with(threads, &mut blocks, tools, |q0, chunk, tools| {
+            let Tools {
+                vie2,
+                source,
+                screened: w,
+            } = tools;
+            for (offset, (((f, fcc), t), lines)) in chunk.iter_mut().enumerate() {
                 let q = q0 + offset;
                 for tstp in tstps.clone() {
-                    bubble(tstp, core, groups, cell, b, q);
-                    kernels(tstp, b, rung, 1.0, f, fcc);
+                    bubble(tstp, core, groups, cell, source, q);
+                    kernels(tstp, source, rung, 1.0, f, fcc);
                 }
-                solve(*tstps.end(), ctx, stage, t, f, fcc, b, vie2).map_err(|failure| {
+                solve(*tstps.end(), ctx, stage, t, f, fcc, source, vie2).map_err(|failure| {
                     SolveError::residual(format!("T (q = {q})"), failure, tol)
                 })?;
                 for tstp in tstps.clone() {
                     screen(tstp, t, rung, w);
+                    lines.take(tstp, w);
                 }
             }
             Ok(())
@@ -691,11 +756,12 @@ fn bubble(
     }
 }
 
-/// The contraction of a group at the step `tstp` with the weight.
-fn contract(
+/// The contraction of a group at the step `tstp` with the weight; `a`
+/// is a block of a contour or the lines of the step.
+fn contract<A: Operand>(
     tstp: i64,
     g: &Group,
-    a: &ContourGreen,
+    a: &A,
     c: &ContourGreen,
     out: &mut ContourGreen,
     weight: Complex,
@@ -719,16 +785,16 @@ fn close(
     closings: &[Vec<Group>; SPIN],
     cell: &GreenSet,
     sigma: &mut GreenSet,
-    screened: &GreenSet,
+    screened: &[StepRecords],
 ) {
-    let (nk, weight) = (core.nk(), core.weight());
+    let weight = core.weight();
     let gs = cell.as_slice();
     for_chunks(threads, sigma.as_mut_slice(), |start, chunk| {
         for (i, sb) in chunk.iter_mut().enumerate() {
             let (k, spin) = ((start + i) / SPIN, (start + i) % SPIN);
             clear_step(tstp, sb);
-            for q in 0..nk {
-                let wq = screened.get(KPointIdx(q), 0);
+            for (q, records) in screened.iter().enumerate() {
+                let wq = records.lines(tstp);
                 let qv = core.kvec(q);
                 for g in &closings[spin] {
                     let weight = Complex::new(g.sign * weight, 0.0)
@@ -795,10 +861,13 @@ impl PairLadder {
             Channel::Pair => AuxChannel::Pair,
             Channel::Hole => AuxChannel::Hole,
         };
+        // the screened ladder is built from the solution at the first call
+        // (V23b of the v5 plan)
+        let screened = ws.blocks.get_or_init(|| ws.screened_of(&self.rung));
         ws.solution
             .as_slice()
             .iter()
-            .zip(ws.screened.as_slice())
+            .zip(screened.as_slice())
             .enumerate()
             .flat_map(|(q, (solution, screened))| {
                 channel_pair(

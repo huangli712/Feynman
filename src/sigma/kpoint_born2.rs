@@ -31,35 +31,36 @@
 //!
 //! *Remarks* : *Workspace*
 //!
-//! Two bosonic sets, one block per k point, are allocated at the first
-//! entry: after the polarization the set of the spin `sigma` holds
-//! `W^{(2), -sigma}` (the vertex scaling is done in place), and the
-//! contraction of the spin `sigma` reads the other set. With bonds the
-//! polarization stays unscaled and two screened sets `W^{sigma sigma}` are
-//! allocated beside it: the external line is spin-diagonal, so the
-//! blocks of two different spins are never read and are not built (V23
-//! of the v5 plan).
+//! The polarization of a step is written and read within that step
+//! alone: it is a buffer of the chunk of k points, and the lines of the
+//! step are kept per k point and spin for the contraction, which sums
+//! over `q` and reads every k point (V23b of the v5 plan). Without bonds
+//! the set of the spin `sigma` holds `W^{(2), -sigma}` after the vertex
+//! scaling in place. With bonds the polarization stays unscaled and the
+//! screened `W^{sigma sigma}` are built from it in the same pass: the
+//! external line is spin-diagonal, so the blocks of two different spins
+//! are never read and are not built (V23 of the v5 plan).
 //!
 
 use std::array::from_fn;
 
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::linalg::DenseMat;
-use kadanoffbaym::types::{ContourGreen, Sign};
+use kadanoffbaym::types::{Contour, ContourGreen, Sign};
 
 use kadanoffbaym::types::MATSUBARA;
 
 use crate::driver::SolverContext;
-use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
-use crate::kernels::Pair;
+use crate::greens::{GreenSet, HamiltonianSet, KPointIdx};
+use crate::kernels::{Pair, StepLines};
 use crate::model::Lattice;
 use crate::sigma::kpoint_hf::Core;
 use crate::sigma::{SelfEnergy, SolveError};
 
 use crate::greens::SPIN;
 
-use crate::driver::for_chunks;
-use crate::kernels::{bubble1_step, bubble2_lines_step, clear_step, exchange_with};
+use crate::driver::{for_chunks, for_chunks_with, n_chunks};
+use crate::kernels::{bubble1_step, bubble2_lines_of, clear_step, exchange_with};
 use crate::model::index;
 use crate::sigma::kpoint_hf::{add_blocks, check_layout};
 use crate::sigma::kpoint_pairs::{bond_vertex, total};
@@ -75,8 +76,15 @@ pub struct KPointSecondBorn {
     /// values, per site-orbital.
     u: Vec<Vec<f64>>,
 
-    /// The bosonic sets per k point; allocated at the first entry.
-    sets: Option<[GreenSet; SPIN]>,
+    /// The lines of the step of the bosonic sets per k point and spin,
+    /// the spin set following the k point: the vertex-scaled polarization
+    /// without bonds, the screened interaction with them; allocated at
+    /// the first entry (V23b of the v5 plan).
+    lines: Option<Vec<StepLines>>,
+
+    /// The tools of every chunk of k points; allocated at the first
+    /// entry.
+    tools: Option<Vec<Tools>>,
 
     /// The step blocks of `g` in the cell-periodic gauge, for a basis of
     /// several positions alone (allocated at the first entry): with
@@ -96,6 +104,41 @@ pub struct KPointSecondBorn {
     /// `Sigma^HF` of the library steps `0..=nt`, then the Matsubara
     /// slot, per `(k, spin)`; recorded for the energy observables.
     sigma_h: Vec<Vec<DenseMat>>,
+}
+
+/// The tools of one chunk of k points (V23b of the v5 plan): the
+/// polarization of the step, and with bonds the screened interaction of
+/// the step, per spin; every k point of the chunk reuses them.
+#[derive(Clone, Debug)]
+struct Tools {
+    /// The polarizations `P^sigma` of the step.
+    polarization: [ContourGreen; SPIN],
+
+    /// The screened interactions `W^{sigma sigma}` of the step, with
+    /// bonds alone.
+    screened: Option<[ContourGreen; SPIN]>,
+}
+
+impl Tools {
+    /// The tools of a solve on the grid of `ctx`, with the screened
+    /// blocks for a lattice with bonds alone.
+    fn new(ctx: &SolverContext, core: &Core, bonds: bool) -> Tools {
+        let n = core.lattice().n_site_orbitals();
+        // the grid of the solver with the block of the site-orbitals
+        let block = Contour::new(
+            ctx.contour.nt,
+            ctx.contour.ntau,
+            n as i64,
+            n as i64,
+            ctx.contour.tmax(),
+            ctx.contour.beta,
+        );
+        let set = |_: usize| ContourGreen::new(&block, Sign::Bose, Complex::ZERO);
+        Tools {
+            polarization: from_fn(set),
+            screened: bonds.then(|| from_fn(set)),
+        }
+    }
 }
 
 impl KPointSecondBorn {
@@ -144,7 +187,8 @@ impl KPointSecondBorn {
         KPointSecondBorn {
             core: Core::new(lattice),
             u,
-            sets: None,
+            lines: None,
+            tools: None,
             cell: None,
             polarization,
             contraction,
@@ -158,22 +202,6 @@ impl KPointSecondBorn {
     /// Matsubara slot) by the latest entry.
     pub fn sigma_at(&self, tstp: i64, k: usize, spin: usize) -> &DenseMat {
         &self.sigma_h[index(tstp, self.sigma_h.len())][k * SPIN + spin]
-    }
-
-    /// The two bosonic sets of the k points on a block contour of the
-    /// site-orbitals.
-    fn sets(ctx: &SolverContext, core: &Core) -> [GreenSet; SPIN] {
-        let build = |_| {
-            GreenSet::from_fn(
-                ctx.contour,
-                SpinLayout::Bosonic {
-                    n_orb: core.lattice().n_site_orbitals(),
-                },
-                core.nk(),
-                |c, _, _| ContourGreen::new(c, Sign::Bose, Complex::ZERO),
-            )
-        };
-        [build(()), build(())]
     }
 
     /// The Matsubara entry and a propagation step on `tstp`.
@@ -190,14 +218,18 @@ impl KPointSecondBorn {
         self.evaluate(ctx, tstp, g, sigma, h_eff)
     }
 
-    /// Allocates the bosonic sets and the screened blocks of the bonds at
-    /// the first entry.
+    /// Allocates the lines and the tools at the first entry.
     fn allocate(&mut self, ctx: &SolverContext) {
-        if self.sets.is_none() {
-            self.sets = Some(Self::sets(ctx, &self.core));
-            if let Some(bonds) = self.bonds.as_mut() {
-                bonds.screened = Some(Bonds::screened(ctx, &self.core));
-            }
+        if self.lines.is_none() {
+            let nk = self.core.nk();
+            let lines = (0..SPIN * nk)
+                .map(|_| StepLines::new())
+                .collect::<Vec<StepLines>>();
+            let tools = (0..n_chunks(ctx.solver.threads, nk))
+                .map(|_| Tools::new(ctx, &self.core, self.bonds.is_some()))
+                .collect::<Vec<Tools>>();
+            self.lines = Some(lines);
+            self.tools = Some(tools);
         }
     }
 
@@ -216,7 +248,8 @@ impl KPointSecondBorn {
         let KPointSecondBorn {
             core,
             u,
-            sets,
+            lines,
+            tools,
             cell,
             polarization,
             contraction,
@@ -224,20 +257,27 @@ impl KPointSecondBorn {
             bonds,
         } = self;
         let threads = ctx.solver.threads;
-        let sets = sets.as_mut().expect("the bosonic sets are allocated");
+        let lines = lines.as_mut().expect("the lines are allocated");
+        let tools = tools.as_mut().expect("the tools are allocated");
         core.fill_cell_steps(tstp..=tstp, threads, g, cell, ctx.contour);
         let cell = core.cell_view(g, cell);
-        // without bonds the polarization is scaled in place; with bonds it
-        // stays raw (the unit record) and the screening follows
-        let scale = bonds.as_ref().map_or(&u[..], |b| &b.ones[..]);
-        polarize(tstp, threads, core, scale, polarization, cell, sets);
+        polarize(
+            tstp,
+            threads,
+            core,
+            u,
+            polarization,
+            cell,
+            bonds.as_ref(),
+            lines,
+            tools,
+        );
         match bonds.as_mut() {
             Some(b) => {
-                screen_bonds(tstp, core, u, sets, b);
-                contract_bonds(tstp, threads, core, contraction, cell, sigma, b);
+                contract_bonds(tstp, threads, core, contraction, cell, sigma, lines);
                 exchange_bonds(tstp, threads, core, cell, sigma, b);
             }
-            None => contract(tstp, threads, core, contraction, cell, sigma, sets),
+            None => contract(tstp, threads, core, contraction, cell, sigma, lines),
         }
         core.restore_step(tstp, threads, sigma);
         let (blocks, _) = core.hartree_fock_of_step(ctx, g, tstp);
@@ -295,7 +335,10 @@ impl SelfEnergy for KPointSecondBorn {
 /// The polarization of every k point and spin on the step `tstp`:
 /// `sets[sigma][q] = P^sigma_q = -i sum_k w_k G_{k, sigma}(1, 2) G_{k - q, sigma}(2, 1)`,
 /// then the vertex scaling in place, so that the set of the spin `sigma`
-/// holds `W^{(2), -sigma}`.
+/// holds `W^{(2), -sigma}`; with bonds the scaling is the unit and the
+/// screened interaction of every spin is built from the raw polarization
+/// in the same pass. The lines of the step are kept per k point and spin.
+#[allow(clippy::too_many_arguments)]
 fn polarize(
     tstp: i64,
     threads: usize,
@@ -303,14 +346,25 @@ fn polarize(
     u: &[Vec<f64>],
     pairs: &[Pair],
     g: &GreenSet,
-    sets: &mut [GreenSet; SPIN],
+    bonds: Option<&Bonds>,
+    lines: &mut [StepLines],
+    tools: &mut [Tools],
 ) {
     let (nk, w) = (core.nk(), core.weight());
-    for (spin, set) in sets.iter_mut().enumerate() {
-        // the k points `q` in parallel; the sum over `k` stays in order
-        for_chunks(threads, set.as_mut_slice(), |q0, chunk| {
-            for (offset, p) in chunk.iter_mut().enumerate() {
-                let q = q0 + offset;
+    // without bonds the polarization is scaled in place; with bonds it
+    // stays raw (the unit record) and the screening follows
+    let scale = bonds.map_or(u, |b| &b.ones[..]);
+    // the k points `q` in parallel, with the tools of the chunk; the sum
+    // over `k` stays in order
+    let mut sets: Vec<&mut [StepLines]> = lines.chunks_mut(SPIN).collect();
+    for_chunks_with(threads, &mut sets, tools, |q0, chunk, tools| {
+        let Tools {
+            polarization,
+            screened,
+        } = tools;
+        for (offset, lines) in chunk.iter_mut().enumerate() {
+            let q = q0 + offset;
+            for (spin, p) in polarization.iter_mut().enumerate() {
                 clear_step(tstp, p);
                 for k in 0..nk {
                     let kq = core.difference(k, q);
@@ -319,16 +373,29 @@ fn polarize(
                     let b = g.get(KPointIdx(kq), spin);
                     bubble1_step(tstp, p, a, a, b, b, pairs, Complex::new(-w, 0.0));
                 }
-                scale_vertex_step(tstp, p, u);
+                scale_vertex_step(tstp, p, scale);
             }
-        });
-    }
+            if let Some(b) = bonds {
+                let screened = screened
+                    .as_mut()
+                    .expect("the screened blocks are allocated with bonds");
+                screen_bonds(tstp, u, &b.vertex, q, polarization, screened);
+                for (sigma, w) in screened.iter_mut().enumerate() {
+                    lines[sigma].take(tstp, w);
+                }
+            } else {
+                for (spin, p) in polarization.iter_mut().enumerate() {
+                    lines[spin].take(tstp, p);
+                }
+            }
+        }
+    });
 }
 
 /// The two-time self-energy of every `(k, spin)` on the step `tstp`:
 /// `Sigma^{a b}_{k sigma} = i sum_q w_q G^{a b}_{k - q, sigma} W^{a b, sigma}_q`
-/// elementwise in the orbital indices, with `W^{sigma}` in the set
-/// `1 - sigma`.
+/// elementwise in the orbital indices, with `W^{sigma}` in the lines of
+/// the spin `1 - sigma`.
 fn contract(
     tstp: i64,
     threads: usize,
@@ -336,7 +403,7 @@ fn contract(
     pairs: &[Pair],
     g: &GreenSet,
     sigma: &mut GreenSet,
-    sets: &[GreenSet; SPIN],
+    lines: &[StepLines],
 ) {
     let (nk, w) = (core.nk(), core.weight());
     let gs = g.as_slice();
@@ -348,8 +415,8 @@ fn contract(
             for q in 0..nk {
                 let kq = core.difference(k, q);
                 let gb = &gs[kq * SPIN + spin];
-                let wq = sets[1 - spin].get(KPointIdx(q), 0);
-                bubble2_lines_step(tstp, sb, gb, gb, wq, wq, pairs, Complex::new(w, 0.0));
+                let wq = &lines[q * SPIN + (SPIN - 1 - spin)];
+                bubble2_lines_of(tstp, sb, gb, gb, wq, pairs, Complex::new(w, 0.0));
             }
         }
     });
@@ -372,9 +439,8 @@ fn scale_vertex_step(tstp: i64, g: &mut ContourGreen, u: &[Vec<f64>]) {
 }
 
 /// The bond terms of the second Born in momentum space: the vertex
-/// records per k point, the exchange pairs of the site-orbitals, the
-/// screened blocks `W^{tau sigma}_q` and the unit record that leaves the
-/// polarization unscaled.
+/// records per k point, the exchange pairs of the site-orbitals, and the
+/// unit record that leaves the polarization unscaled.
 #[derive(Clone, Debug)]
 struct Bonds {
     /// `V(q, t)` per step record (the steps `0..=nt`, then the initial
@@ -384,10 +450,6 @@ struct Bonds {
     /// The exchange pairs: the output element `(a, b)` and the lines
     /// `(a, d)`, `(c, b)` over the bonded site-orbitals.
     exchange: Vec<Pair>,
-
-    /// The screened interaction `W^{sigma sigma}_q` of every spin; the
-    /// blocks of two different spins have no reader and are not built.
-    screened: Option<[GreenSet; SPIN]>,
 
     /// `1` per step record and site-orbital.
     ones: Vec<Vec<f64>>,
@@ -438,24 +500,8 @@ impl Bonds {
         Bonds {
             vertex,
             exchange,
-            screened: None,
             ones: vec![vec![1.0; s]; nt as usize + 2],
         }
-    }
-
-    /// The screened blocks on the block contour of the site-orbitals.
-    fn screened(ctx: &SolverContext, core: &Core) -> [GreenSet; SPIN] {
-        let build = |_| {
-            GreenSet::from_fn(
-                ctx.contour,
-                SpinLayout::Bosonic {
-                    n_orb: core.lattice().n_site_orbitals(),
-                },
-                core.nk(),
-                |c, _, _| ContourGreen::new(c, Sign::Bose, Complex::ZERO),
-            )
-        };
-        from_fn(|_| build(()))
     }
 }
 
@@ -468,50 +514,43 @@ fn diagonal(v: &[f64]) -> DenseMat {
     d
 }
 
-/// The screened interaction of every k point on the step `tstp`:
+/// The screened interaction of the k point `q` on the step `tstp`:
 /// `W^{sigma sigma}_q = sum_b [V(1) + U(1) delta_{sigma, -b}] P^b_q(1, 2)
 /// [V(2) + U(2) delta_{b, -sigma}]`, the matrix products over the
 /// site-orbitals and the vertex at the two time arguments of every block,
-/// from the unscaled polarization of `sets`; the blocks of two different
-/// spins have no reader (the external line is spin-diagonal) and are not
-/// built.
+/// from the unscaled polarization `p` of the two spins; the blocks of two
+/// different spins have no reader (the external line is spin-diagonal)
+/// and are not built.
 fn screen_bonds(
     tstp: i64,
-    core: &Core,
     u: &[Vec<f64>],
-    sets: &[GreenSet; SPIN],
-    bonds: &mut Bonds,
+    vertex: &[Vec<DenseMat>],
+    q: usize,
+    p: &[ContourGreen; SPIN],
+    screened: &mut [ContourGreen; SPIN],
 ) {
-    let s = core.lattice().n_site_orbitals();
+    let s = p[0].size1;
     let initial = u.len() - 1;
-    let screened = bonds
-        .screened
-        .as_mut()
-        .expect("the screened blocks are allocated");
-    for q in 0..core.nk() {
-        let p: Vec<&ContourGreen> = sets.iter().map(|set| set.get(KPointIdx(q), 0)).collect();
-        for (sigma, set) in screened.iter_mut().enumerate() {
-            let w = set.get_mut(KPointIdx(q), 0);
-            clear_step(tstp, w);
-            for (c, k, first, second) in step_blocks(tstp, w, initial) {
-                let of = |g: &ContourGreen| DenseMat::from_slice(s, s, block(g, c, k));
-                let (up, down) = (of(p[0]), of(p[1]));
-                // P^{-sigma}
-                let p_sigma = if sigma == 0 { &down } else { &up };
-                let (v1, v2) = (&bonds.vertex[first][q], &bonds.vertex[second][q]);
-                let (u1, u2) = (diagonal(&u[first]), diagonal(&u[second]));
-                let sum: Vec<Complex> = up
-                    .raw()
-                    .iter()
-                    .zip(down.raw())
-                    .map(|(x, y)| *x + *y)
-                    .collect();
-                let mut x = v1.mat_mul(&DenseMat::from_slice(s, s, &sum)).mat_mul(v2);
-                x.axpy(1.0, &v1.mat_mul(p_sigma).mat_mul(&u2));
-                x.axpy(1.0, &u1.mat_mul(p_sigma).mat_mul(v2));
-                x.axpy(1.0, &u1.mat_mul(p_sigma).mat_mul(&u2));
-                block_mut(w, c, k).copy_from_slice(x.raw());
-            }
+    for (sigma, w) in screened.iter_mut().enumerate() {
+        clear_step(tstp, w);
+        for (c, k, first, second) in step_blocks(tstp, w, initial) {
+            let of = |g: &ContourGreen| DenseMat::from_slice(s, s, block(g, c, k));
+            let (up, down) = (of(&p[0]), of(&p[1]));
+            // P^{-sigma}
+            let p_sigma = if sigma == 0 { &down } else { &up };
+            let (v1, v2) = (&vertex[first][q], &vertex[second][q]);
+            let (u1, u2) = (diagonal(&u[first]), diagonal(&u[second]));
+            let sum: Vec<Complex> = up
+                .raw()
+                .iter()
+                .zip(down.raw())
+                .map(|(x, y)| *x + *y)
+                .collect();
+            let mut x = v1.mat_mul(&DenseMat::from_slice(s, s, &sum)).mat_mul(v2);
+            x.axpy(1.0, &v1.mat_mul(p_sigma).mat_mul(&u2));
+            x.axpy(1.0, &u1.mat_mul(p_sigma).mat_mul(v2));
+            x.axpy(1.0, &u1.mat_mul(p_sigma).mat_mul(&u2));
+            block_mut(w, c, k).copy_from_slice(x.raw());
         }
     }
 }
@@ -520,9 +559,8 @@ fn screen_bonds(
 /// without the exchange term:
 /// `Sigma^{a b}_{k sigma} = i sum_q w_q G^{a b}_{k - q, sigma}(1, 2)
 /// W^{sigma sigma, a b}_q(1, 2)`, elementwise in the orbital indices: the
-/// external line is spin-diagonal, so the screened block of its own spin
-/// enters.
-#[allow(clippy::too_many_arguments)]
+/// external line is spin-diagonal, so the screened interaction of its own
+/// spin enters, kept as the lines of the step.
 fn contract_bonds(
     tstp: i64,
     threads: usize,
@@ -530,14 +568,10 @@ fn contract_bonds(
     pairs: &[Pair],
     g: &GreenSet,
     sigma: &mut GreenSet,
-    bonds: &Bonds,
+    lines: &[StepLines],
 ) {
     let (nk, w) = (core.nk(), core.weight());
     let gs = g.as_slice();
-    let screened = bonds
-        .screened
-        .as_ref()
-        .expect("the screened blocks are allocated");
     // the `(k, spin)` in parallel; the sum over `q` stays in order
     for_chunks(threads, sigma.as_mut_slice(), |start, chunk| {
         for (i, sb) in chunk.iter_mut().enumerate() {
@@ -546,8 +580,8 @@ fn contract_bonds(
             for q in 0..nk {
                 let kq = core.difference(k, q);
                 let gb = &gs[kq * SPIN + spin];
-                let wq = screened[spin].get(KPointIdx(q), 0);
-                bubble2_lines_step(tstp, sb, gb, gb, wq, wq, pairs, Complex::new(w, 0.0));
+                let wq = &lines[q * SPIN + spin];
+                bubble2_lines_of(tstp, sb, gb, gb, wq, pairs, Complex::new(w, 0.0));
             }
         }
     });

@@ -52,7 +52,7 @@ use crate::sigma::SelfEnergy;
 use crate::driver::{KB_MATSUBARA, MATSUBARA_CG_TOL, RESIDUAL_STEP};
 
 use crate::driver::solve::{copy_hamiltonian_at, equation_event, inner, iteration};
-use crate::driver::{equation_residual, for_chunks, for_chunks_zip, library_step};
+use crate::driver::{equation_residual, for_chunks, for_chunks_with, library_step, n_chunks};
 
 /// The library step up to which `from_mat_k` initializes the start-up
 /// block: it needs `nt` larger than its argument.
@@ -101,7 +101,8 @@ pub fn solve_free(ctx: &SolverContext, g: &mut GreenSet) {
         }
     });
     let first = &g.as_slice()[0];
-    let mut workspaces: Vec<DysonWorkspace> = (0..g.as_slice().len())
+    // one workspace per chunk of blocks (V23b of the v5 plan)
+    let mut workspaces: Vec<DysonWorkspace> = (0..n_chunks(threads, g.as_slice().len()))
         .map(|_| DysonWorkspace::new(k, first.size1, first.ntau))
         .collect();
     for tstp in (k + 1)..=nt {
@@ -110,12 +111,12 @@ pub fn solve_free(ctx: &SolverContext, g: &mut GreenSet) {
                 extrapolate_timestep(tstp - 1, gb, ctx.integ);
             }
         });
-        for_chunks_zip(
+        for_chunks_with(
             threads,
             g.as_mut_slice(),
             &mut workspaces,
             |start, chunk, ws| {
-                for (i, (gb, ws)) in chunk.iter_mut().zip(ws.iter_mut()).enumerate() {
+                for (i, gb) in chunk.iter_mut().enumerate() {
                     dyson_timestep_ws(
                         tstp,
                         gb,
@@ -269,7 +270,8 @@ pub fn evaluate_one_shot_diagnostics(
 
     // --- 3. the steps: Sigma[G0] at the step and one solve ---
     let first = &g.as_slice()[0];
-    let mut workspaces: Vec<DysonWorkspace> = (0..n_blocks)
+    // one workspace per chunk of blocks (V23b of the v5 plan)
+    let mut workspaces: Vec<DysonWorkspace> = (0..n_chunks(threads, n_blocks))
         .map(|_| DysonWorkspace::new(k, first.size1, first.ntau))
         .collect();
     for kb in (k + 2)..=(nt + 1) {
@@ -294,12 +296,12 @@ pub fn evaluate_one_shot_diagnostics(
             .step(ctx, tstp, g0, sigma, &mut h_eff)
             .map_err(inner(Stage::Propagate, kb))?;
         let (ss, hs) = (sigma.as_slice(), h_eff.as_slice());
-        for_chunks_zip(
+        for_chunks_with(
             threads,
             g.as_mut_slice(),
             &mut workspaces,
             |start, chunk, ws| {
-                for (i, (gb, ws)) in chunk.iter_mut().zip(ws.iter_mut()).enumerate() {
+                for (i, gb) in chunk.iter_mut().enumerate() {
                     dyson_timestep_ws(
                         tstp,
                         gb,

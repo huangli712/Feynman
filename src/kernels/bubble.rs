@@ -41,6 +41,7 @@ use kadanoffbaym::types::ContourGreen;
 use kadanoffbaym::types::MATSUBARA;
 
 use crate::greens::{GreenSet, KPointIdx};
+use crate::kernels::step_lines::StepLines;
 
 /// One contraction of a bubble: the output element `(c1, c2)` takes the
 /// lines `a1 a2` of `A` and the lines `b1 b2` of `B`, which `bubble1`
@@ -72,17 +73,98 @@ fn at(blk: &[Complex], d2: usize, x: usize, y: usize) -> Complex {
     blk[x * d2 + y]
 }
 
+/// What `bubble2` reads of its operand `B` at a step: the blocks of the
+/// Matsubara component, of the lesser column `tstp` and of the retarded
+/// and left-mixing rows `tstp`; a block of a contour, or the lines of the
+/// step of one (`step_lines.rs`). The implementations of the accessors
+/// are marked `#[inline]`: the kernels call them once per block, and a
+/// call that stays a call costs more than the element it serves
+/// (measured in V23b of the v5 plan: seven percent of the instructions
+/// of the second Born).
+pub trait Operand {
+    /// The Matsubara block `m`.
+    fn mat(&self, m: usize) -> &[Complex];
+
+    /// The lesser block `(m, tstp)`.
+    fn less(&self, m: i64, tstp: i64) -> &[Complex];
+
+    /// The retarded block `(tstp, m)`.
+    fn ret(&self, tstp: i64, m: i64) -> &[Complex];
+
+    /// The left-mixing block `(tstp, m)`.
+    fn lmix(&self, tstp: i64, m: i64) -> &[Complex];
+
+    /// The number of columns of a block.
+    fn size2(&self) -> usize;
+}
+
+impl Operand for ContourGreen {
+    #[inline]
+    fn mat(&self, m: usize) -> &[Complex] {
+        self.mat.block(m)
+    }
+
+    #[inline]
+    fn less(&self, m: i64, tstp: i64) -> &[Complex] {
+        self.less.block(self.less.idx(m, tstp))
+    }
+
+    #[inline]
+    fn ret(&self, tstp: i64, m: i64) -> &[Complex] {
+        self.ret.block(self.ret.idx(tstp, m))
+    }
+
+    #[inline]
+    fn lmix(&self, tstp: i64, m: i64) -> &[Complex] {
+        self.lmix.block(self.lmix.idx(tstp, m))
+    }
+
+    #[inline]
+    fn size2(&self) -> usize {
+        self.size2
+    }
+}
+
+impl Operand for StepLines {
+    #[inline]
+    fn mat(&self, m: usize) -> &[Complex] {
+        StepLines::mat(self, m)
+    }
+
+    #[inline]
+    fn less(&self, m: i64, tstp: i64) -> &[Complex] {
+        StepLines::less(self, m, tstp)
+    }
+
+    #[inline]
+    fn ret(&self, tstp: i64, m: i64) -> &[Complex] {
+        StepLines::ret(self, tstp, m)
+    }
+
+    #[inline]
+    fn lmix(&self, tstp: i64, m: i64) -> &[Complex] {
+        StepLines::lmix(self, tstp, m)
+    }
+
+    #[inline]
+    fn size2(&self) -> usize {
+        StepLines::size2(self)
+    }
+}
+
 /// `C[c1, c2] += weight * i A[a1, a2] B[b2, b1]` for every pair at the
 /// step `tstp`, element by element as the library's `bubble1`.
 ///
 /// `acc` is the hermitian-conjugate partner of `a` and `bcc` of `b` (the
 /// object itself when it is its own partner); `c` is a distinct object.
+/// `a` and `acc` are two operands of one type, a block of a contour or
+/// the lines of the step.
 #[allow(clippy::too_many_arguments)]
-pub fn bubble1_step(
+pub fn bubble1_step<A: Operand>(
     tstp: i64,
     c: &mut ContourGreen,
-    a: &ContourGreen,
-    acc: &ContourGreen,
+    a: &A,
+    acc: &A,
     b: &ContourGreen,
     bcc: &ContourGreen,
     pairs: &[Pair],
@@ -94,7 +176,7 @@ pub fn bubble1_step(
         let sig = -(b.sign.as_i64() as f64);
         for p in pairs {
             for m in 0..=ntau {
-                let am = at(a.mat.block(m as usize), a.size2, p.a1, p.a2);
+                let am = at(a.mat(m as usize), a.size2(), p.a1, p.a2);
                 let bm = at(b.mat.block((ntau - m) as usize), b.size2, p.b2, p.b1);
                 let blk = c.mat.block_mut(m as usize);
                 blk[p.c1 * c.size2 + p.c2] += weight.scale(sig) * am * bm;
@@ -109,9 +191,9 @@ pub fn bubble1_step(
         let bcc_ret = bcc.ret.block(bcc.ret.idx(tstp, m));
         let b_les = b.less.block(b.less.idx(m, tstp));
         let b_ret = b.ret.block(b.ret.idx(tstp, m));
-        let acc_les = acc.less.block(acc.less.idx(m, tstp));
-        let a_les = a.less.block(a.less.idx(m, tstp));
-        let a_ret = a.ret.block(a.ret.idx(tstp, m));
+        let acc_les = acc.less(m, tstp);
+        let a_les = a.less(m, tstp);
+        let a_ret = a.ret(tstp, m);
         let c_ret = c.ret.block_mut(c.ret.idx(tstp, m));
         let c_les = c.less.block_mut(c.less.idx(m, tstp));
         for p in pairs {
@@ -119,22 +201,22 @@ pub fn bubble1_step(
             let bgtr21_tt1 = at(b_ret, b.size2, p.b2, p.b1) + bles21_tt1;
             let bles21_t1t = at(b_les, b.size2, p.b2, p.b1);
             let bgtr21_t1t = -at(bcc_ret, bcc.size2, p.b1, p.b2).conj() + bles21_t1t;
-            let ales12_tt1 = -at(acc_les, acc.size2, p.a2, p.a1).conj();
-            let agtr12_tt1 = at(a_ret, a.size2, p.a1, p.a2) + ales12_tt1;
+            let ales12_tt1 = -at(acc_les, acc.size2(), p.a2, p.a1).conj();
+            let agtr12_tt1 = at(a_ret, a.size2(), p.a1, p.a2) + ales12_tt1;
             let cgtr_tt1 = i_c * agtr12_tt1 * bles21_t1t;
             let cles_tt1 = i_c * ales12_tt1 * bgtr21_t1t;
             c_ret[p.c1 * c.size2 + p.c2] += weight * (cgtr_tt1 - cles_tt1);
             c_les[p.c1 * c.size2 + p.c2] +=
-                weight * i_c * at(a_les, a.size2, p.a1, p.a2) * bgtr21_tt1;
+                weight * i_c * at(a_les, a.size2(), p.a1, p.a2) * bgtr21_tt1;
         }
     }
     for m in 0..=ntau {
         let bcc_lmix = bcc.lmix.block(bcc.lmix.idx(tstp, ntau - m));
-        let a_lmix = a.lmix.block(a.lmix.idx(tstp, m));
+        let a_lmix = a.lmix(tstp, m);
         let c_lmix = c.lmix.block_mut(c.lmix.idx(tstp, m));
         for p in pairs {
             let bvt21 = at(bcc_lmix, bcc.size2, p.b1, p.b2).scale(msigb).conj();
-            let avt = at(a_lmix, a.size2, p.a1, p.a2);
+            let avt = at(a_lmix, a.size2(), p.a1, p.a2);
             c_lmix[p.c1 * c.size2 + p.c2] += weight * i_c * avt * bvt21;
         }
     }
@@ -159,21 +241,37 @@ pub fn bubble2_step(
 /// `C[c1, c2] += weight * i A[a1, a2] B[b1, b2]` for every pair at the
 /// step `tstp`: `bubble2` with the lines `b1 b2` of `B` read as they
 /// are, for a bubble of two different lines (the particle-particle bubble
-/// of two spins).
+/// of two spins); `a` and `acc`, and `b` and `bcc`, are operands of one
+/// type each, blocks of a contour or the lines of the step.
 #[allow(clippy::too_many_arguments)]
-pub fn bubble2_lines_step(
+pub fn bubble2_lines_step<A: Operand, B: Operand>(
     tstp: i64,
     c: &mut ContourGreen,
-    a: &ContourGreen,
-    acc: &ContourGreen,
-    b: &ContourGreen,
-    bcc: &ContourGreen,
+    a: &A,
+    acc: &A,
+    b: &B,
+    bcc: &B,
     pairs: &[Pair],
     weight: Complex,
 ) {
     bubble2_with(tstp, c, a, acc, b, bcc, pairs, weight, |p| (p.b1, p.b2));
 }
+/// The pairwise contraction `bubble2_lines_of`: the lines of the step of
+/// `B` in place of a block of a contour, as `bubble2_lines_step`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bubble2_lines_of(
+    tstp: i64,
+    c: &mut ContourGreen,
+    a: &ContourGreen,
+    acc: &ContourGreen,
+    b: &StepLines,
+    pairs: &[Pair],
+    weight: Complex,
+) {
+    bubble2_with(tstp, c, a, acc, b, b, pairs, weight, |p| (p.b1, p.b2));
+}
 
+/// The pairwise contraction `bubble1_step` of every block of the sets,
 /// The pairwise contraction `bubble1_step` of every block of the sets,
 /// each block with the sources of the same index.
 pub fn bubble1_pairs(
@@ -246,15 +344,17 @@ pub fn bubble2_pairs_chunk(
 }
 
 /// The contraction of `bubble2`: the element of `B` is `lines(p)`, the
-/// output element `(c1, c2)`.
+/// output element `(c1, c2)`; `a` and `acc` are two operands of one type,
+/// `b` and `bcc` two of another: a block of a contour, or the lines of
+/// the step.
 #[allow(clippy::too_many_arguments)]
-fn bubble2_with(
+fn bubble2_with<A: Operand, B: Operand>(
     tstp: i64,
     c: &mut ContourGreen,
-    a: &ContourGreen,
-    acc: &ContourGreen,
-    b: &ContourGreen,
-    bcc: &ContourGreen,
+    a: &A,
+    acc: &A,
+    b: &B,
+    bcc: &B,
     pairs: &[Pair],
     weight: Complex,
     lines: impl Fn(&Pair) -> (usize, usize),
@@ -265,8 +365,8 @@ fn bubble2_with(
         for p in pairs {
             let (b1, b2) = lines(p);
             for m in 0..=ntau {
-                let am = at(a.mat.block(m as usize), a.size2, p.a1, p.a2);
-                let bm = at(b.mat.block(m as usize), b.size2, b1, b2);
+                let am = at(a.mat(m as usize), a.size2(), p.a1, p.a2);
+                let bm = at(b.mat(m as usize), b.size2(), b1, b2);
                 let blk = c.mat.block_mut(m as usize);
                 blk[p.c1 * c.size2 + p.c2] -= weight * am * bm;
             }
@@ -275,35 +375,35 @@ fn bubble2_with(
     }
     let ntau = c.ntau as i64;
     for m in 0..=tstp {
-        let acc_les = acc.less.block(acc.less.idx(m, tstp));
-        let bcc_les = bcc.less.block(bcc.less.idx(m, tstp));
-        let a_les = a.less.block(a.less.idx(m, tstp));
-        let b_les = b.less.block(b.less.idx(m, tstp));
-        let a_ret = a.ret.block(a.ret.idx(tstp, m));
-        let b_ret = b.ret.block(b.ret.idx(tstp, m));
+        let acc_les = acc.less(m, tstp);
+        let bcc_les = bcc.less(m, tstp);
+        let a_les = a.less(m, tstp);
+        let b_les = b.less(m, tstp);
+        let a_ret = a.ret(tstp, m);
+        let b_ret = b.ret(tstp, m);
         let c_ret = c.ret.block_mut(c.ret.idx(tstp, m));
         let c_les = c.less.block_mut(c.less.idx(m, tstp));
         for p in pairs {
             let (b1, b2) = lines(p);
-            let accles21 = at(acc_les, acc.size2, p.a2, p.a1);
-            let bccles21 = at(bcc_les, bcc.size2, b2, b1);
-            let bgtr12_tt1 = at(b_ret, b.size2, b1, b2) - bccles21.conj();
-            let agtr12_tt1 = at(a_ret, a.size2, p.a1, p.a2) - accles21.conj();
+            let accles21 = at(acc_les, acc.size2(), p.a2, p.a1);
+            let bccles21 = at(bcc_les, bcc.size2(), b2, b1);
+            let bgtr12_tt1 = at(b_ret, b.size2(), b1, b2) - bccles21.conj();
+            let agtr12_tt1 = at(a_ret, a.size2(), p.a1, p.a2) - accles21.conj();
             let cgtr_tt1 = i_c * agtr12_tt1 * bgtr12_tt1;
             let cles_tt1 = i_c * accles21.conj() * bccles21.conj();
             c_ret[p.c1 * c.size2 + p.c2] += weight * (cgtr_tt1 - cles_tt1);
             c_les[p.c1 * c.size2 + p.c2] +=
-                weight * i_c * at(a_les, a.size2, p.a1, p.a2) * at(b_les, b.size2, b1, b2);
+                weight * i_c * at(a_les, a.size2(), p.a1, p.a2) * at(b_les, b.size2(), b1, b2);
         }
     }
     for m in 0..=ntau {
-        let a_lmix = a.lmix.block(a.lmix.idx(tstp, m));
-        let b_lmix = b.lmix.block(b.lmix.idx(tstp, m));
+        let a_lmix = a.lmix(tstp, m);
+        let b_lmix = b.lmix(tstp, m);
         let c_lmix = c.lmix.block_mut(c.lmix.idx(tstp, m));
         for p in pairs {
             let (b1, b2) = lines(p);
-            let avt = at(a_lmix, a.size2, p.a1, p.a2);
-            let bvt = at(b_lmix, b.size2, b1, b2);
+            let avt = at(a_lmix, a.size2(), p.a1, p.a2);
+            let bvt = at(b_lmix, b.size2(), b1, b2);
             c_lmix[p.c1 * c.size2 + p.c2] += weight * i_c * avt * bvt;
         }
     }

@@ -18,8 +18,9 @@
 //! the largest of the stages of a run, a stage being the sum of what is
 //! alive there: the two-time objects of the approximation and of the
 //! driver, and the workspaces of the solvers, one `DysonWorkspace` per
-//! block of a solve and the `Vie2Workspace`s of the ladders, by the
-//! fields of the library; the process itself comes as the constant
+//! chunk of the blocks of a solve (V23b of the v5 plan) and the
+//! `Vie2Workspace`s of the ladders, by the fields of the library; the
+//! process itself comes as the constant
 //! `PROCESS`. Not counted: the one-time records (`Sigma^HF` and the
 //! vertices, a `(nt + 2)`th of a contour), the two contours of a
 //! residual under `--diagnostics`, and the frequency-domain seed of the
@@ -77,14 +78,14 @@
 //! | | `toa` | 4 bosons of the basis of `tpp` and 4 of that of `tph-full`, 1 set |
 //! | | `flex` | one ladder of each of those two bases, 1 set |
 //! | `lattice` | `hf` | none |
-//! | | `2b` | 2 bosons `n`, 2 more with `V` bonds; 1 set for a basis of several positions |
-//! | | `gw` | 4 bosons `2n` and 6 bosons `n`; 1 set for a basis of several positions |
-//! | | `tpp`, `tph` | 10 bosons `n`, one ladder per spin; with `V` bonds 5 bosons of the pair basis; 1 set for a basis of several positions |
+//! | `lattice` | `2b` | 2 bosons `n` per chunk of k points (the polarization, V23b) and the lines of its step per k point and spin; 2 bosons and their lines more with `V` bonds (the screened interaction); 1 set for a basis of several positions |
+//! | | `gw` | 3 bosons `2n` per k point; 3 bosons `n` per chunk of k points (the polarization and the screened interaction, V23b) and the lines of the step records of the latter per `(q, spin)`; 1 set for a basis of several positions |
+//! | | `tpp`, `tph` | 6 bosons `n`, one ladder per spin; 2 bosons `n` per chunk of `(q, spin)` blocks (the bubble and the screened ladder, V23b) and the lines of the step records of the latter per `(q, spin)`; with `V` bonds 3 bosons of the pair basis, 2 per chunk of k points and the lines of its step records per k point; 1 set for a basis of several positions |
 //! | | `flex` | the objects of `2b`, `gw`, `tpp` and `tph`, 2 more sets |
-//! | | `toa` | 18 bosons `n`; 2 sets, and one per object for a basis of several positions |
-//! | `holstein` | `migdal` | 6 bosons `1`; one `Vie2Workspace` `1` per chunk of q points; 1 set, and one more for a basis of several positions |
-//! | `hubbard-holstein` | `2b+migdal` | the objects of `migdal` and of `2b`, 2 bosons `n` more with `V` bonds; 1 more set |
-//! | | `2b+migdal+cross` | 7 bosons `1` and 13 bosons `n`, the `Vie2Workspace` of `migdal`; 3 sets, and two more for a basis of several positions |
+//! | | `toa` | the objects of `2b` and 2 bosons `n` per truncated ladder; 3 bosons `n` per chunk of each (the rung, the truncated ladder and the screened ladder, V23b) and the lines of the step records of the latter; 2 sets, and one per object for a basis of several positions |
+//! | `holstein` | `migdal` | 5 bosons `1` per q point; the screened propagator as 1 boson `1` per chunk of q points and the lines of its step records per q point (V23b); one `Vie2Workspace` `1` per chunk of q points; 1 set, and one more for a basis of several positions |
+//! | `hubbard-holstein` | `2b+migdal` | the objects of `migdal` and of `2b`; 1 more set |
+//! | | `2b+migdal+cross` | 6 bosons `1` and 11 bosons `n`, the buffers and the lines of the second Born and the buffer and the step records of the screened propagator of `migdal` (V23b), the `Vie2Workspace` of `migdal`; 3 sets, and two more for a basis of several positions |
 //!
 //! Since V23 of the v5 plan the cell-periodic copy of the step of `G` (one
 //! set) is allocated for a basis of several positions alone: with
@@ -93,6 +94,17 @@
 //! per step record (not sets), the screened blocks of unequal spins of
 //! the bonded `2b` are not built, and the scaled Matsubara operand of the
 //! cross diagram holds its Matsubara component alone (not counted).
+//!
+//! Since V23b of the v5 plan a bosonic set written and read within one
+//! step alone is a buffer of the chunks of the k points, and a set that
+//! the self-energy of every k point reads in the same step (its
+//! contraction sums over `q`) is kept as the lines of its step records
+//! (`kernels::StepRecords`): `k + 3` records, one for `MATSUBARA`, one
+//! per step of the start-up block and one for the propagation steps,
+//! each with the lines of its step: `ntau + 1` blocks for `MATSUBARA`,
+//! `2 (tstp + 1) + (ntau + 1)` for a step `tstp`. The lines of the
+//! second Born are those of one step alone: every evaluation handles one
+//! step.
 //! *Remarks* : *Workspaces*
 //!
 //! A `DysonWorkspace` of the solver order `k` for blocks `s x s` is
@@ -203,6 +215,24 @@ impl Grid {
         n as f64 * (s * s) as f64 * blocks * COMPLEX
     }
 
+    /// The bytes of `n` sets of the lines of the largest step of blocks
+    /// `s x s`: the row of the retarded and of the left-mixing components
+    /// and the column of the lesser one (`kernels::StepLines`).
+    fn lines(self, n: usize, s: usize) -> f64 {
+        let (nt, ntau) = (self.nt as f64, self.ntau as f64);
+        n as f64 * (s * s) as f64 * (2.0 * (nt + 1.0) + (ntau + 1.0)) * COMPLEX
+    }
+
+    /// The bytes of `n` sets of the step records of blocks `s x s` for
+    /// the solver order `k` (`kernels::StepRecords`): the record of
+    /// `MATSUBARA`, those of the steps `0..=k` and the record of the
+    /// propagation steps, each with the lines of its step.
+    fn records(self, n: usize, s: usize, k: i64) -> f64 {
+        let (nt, ntau, k) = (self.nt as f64, self.ntau as f64, k as f64);
+        let blocks = (k + 3.0) * (ntau + 1.0) + (k + 1.0) * (k + 2.0) + 2.0 * (nt + 1.0);
+        n as f64 * (s * s) as f64 * blocks * COMPLEX
+    }
+
     /// The bytes of one `DysonWorkspace` of the solver order `k` for
     /// blocks `s x s`.
     fn dyson(self, k: i64, s: usize) -> f64 {
@@ -287,8 +317,9 @@ impl Table {
     }
 
     /// The bytes of one set with the layout of `G`, and of the
-    /// `DysonWorkspace`s of one solve, on `grid`.
-    fn sets(&self, grid: Grid, k: i64) -> (f64, f64) {
+    /// `DysonWorkspace`s of one solve (one per chunk of the blocks for
+    /// `threads`), on `grid`.
+    fn sets(&self, grid: Grid, k: i64, threads: usize) -> (f64, f64) {
         match self {
             Table::Cluster(cluster, _) => {
                 let d = cluster.n_spin_orbitals();
@@ -296,7 +327,12 @@ impl Table {
             }
             Table::Lattice(lattice) => {
                 let (n, nk) = (lattice.n_site_orbitals(), lattice.nk());
-                (grid.contours(2 * nk, n), 2.0 * nk as f64 * grid.dyson(k, n))
+                // one workspace per chunk of the `2 nk` blocks (V23b of the
+                // v5 plan)
+                (
+                    grid.contours(2 * nk, n),
+                    n_chunks(threads, 2 * nk) as f64 * grid.dyson(k, n),
+                )
             }
         }
     }
@@ -397,36 +433,71 @@ fn lattice_objects(name: &str, lattice: &Lattice, grid: Grid, solver: &Solver) -
     let vie2 = |stage: &mut Stage, points: usize, size: usize| {
         stage.workspaces += n_chunks(solver.threads, points) as f64 * grid.vie2(k, size);
     };
+    // a bosonic set written and read within one step alone is a buffer of
+    // the chunks of its k points (V23b of the v5 plan)
+    let buffers = |stage: &mut Stage, points: usize, count: usize, size: usize| {
+        stage.payload += grid.contours(count * n_chunks(solver.threads, points), size);
+    };
+    // a bosonic set that the self-energy of every k point reads in the
+    // same step is kept as the lines of its step records (V23b of the v5
+    // plan): the record of `MATSUBARA`, those of the start-up block and
+    // that of the propagation steps, with the lines of their steps
+    let records = |stage: &mut Stage, count: usize, size: usize| {
+        stage.payload += grid.records(count, size, k);
+    };
     // the cell-periodic copy of the step of `g`: one set for a basis of
     // several positions alone (with coincident positions the
     // approximations read `g` itself, V23 of the v5 plan)
     let split = usize::from(lattice.basis().iter().any(|t| t != &lattice.basis()[0]));
     let cell = |stage: &mut Stage| copy(stage, split);
+    // the second Born: the polarization of the step in two buffers per
+    // chunk of k points, its lines per k point and spin (V23b of the v5
+    // plan)
     let born = |stage: &mut Stage| {
-        boson(stage, 2, n);
+        buffers(stage, nk, 2, n);
+        stage.payload += grid.lines(2 * nk, n);
         cell(stage);
     };
+    // with bonds the screened interaction of the step takes two buffers
+    // more per chunk, and its lines per k point and spin
+    let screened = |stage: &mut Stage| {
+        buffers(stage, nk, 2, n);
+        stage.payload += grid.lines(2 * nk, n);
+    };
     let gw = |stage: &mut Stage| {
-        boson(stage, 4, 2 * n);
-        boson(stage, 6, n);
+        boson(stage, 3, 2 * n);
+        // the polarization and the screened interaction (V23b of the v5
+        // plan)
+        buffers(stage, nk, 3, n);
+        records(stage, 2 * nk, n);
         cell(stage);
         vie2(stage, nk, 2 * n);
     };
     // one ladder per spin on the on-site interaction, one in the pair
-    // basis of the bonds with bonds
+    // basis of the bonds with bonds; the bubble and the screened ladder
+    // are buffers per chunk, the screened ladder as lines (V23b of the v5
+    // plan)
     let ladder = |stage: &mut Stage, channel: KPointChannel| {
         cell(stage);
         if lattice.has_v() {
             let m = n_types(lattice, channel);
-            boson(stage, 5, m);
+            boson(stage, 3, m);
+            buffers(stage, nk, 2, m);
+            records(stage, nk, m);
             vie2(stage, nk, m);
         } else {
-            boson(stage, 10, n);
+            boson(stage, 6, n);
+            buffers(stage, 2 * nk, 2, n);
+            records(stage, 2 * nk, n);
             vie2(stage, 2 * nk, n);
         }
     };
     let migdal = |stage: &mut Stage| {
-        boson(stage, 6, 1);
+        boson(stage, 5, 1);
+        // the screened propagator, a buffer per chunk and the lines of its
+        // step records (V23b of the v5 plan)
+        buffers(stage, nk, 1, 1);
+        records(stage, nk, 1);
         // the scratch of the self-energy
         copy(stage, 1);
         cell(stage);
@@ -437,7 +508,7 @@ fn lattice_objects(name: &str, lattice: &Lattice, grid: Grid, solver: &Solver) -
         "2b" => {
             born(&mut stage);
             if lattice.has_v() {
-                boson(&mut stage, 2, n);
+                screened(&mut stage);
             }
         }
         "gw" => gw(&mut stage),
@@ -452,10 +523,15 @@ fn lattice_objects(name: &str, lattice: &Lattice, grid: Grid, solver: &Solver) -
         }
         "toa" => {
             born(&mut stage);
-            boson(&mut stage, 8, n);
-            cell(&mut stage);
-            boson(&mut stage, 8, n);
-            cell(&mut stage);
+            // a truncated ladder keeps its bubble; the rung, the truncated
+            // ladder and the screened ladder are buffers per chunk (V23b of
+            // the v5 plan), the screened ladder as lines
+            for _ in 0..2 {
+                boson(&mut stage, 2, n);
+                buffers(&mut stage, 2 * nk, 3, n);
+                records(&mut stage, 2 * nk, n);
+                cell(&mut stage);
+            }
             copy(&mut stage, 2);
         }
         "migdal" => migdal(&mut stage),
@@ -463,13 +539,20 @@ fn lattice_objects(name: &str, lattice: &Lattice, grid: Grid, solver: &Solver) -
             migdal(&mut stage);
             born(&mut stage);
             if lattice.has_v() {
-                boson(&mut stage, 2, n);
+                screened(&mut stage);
             }
             copy(&mut stage, 1);
         }
         "2b+migdal+cross" => {
-            boson(&mut stage, 7, 1);
-            boson(&mut stage, 13, n);
+            boson(&mut stage, 6, 1);
+            // the screened propagator of `migdal` (V23b of the v5 plan)
+            buffers(&mut stage, nk, 1, 1);
+            records(&mut stage, nk, 1);
+            // the cross diagram beside the second Born, whose polarization
+            // is counted as for `2b`
+            boson(&mut stage, 11, n);
+            buffers(&mut stage, nk, 2, n);
+            stage.payload += grid.lines(2 * nk, n);
             // the phonon equation of the Migdal part
             vie2(&mut stage, nk, 1);
             // the scratch of the Migdal self-energy, the second Born part
@@ -491,7 +574,7 @@ pub fn estimate(config: &Config) -> Option<MemoryEstimate> {
         nt: solver.nt,
         ntau: solver.ntau,
     };
-    let (copy, dyson) = table.sets(full, solver.order);
+    let (copy, dyson) = table.sets(full, solver.order, solver.threads);
     let name = config.approximation();
     let main = table.objects(name, full, solver)?;
     // the main solve, or the evaluation of the one-shot mode
@@ -541,7 +624,7 @@ pub fn estimate(config: &Config) -> Option<MemoryEstimate> {
             nt: probe_steps(solver.tmax / solver.nt as f64, last + wigner.window as i64),
             ntau: solver.ntau,
         };
-        let (copy_p, dyson_p) = table.sets(probe, solver.order);
+        let (copy_p, dyson_p) = table.sets(probe, solver.order, solver.threads);
         let objects = table.objects(name, probe, solver)?;
         peak = peak.max(Stage {
             payload: copy + 3.0 * copy_p + objects.payload,
@@ -690,17 +773,33 @@ mod tests {
             payload: (bosons + 2.0 * sets as f64) * 4.0 * SCALAR,
             workspaces: vie2 * 16.0,
         };
+        // the lines of one step of the eight sets of the k points and
+        // spins, and those of the `k + 3` step records (V23b of the v5
+        // plan)
+        let with = |base: Stage, lines: f64| Stage {
+            payload: base.payload + lines,
+            workspaces: base.workspaces,
+        };
+        let lines8 = GRID.lines(8, 1);
+        let records8 = GRID.records(8, 1, solver.order);
+        let records4 = GRID.records(4, 1, solver.order);
         for (name, expected) in [
             ("hf", stage(0.0, 0, 0.0)),
-            ("2b", stage(2.0, 0, 0.0)),
-            ("gw", stage(22.0, 0, VIE2 * 4.0)),
-            ("tpp", stage(10.0, 0, VIE2)),
-            ("tph", stage(10.0, 0, VIE2)),
-            ("flex", stage(44.0, 2, VIE2 * 6.0)),
-            ("toa", stage(18.0, 2, 0.0)),
-            ("migdal", stage(6.0, 1, VIE2)),
-            ("2b+migdal", stage(8.0, 2, VIE2)),
-            ("2b+migdal+cross", stage(20.0, 3, VIE2)),
+            ("2b", with(stage(0.5, 0, 0.0), lines8)),
+            ("gw", with(stage(12.75, 0, VIE2 * 4.0), records8)),
+            ("tpp", with(stage(6.5, 0, VIE2), records8)),
+            ("tph", with(stage(6.5, 0, VIE2), records8)),
+            (
+                "flex",
+                with(stage(26.25, 2, VIE2 * 6.0), lines8 + 3.0 * records8),
+            ),
+            ("toa", with(stage(6.0, 2, 0.0), lines8 + 2.0 * records8)),
+            ("migdal", with(stage(5.25, 1, VIE2), records4)),
+            ("2b+migdal", with(stage(5.75, 2, VIE2), lines8 + records4)),
+            (
+                "2b+migdal+cross",
+                with(stage(17.75, 3, VIE2), lines8 + records4),
+            ),
         ] {
             assert_eq!(
                 lattice_objects(name, &lattice, GRID, &solver),
@@ -710,18 +809,32 @@ mod tests {
         }
         // a name no lattice table admits
         assert_eq!(lattice_objects("tph-full", &lattice, GRID, &solver), None);
-        // with bonds: the second Born keeps two screened sets (the blocks
-        // of unequal spins are not built, V23 of the v5 plan), the ladders
-        // run in the pair basis, `5` and `10` pairs for one nearest-neighbour
-        // bond
+        // with bonds: the second Born screens in two buffers more, with
+        // their lines (V23b of the v5 plan), the ladders run in the pair
+        // basis, `5` and `10` pairs for one nearest-neighbour bond
         let bonded = ring(4, true);
         let objects = |name: &str| lattice_objects(name, &bonded, GRID, &solver).unwrap();
-        assert_eq!(objects("2b"), stage(4.0, 0, 0.0));
-        assert_eq!(objects("tpp"), stage(5.0 * 25.0, 0, VIE2 * 25.0));
-        assert_eq!(objects("tph"), stage(5.0 * 100.0, 0, VIE2 * 100.0));
+        assert_eq!(objects("2b"), with(stage(1.0, 0, 0.0), 2.0 * lines8));
+        assert_eq!(
+            objects("tpp"),
+            with(
+                stage(87.5, 0, VIE2 * 25.0),
+                GRID.records(4, 5, solver.order)
+            )
+        );
+        assert_eq!(
+            objects("tph"),
+            with(
+                stage(350.0, 0, VIE2 * 100.0),
+                GRID.records(4, 10, solver.order)
+            )
+        );
         // `2b+migdal` of the phonon tables takes the bonds through its
         // second Born part alone (V21 of the v5 plan)
-        assert_eq!(objects("2b+migdal"), stage(10.0, 2, VIE2));
+        assert_eq!(
+            objects("2b+migdal"),
+            with(stage(6.25, 2, VIE2), 2.0 * lines8 + records4)
+        );
         // a basis of two positions keeps the cell-periodic copy: one set
         // per approximation that reads it (V23 of the v5 plan); a set is
         // eight scalar contours per k point there (two spin blocks of
@@ -748,14 +861,34 @@ mod tests {
             workspaces: vie2 * 16.0,
         };
         let objects = |name: &str| lattice_objects(name, &split, GRID, &solver).unwrap();
+        let lines16 = GRID.lines(8, 2);
+        let records16 = GRID.records(8, 2, solver.order);
         assert_eq!(objects("hf"), split_stage(0.0, 0, 0.0));
-        assert_eq!(objects("2b"), split_stage(8.0, 1, 0.0));
-        assert_eq!(objects("gw"), split_stage(88.0, 1, VIE2 * 16.0));
-        assert_eq!(objects("tpp"), split_stage(40.0, 1, VIE2 * 4.0));
-        assert_eq!(objects("toa"), split_stage(72.0, 5, 0.0));
-        assert_eq!(objects("migdal"), split_stage(6.0, 2, VIE2));
-        assert_eq!(objects("2b+migdal"), split_stage(14.0, 4, VIE2));
-        assert_eq!(objects("2b+migdal+cross"), split_stage(59.0, 5, VIE2));
+        assert_eq!(objects("2b"), with(split_stage(2.0, 1, 0.0), lines16));
+        assert_eq!(
+            objects("gw"),
+            with(split_stage(51.0, 1, VIE2 * 16.0), records16)
+        );
+        assert_eq!(
+            objects("tpp"),
+            with(split_stage(26.0, 1, VIE2 * 4.0), records16)
+        );
+        assert_eq!(
+            objects("toa"),
+            with(split_stage(24.0, 5, 0.0), lines16 + 2.0 * records16)
+        );
+        assert_eq!(
+            objects("migdal"),
+            with(split_stage(5.25, 2, VIE2), records4)
+        );
+        assert_eq!(
+            objects("2b+migdal"),
+            with(split_stage(7.25, 4, VIE2), lines16 + records4)
+        );
+        assert_eq!(
+            objects("2b+migdal+cross"),
+            with(split_stage(52.25, 5, VIE2), lines16 + records4)
+        );
     }
 
     /// V22 of the v5 plan: the memory of the momentum-space
@@ -813,7 +946,7 @@ mod tests {
                         let peak = 3.0 * grid.contours(2 * nk, n)
                             + stage.payload
                             + stage.workspaces
-                            + 2.0 * nk as f64 * grid.dyson(solver.order, n)
+                            + n_chunks(solver.threads, 2 * nk) as f64 * grid.dyson(solver.order, n)
                             + PROCESS;
                         (stage.payload, peak / GB)
                     };
@@ -825,13 +958,32 @@ mod tests {
                         "V22: n = {n}, nk = {nk}, {nt}/{ntau}: m = {m_pair}/{m_hole}, peak GB: 2b {g2b:.3}, gw {ggw:.3}, tpp {gtpp:.3}, tph {gtph:.3}"
                     );
                     let one = |count: usize, size: usize| grid.contours(count * nk, size);
+                    let chunks = n_chunks(solver.threads, nk);
+                    let records =
+                        |count: usize, size: usize| grid.records(count, size, solver.order);
                     if n == 1 {
                         continue;
                     }
-                    assert_eq!(ptph, one(5, m_hole), "tph, n = {n}, nk = {nk}");
-                    assert_eq!(ptpp, one(5, m_pair), "tpp, n = {n}, nk = {nk}");
-                    assert_eq!(pgw, one(4, 2 * n) + one(6, n), "gw, n = {n}, nk = {nk}");
-                    assert_eq!(p2b, one(4, n), "2b, n = {n}, nk = {nk}");
+                    assert_eq!(
+                        ptph,
+                        one(3, m_hole) + grid.contours(2 * chunks, m_hole) + records(nk, m_hole),
+                        "tph, n = {n}, nk = {nk}"
+                    );
+                    assert_eq!(
+                        ptpp,
+                        one(3, m_pair) + grid.contours(2 * chunks, m_pair) + records(nk, m_pair),
+                        "tpp, n = {n}, nk = {nk}"
+                    );
+                    assert_eq!(
+                        pgw,
+                        one(3, 2 * n) + grid.contours(3 * chunks, n) + records(2 * nk, n),
+                        "gw, n = {n}, nk = {nk}"
+                    );
+                    assert_eq!(
+                        p2b,
+                        grid.contours(4 * chunks, n) + grid.lines(4 * nk, n),
+                        "2b, n = {n}, nk = {nk}"
+                    );
                 }
             }
         }
@@ -963,18 +1115,28 @@ mod tests {
         .unwrap();
         assert_eq!(named, stage(5.0, 5.0, 1.0));
         // the ring of four cells under GW: a set is two scalar contours
-        // per k point, a boson `2 n` four bosons `n`; one `Vie2Workspace`
-        // of the `2 n` blocks and the Dyson workspace of the two blocks
-        // of every k point
+        // per k point, a boson `2 n` four bosons `n`; three bosons
+        // `2 n` per k point, the polarization and the screened interaction
+        // as three bosons `n` per chunk (V23b) and the lines of the step
+        // records of the latter, one `Vie2Workspace` of the `2 n` blocks
+        // and the Dyson workspace of the two blocks of every k point
         let table = "[lattice]\napproximation = \"gw\"\nnk = [4]\nhopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\nu = [1.0]\nmu = 0.5\n";
-        let gw = estimate(&config(Model::Lattice, table, "")).unwrap();
-        let workspaces = 16.0 * (4.0 * VIE2 * 4.0 + 8.0 * DYSON);
+        let resolved = config(Model::Lattice, table, "");
+        // the polarization and the screened interaction, per chunk of the
+        // k points of the threads
+        let buffers = n_chunks(resolved.solver.threads, 4) as f64;
+        let gw = estimate(&resolved).unwrap();
+        // one Dyson workspace per chunk of the eight blocks
+        let chunks = n_chunks(resolved.solver.threads, 8) as f64;
+        let workspaces = 16.0 * (4.0 * VIE2 * buffers + chunks * DYSON);
+        let payload =
+            (4.0 * 18.0 + 3.0 * buffers) * SCALAR + GRID.records(8, 1, resolved.solver.order);
         assert_eq!(
             gw,
             MemoryEstimate {
-                payload: 4.0 * 28.0 * SCALAR,
+                payload,
                 workspaces,
-                peak: 4.0 * 28.0 * SCALAR + workspaces + PROCESS,
+                peak: payload + workspaces + PROCESS,
             }
         );
     }
@@ -1094,18 +1256,21 @@ mod tests {
         // the free ring of four cells as a phonon table at `g = 0`
         let table = "[holstein]\napproximation = \"migdal\"\nnk = [4]\nhopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\nu = [0.0]\nmu = 0.5\ng = 0.0\nomega = 1.0\n";
         // the last probe step with its window is the last step of the
-        // run: the probe stage keeps one set more than the solve, the six
-        // bosons of Migdal, its scratch and its phonon solver included
+        // run: the probe stage keeps one set more than the solve, the five
+        // bosons of Migdal, the buffer of its screened propagator and the
+        // lines of its step records (V23b), its scratch and its phonon
+        // solver included
         let mut config = config(Model::Holstein, table, "");
         config.solver = solver();
         config.observables = observables(18);
-        let (copy, workspaces) = (8.0 * SCALAR, 8.0 * DYSON * 16.0 + VIE2 * 16.0);
+        let (copy, workspaces) = (8.0 * SCALAR, DYSON * 16.0 + VIE2 * 16.0);
+        let payload = 4.0 * copy + 29.0 * SCALAR + GRID.records(4, 1, solver().order);
         assert_eq!(
             estimate(&config),
             Some(MemoryEstimate {
-                payload: 4.0 * copy + 32.0 * SCALAR,
+                payload,
                 workspaces,
-                peak: 4.0 * copy + 32.0 * SCALAR + workspaces + PROCESS,
+                peak: payload + workspaces + PROCESS,
             })
         );
         // `12` steps of `0.05` cannot carry the step: the probe contours
@@ -1119,14 +1284,15 @@ mod tests {
         config.observables = observables(10);
         let grid = Grid { nt: 13, ntau: 24 };
         let (copy, scalar) = (grid.contours(8, 1), grid.contours(1, 1));
-        let workspaces = grid.vie2(4, 1) + 8.0 * grid.dyson(4, 1);
+        let workspaces = grid.vie2(4, 1) + grid.dyson(4, 1);
         assert_eq!(probe_steps(0.65 / 13.0, 12), 13);
+        let payload = 4.0 * copy + 29.0 * scalar + grid.records(4, 1, 4);
         assert_eq!(
             estimate(&config),
             Some(MemoryEstimate {
-                payload: 4.0 * copy + 32.0 * scalar,
+                payload,
                 workspaces,
-                peak: 4.0 * copy + 32.0 * scalar + workspaces + PROCESS,
+                peak: payload + workspaces + PROCESS,
             })
         );
     }

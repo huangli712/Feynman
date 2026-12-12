@@ -38,16 +38,18 @@
 //!
 
 use std::ops::RangeInclusive;
+use std::sync::OnceLock;
 
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::linalg::DenseMat;
-use kadanoffbaym::types::{ContourGreen, Sign, TimeFunction};
+use kadanoffbaym::types::{Contour, ContourGreen, Sign, TimeFunction};
+use kadanoffbaym::weights::Integrator;
 
 use kadanoffbaym::types::MATSUBARA;
 
 use crate::driver::SolverContext;
-use crate::greens::{GreenSet, HamiltonianSet, SpinLayout};
-use crate::kernels::Pair;
+use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
+use crate::kernels::{Pair, StepRecords};
 use crate::model::Lattice;
 use crate::sigma::kpoint_hf::Core;
 use crate::sigma::kpoint_ladder::Channel;
@@ -55,12 +57,12 @@ use crate::sigma::{AuxBasis, AuxChannel, Auxiliary, KPointSecondBorn, SelfEnergy
 
 use crate::greens::SPIN;
 
-use crate::driver::for_chunks;
+use crate::driver::{for_chunks_with, n_chunks};
 use crate::sigma::channel_pair;
 use crate::sigma::kpoint_hf::{check_layout, instantaneous};
 use crate::sigma::kpoint_ladder::{bubble, contract, pairs, vertex};
 use crate::sigma::ladder::screen;
-use crate::sigma::toa::{accumulate, copy_at, rung, truncate};
+use crate::sigma::toa::{accumulate, copy_at, rung, rung_with, truncate};
 
 /// The third-order approximation of the lattice: the second Born entry,
 /// the two truncated ladders and the scratch buffers of the combination,
@@ -85,23 +87,129 @@ pub struct KPointToa {
 /// The bosonic sets of a truncated ladder, one block per `(q, spin)`;
 /// allocated at the first entry.
 struct Blocks {
-    /// The bubble `Q`, the source of the ladder.
+    /// The bubble `Q`, the source of the rung, which reads its whole
+    /// history.
     source: GreenSet,
 
-    /// The rung `R = Q U Q`.
-    rung: GreenSet,
+    /// The lines of the step records of the screened ladder `W = U T U`
+    /// per `(q, spin)`, the spin block following the k point (V23b of the
+    /// v5 plan).
+    screened: Vec<StepRecords>,
 
-    /// The truncated ladder `T = Q - R`.
-    ladder: GreenSet,
+    /// The rung and the truncated ladder of one chunk of `(q, spin)`
+    /// blocks (V23b of the v5 plan).
+    tools: Vec<Tools>,
 
-    /// The screened ladder `W = U T U`.
-    screened: GreenSet,
+    /// The truncated ladder `T = Q - R` of every `(q, spin)`: unset
+    /// until the first call of `auxiliaries`, which builds it from the
+    /// bubbles (V23b of the v5 plan).
+    ladder: OnceLock<GreenSet>,
+
+    /// The screened ladder of every step record: unset until the first
+    /// call of `auxiliaries` (V23b of the v5 plan).
+    screened_blocks: OnceLock<GreenSet>,
+
+    /// The grid of the solve, for that build.
+    grid: Grid,
 
     /// The step blocks of `g` in the cell-periodic gauge, for a basis of
     /// several positions alone: with coincident positions
     /// (`Core::gauge_is_identity`) the approximation reads `g` itself and
     /// allocates no copy (V23 of the v5 plan).
     cell: Option<GreenSet>,
+}
+
+/// The tools of one chunk of `(q, spin)` blocks: the rung and the
+/// truncated ladder are written and read within one step alone, and the
+/// screened block of the step is copied into the lines.
+struct Tools {
+    /// The rung `R = Q U Q`.
+    rung: ContourGreen,
+
+    /// The truncated ladder `T = Q - R`.
+    ladder: ContourGreen,
+
+    /// The screened ladder `W = U T U` of the step.
+    screened: ContourGreen,
+}
+
+/// The grid of the solve: what the truncated ladders are built from the
+/// bubbles with after the solve.
+struct Grid {
+    /// The contour.
+    contour: Contour,
+
+    /// The integrator.
+    integ: Integrator,
+
+    /// The inverse temperature.
+    beta: f64,
+
+    /// The real-time step.
+    hstep: f64,
+}
+
+impl Blocks {
+    /// The truncated ladders of every `(q, spin)` built from the bubbles,
+    /// for `auxiliaries`: the rung of every step record again in a
+    /// scratch, then `T = Q - R`.
+    fn ladders_of(&self, vertex: &TimeFunction) -> GreenSet {
+        let nk = self.source.n_points();
+        let n = self.source.get(KPointIdx(0), 0).size1;
+        let Grid {
+            contour,
+            integ,
+            beta,
+            hstep,
+        } = &self.grid;
+        let mut scratch = ContourGreen::new(
+            &Contour::new(
+                contour.nt,
+                contour.ntau,
+                n as i64,
+                n as i64,
+                contour.tmax(),
+                contour.beta,
+            ),
+            Sign::Bose,
+            Complex::ZERO,
+        );
+        let mut ladder =
+            GreenSet::from_fn(contour, SpinLayout::Diagonal { n_orb: n }, nk, |c, _, _| {
+                ContourGreen::new(c, Sign::Bose, Complex::ZERO)
+            });
+        for (i, q) in self.source.as_slice().iter().enumerate() {
+            let t = ladder.get_mut(KPointIdx(i / SPIN), i % SPIN);
+            for tstp in (MATSUBARA..=MATSUBARA).chain(0..=contour.nt) {
+                rung_with(tstp, integ, *beta, *hstep, &mut scratch, q, vertex);
+                truncate(tstp, t, q, &scratch, 0);
+            }
+        }
+        ladder
+    }
+
+    /// The screened ladder of every `(q, spin)` built from the truncated
+    /// ladder: `W = U T U` of every step record, that `auxiliaries`
+    /// exposes.
+    fn screened_of(&self, vertex: &[DenseMat], ladder: &GreenSet) -> GreenSet {
+        let nk = self.source.n_points();
+        let n = self.source.get(KPointIdx(0), 0).size1;
+        let mut set = GreenSet::from_fn(
+            &self.grid.contour,
+            SpinLayout::Diagonal { n_orb: n },
+            nk,
+            |c, _, _| ContourGreen::new(c, Sign::Bose, Complex::ZERO),
+        );
+        {
+            let w = set.as_mut_slice();
+            for (i, t) in ladder.as_slice().iter().enumerate() {
+                for tstp in (MATSUBARA..=MATSUBARA).chain(0..=self.grid.contour.nt) {
+                    screen(tstp, t, vertex, &mut w[i]);
+                }
+            }
+        }
+        set
+    }
 }
 
 /// The ladder of a channel truncated after its second rung in momentum
@@ -206,27 +314,54 @@ impl Truncated {
                     |c, _, _| ContourGreen::new(c, Sign::Bose, Complex::ZERO),
                 )
             };
+            // the grid of the solver with the block of the site-orbitals
+            let block = Contour::new(
+                ctx.contour.nt,
+                ctx.contour.ntau,
+                s as i64,
+                s as i64,
+                ctx.contour.tmax(),
+                ctx.contour.beta,
+            );
+            let tools = || Tools {
+                rung: ContourGreen::new(&block, Sign::Bose, Complex::ZERO),
+                ladder: ContourGreen::new(&block, Sign::Bose, Complex::ZERO),
+                screened: ContourGreen::new(&block, Sign::Bose, Complex::ZERO),
+            };
             Blocks {
                 source: bosons(),
-                rung: bosons(),
-                ladder: bosons(),
-                screened: bosons(),
+                screened: (0..SPIN * nk)
+                    .map(|_| StepRecords::new(ctx.order()))
+                    .collect(),
+                tools: (0..n_chunks(threads, SPIN * nk)).map(|_| tools()).collect(),
+                ladder: OnceLock::new(),
+                screened_blocks: OnceLock::new(),
+                grid: Grid {
+                    contour: ctx.contour.clone(),
+                    integ: ctx.integ.clone(),
+                    beta: ctx.solver.beta,
+                    hstep: ctx.hstep(),
+                },
                 cell: None,
             }
         });
         core.fill_cell_steps(tstps.clone(), threads, g, &mut ws.cell, ctx.contour);
-        // the four bosonic sets of every `(q, spin)`, channel by channel
+        // the bubble and the screened ladder of every `(q, spin)`, channel
+        // by channel
         let mut sets: Vec<_> = ws
             .source
             .as_mut_slice()
             .iter_mut()
-            .zip(ws.rung.as_mut_slice())
-            .zip(ws.ladder.as_mut_slice())
-            .zip(ws.screened.as_mut_slice())
+            .zip(ws.screened.iter_mut())
             .collect();
         let cell = core.cell_view(g, &ws.cell);
-        for_chunks(threads, &mut sets, |q0, chunk| {
-            for (offset, (((b, r), t), w)) in chunk.iter_mut().enumerate() {
+        for_chunks_with(threads, &mut sets, &mut ws.tools, |q0, chunk, tools| {
+            let Tools {
+                rung: r,
+                ladder: t,
+                screened: w,
+            } = tools;
+            for (offset, (b, lines)) in chunk.iter_mut().enumerate() {
                 let i = q0 + offset;
                 let (q, spin) = (i / SPIN, i % SPIN);
                 for tstp in tstps.clone() {
@@ -239,6 +374,7 @@ impl Truncated {
                     // the truncated ladder `T = Q - R`
                     truncate(tstp, t, b, r, 0);
                     screen(tstp, t, vertex, w);
+                    lines.take(tstp, w);
                 }
             }
         });
@@ -268,12 +404,19 @@ impl SelfEnergy for Truncated {
             Channel::Pair => AuxChannel::Pair,
             Channel::Hole => AuxChannel::Hole,
         };
-        // one block per `(q, spin)`, the spin block following the q point
-        blocks
+        // the truncated ladders are built from the bubbles at the first
+        // call (V23b of the v5 plan), and the screened ladder from them
+        let ladder = blocks
             .ladder
+            .get_or_init(|| blocks.ladders_of(&self.vertex_in_time));
+        let screened = blocks
+            .screened_blocks
+            .get_or_init(|| blocks.screened_of(&self.vertex, ladder));
+        // one block per `(q, spin)`, the spin block following the q point
+        ladder
             .as_slice()
             .iter()
-            .zip(blocks.screened.as_slice())
+            .zip(screened.as_slice())
             .enumerate()
             .flat_map(|(i, (ladder, screened))| {
                 channel_pair(
