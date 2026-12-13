@@ -27,7 +27,7 @@ use crate::greens::{GreenSet, KPointIdx};
 use crate::model::Holstein;
 use crate::run::RunError;
 use crate::run::RunReport;
-use crate::run::observables::ObservableInput;
+use crate::run::observables::{ObservableInput, asks_total_double_occupancy};
 use crate::sigma::{KPointHubbardHolstein, KPointMigdal, SelfEnergy};
 
 use crate::observables::{
@@ -260,6 +260,12 @@ pub(super) fn run(
     }
     // the Migdal part alone, or the second Born part and the Migdal part
     // together
+    // the total double occupancy of a lattice with bonds needs the
+    // interaction energy by channel of the second Born part
+    // (`docs/theory/channels.md`, section 5)
+    if hubbard && grid.lattice.has_v() && asks_total_double_occupancy(&config.observables.list) {
+        part.solver().resolve_channels();
+    }
     let approx = part.solver();
     let statistics = match drive(
         &grid.ctx(&config.solver),
@@ -443,10 +449,18 @@ pub(super) fn run(
             // uniform on-site `U` alone: `None` otherwise, and for a
             // Holstein run, whose potential energy is zero
             uniform_u: &|t| {
-                if hubbard {
-                    grid.lattice.uniform_hubbard_u(t)
-                } else {
+                // with a bond the rows come from the channel of the second
+                // Born part (`docs/theory/channels.md`, section 4)
+                let channel = match &part {
+                    Part::HubbardHolstein(hh) => hh.as_ref().hubbard_channel().is_some(),
+                    Part::Migdal(_) => false,
+                };
+                if !hubbard {
                     None
+                } else if channel {
+                    grid.lattice.uniform_u(t)
+                } else {
+                    grid.lattice.uniform_hubbard_u(t)
                 }
             },
             approximation: match &part {

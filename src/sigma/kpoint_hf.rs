@@ -34,6 +34,7 @@ use kadanoffbaym::observables::density_matrix;
 use crate::driver::SolverContext;
 use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, QPointIdx, SpinLayout};
 use crate::model::{Coupling, Lattice};
+use crate::sigma::kpoint_channel::hartree_onsite;
 use crate::sigma::{SelfEnergy, SolveError};
 
 use crate::greens::SPIN;
@@ -393,6 +394,11 @@ pub struct KPointHartreeFock {
     /// `Sigma^HF` of the library steps `0..=nt`, then the Matsubara slot,
     /// per `(k, spin)`.
     sigma: Vec<Vec<DenseMat>>,
+
+    /// `E_U` of the library steps `0..=nt`, then the Matsubara slot, of a
+    /// run that resolves the channel (`docs/theory/channels.md`);
+    /// `None` otherwise.
+    energy: Option<Vec<f64>>,
 }
 
 impl KPointHartreeFock {
@@ -404,6 +410,7 @@ impl KPointHartreeFock {
         KPointHartreeFock {
             core: Core::new(lattice),
             sigma: vec![vec![DenseMat::zeros(s); SPIN * lattice.nk()]; nt as usize + 2],
+            energy: None,
         }
     }
 
@@ -425,8 +432,15 @@ impl KPointHartreeFock {
         tstp: i64,
     ) -> Result<(), SolveError> {
         check_layout(&self.core, g, "KPointHartreeFock");
-        let (blocks, _) = self.core.hartree_fock_of_step(ctx, g, tstp);
+        let (blocks, rho) = self.core.hartree_fock_of_step(ctx, g, tstp);
         add_blocks(h_eff, &blocks, tstp);
+        // the channel of the interaction energy: the Hartree-Fock part
+        // alone
+        if let Some(energy) = self.energy.as_mut() {
+            let n = self.core.densities(&rho);
+            let i = index(tstp, energy.len());
+            energy[i] = hartree_onsite(&self.core, ctx, tstp, &n);
+        }
         let i = index(tstp, self.sigma.len());
         self.sigma[i] = blocks;
         for sb in sigma.iter_mut() {
@@ -473,6 +487,17 @@ impl SelfEnergy for KPointHartreeFock {
         h_eff: &mut HamiltonianSet,
     ) -> Result<(), SolveError> {
         self.write(ctx, g, sigma, h_eff, tstp)
+    }
+
+    fn resolve_channels(&mut self) {
+        if self.core.lattice().has_v() {
+            self.energy
+                .get_or_insert_with(|| vec![0.0; self.sigma.len()]);
+        }
+    }
+
+    fn hubbard_channel(&self) -> Option<&[f64]> {
+        self.energy.as_deref()
     }
 
     fn reset(&mut self) {}

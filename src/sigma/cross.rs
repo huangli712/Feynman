@@ -66,6 +66,7 @@ use std::ops::RangeInclusive;
 
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::convolution::ConvWorkspace;
+use kadanoffbaym::linalg::DenseMat;
 use kadanoffbaym::types::{Contour, ContourGreen, Sign, TimeFunction};
 
 use kadanoffbaym::types::MATSUBARA;
@@ -74,7 +75,7 @@ use kadanoffbaym::convolution::{conv_mat, convolution_timestep};
 
 use crate::driver::SolverContext;
 use crate::greens::{GreenSet, KPointIdx, SpinLayout};
-use crate::kernels::Pair;
+use crate::kernels::{Pair, StepLines, StepRecords};
 use crate::model::Holstein;
 use crate::sigma::SolveError;
 use crate::sigma::kpoint_hf::Core;
@@ -82,6 +83,8 @@ use crate::sigma::kpoint_hf::Core;
 use crate::driver::{for_chunks, for_chunks_with, n_chunks};
 use crate::kernels::{bubble1_step, bubble2_lines_step, clear_step};
 use crate::sigma::kpoint_hf::check_layout;
+use crate::sigma::kpoint_pairs::bond_vertex;
+use crate::sigma::ladder::Component;
 use crate::sigma::ladder::{block, block_mut, step_blocks};
 
 use crate::greens::SPIN;
@@ -113,6 +116,11 @@ struct SpinSets {
     /// The brackets `U (1)` times the row sums of `forward` plus
     /// `U (2)` times the column sums of `backward`.
     combined: GreenSet,
+
+    /// The brackets of the bond vertex `V (q, t)` of `add`, on the row
+    /// `a` at the first argument and on the column `b` at the second;
+    /// allocated with bonds alone (V21b of the v5 plan).
+    bonded: Option<GreenSet>,
 }
 
 /// The convolution workspaces of the library for one chunk of q points.
@@ -122,6 +130,386 @@ struct Tools {
 
     /// The convolution workspace of the second operand.
     backward: ConvWorkspace,
+}
+
+/// The bond terms of the cross diagram: the vertex `V (q, t)` per step
+/// record (the steps `0..=nt`, then the initial values) and q point, and
+/// per q point the vertices at the transfer `- q` of the polarization
+/// convolutions as interpolating functions, the bond vertex with the
+/// on-site `U` on the diagonal for the opposite spins and alone for the
+/// same spins (V21b of the v5 plan).
+struct Bonds {
+    /// `V (q, t)` per step record and q point.
+    vertex: Vec<Vec<DenseMat>>,
+
+    /// `V (-q, t) + U (t)` on the diagonal, per q point.
+    full: Vec<TimeFunction>,
+
+    /// `V (-q, t)` alone, per q point.
+    bare: Vec<TimeFunction>,
+
+    /// The pairs of the matrix product of the composite bubbles of the
+    /// exchange term, those of `B_X` then those of `B_X'`.
+    pairs: [Vec<Pair>; 2],
+}
+
+impl Bonds {
+    /// The terms of the bonds of the lattice on a grid of `nt` steps of
+    /// `hstep`, the on-site `U` per step record (`u`, the last record the
+    /// initial values).
+    fn new(core: &Core, u: &[Vec<f64>], nt: i64, hstep: f64) -> Bonds {
+        let lattice = core.lattice();
+        let (s, nk) = (lattice.n_site_orbitals(), core.nk());
+        let vertex: Vec<Vec<DenseMat>> = (0..=nt)
+            .chain([MATSUBARA])
+            .map(|tstp| {
+                let at = core.at(tstp, hstep);
+                (0..nk)
+                    .map(|q| bond_vertex(lattice, core.kvec(q), &at))
+                    .collect()
+            })
+            .collect();
+        let initial = u.len() - 1;
+        // the vertex at the transfer `- q` of the q point `q`, the on-site
+        // `U` on the diagonal added or not
+        let build = |diag: bool| -> Vec<TimeFunction> {
+            (0..nk)
+                .map(|q| {
+                    let opposite = core.opposite(q);
+                    let mut f = TimeFunction::new(nt as usize, s, s, Complex::ZERO);
+                    for (tstp, values) in u.iter().take(nt as usize + 1).enumerate() {
+                        set_vertex(&mut f, tstp as i64, &vertex[tstp][opposite], values, diag);
+                    }
+                    set_vertex(
+                        &mut f,
+                        MATSUBARA,
+                        &vertex[initial][opposite],
+                        &u[initial],
+                        diag,
+                    );
+                    f
+                })
+                .collect()
+        };
+        let (full, bare) = (build(true), build(false));
+        Bonds {
+            vertex,
+            full,
+            bare,
+            pairs: [composite_pairs(s, false), composite_pairs(s, true)],
+        }
+    }
+}
+
+/// Writes the matrix `v`, the on-site `u` added on the diagonal or not,
+/// into the vertex `f` at the step `tstp`.
+fn set_vertex(f: &mut TimeFunction, tstp: i64, v: &DenseMat, u: &[f64], diag: bool) {
+    for a in 0..u.len() {
+        for b in 0..u.len() {
+            let mut x = v.get(a, b);
+            if diag && a == b {
+                x += Complex::new(u[a], 0.0);
+            }
+            f.set(tstp, a, b, x);
+        }
+    }
+}
+
+/// The pairs of the matrix product of the composite bubbles of the
+/// exchange term: the element `(x, y)` of `B_X` takes the line `(x, z)`
+/// with the reverse line `(z, y)` over the site-orbitals `z`, that of
+/// `B_X'` the line `(z, y)` with the reverse line `(x, z)`.
+fn composite_pairs(s: usize, transposed: bool) -> Vec<Pair> {
+    let mut pairs = Vec::with_capacity(s * s * s);
+    for x in 0..s {
+        for y in 0..s {
+            for z in 0..s {
+                pairs.push(if transposed {
+                    Pair {
+                        c1: x,
+                        c2: y,
+                        a1: z,
+                        a2: y,
+                        b1: z,
+                        b2: x,
+                    }
+                } else {
+                    Pair {
+                        c1: x,
+                        c2: y,
+                        a1: x,
+                        a2: z,
+                        b1: y,
+                        b2: z,
+                    }
+                });
+            }
+        }
+    }
+    pairs
+}
+
+/// The sets of the exchange term of the cross diagram with bonds
+/// (`docs/theory/migdal.md`, section 4.2): the lines of the steps of the
+/// convolutions `B_X * S_{- Q}` and `S_{- Q} * B_X` of the composite
+/// bubble `B_X` of every spin and pair `(k1, k3)`, the two orders of the
+/// same bubble and the same phonon line; every k point of the step reads
+/// them after the loop that wrote them.
+struct Exchange {
+    /// `B_X * S_{- Q}` per spin and pair: the index
+    /// `spin n_k^2 + k1 n_k + k3`.
+    forward: Vec<StepRecords>,
+
+    /// `S_{- Q} * B_X` per spin and pair, the adjoint partner of
+    /// `forward`: the index `spin n_k^2 + k1 n_k + k3`.
+    backward: Vec<StepRecords>,
+
+    /// The pairs of the contraction of the bracket with the line `G_{k2}`:
+    /// the element `(a, b)` takes the bracket `(a, x)` with the line
+    /// `(x, b)` over the site-orbitals `x`.
+    pairs: Vec<Pair>,
+}
+
+impl Exchange {
+    /// The sets of `count` pairs of both spins for `s` site-orbitals, no
+    /// step taken yet.
+    fn new(order: i64, count: usize, s: usize) -> Exchange {
+        let mut pairs = Vec::with_capacity(s * s * s);
+        for a in 0..s {
+            for b in 0..s {
+                for x in 0..s {
+                    pairs.push(Pair {
+                        c1: a,
+                        c2: b,
+                        a1: a,
+                        a2: x,
+                        b1: x,
+                        b2: b,
+                    });
+                }
+            }
+        }
+        Exchange {
+            forward: (0..count).map(|_| StepRecords::new(order)).collect(),
+            backward: (0..count).map(|_| StepRecords::new(order)).collect(),
+            pairs,
+        }
+    }
+}
+
+/// The scratch of the exchange term for one chunk of pairs: the
+/// composite bubble with its history and its convolution with the
+/// phonon line.
+struct XTools {
+    /// The composite bubble.
+    bubble: ContourGreen,
+
+    /// The convolution of the bubble with the phonon line.
+    conv: ContourGreen,
+
+    /// The bracket of one pair of the step, `V (1) C + V (2) C'` per
+    /// block, the operand of the contraction with the line `G_{k2}`.
+    bracket: ContourGreen,
+
+    /// The convolution workspace of the library.
+    ws: ConvWorkspace,
+}
+
+impl XTools {
+    /// The scratch on the contour of the solver for `s` site-orbitals.
+    fn new(ctx: &SolverContext, s: usize) -> XTools {
+        let block = Contour::new(
+            ctx.contour.nt,
+            ctx.contour.ntau,
+            s as i64,
+            s as i64,
+            ctx.contour.tmax(),
+            ctx.contour.beta,
+        );
+        XTools {
+            bubble: ContourGreen::new(&block, Sign::Bose, Complex::ZERO),
+            conv: ContourGreen::new(&block, Sign::Bose, Complex::ZERO),
+            bracket: ContourGreen::new(&block, Sign::Bose, Complex::ZERO),
+            ws: ConvWorkspace::new(s, s, s, s),
+        }
+    }
+}
+
+/// A bond of the ring between a site-orbital and itself: the
+/// site-orbital at the inner time and the displacement of the bond.
+struct Bond {
+    /// The site-orbital of both ends.
+    a: usize,
+
+    /// The displacement of the bond.
+    d: Vec<f64>,
+}
+
+/// The constants of the ring of the polarization of the exchange term
+/// (`docs/theory/migdal.md`, section 4.2): the bonds, the pairs of
+/// their scalar half rings, their amplitudes as interpolating vertices
+/// and the number of items of one q point (both spins and every bond).
+struct RingConfig {
+    /// The bonds.
+    bonds: Vec<Bond>,
+
+    /// The pairs of the half rings per bond: the scalar block takes
+    /// `(z, a)` of the line `k - q` with `(a, z)` of the line `k`, the
+    /// site-orbital `a` of the bond, the sum over `z`.
+    pairs: Vec<Vec<Pair>>,
+
+    /// The amplitude of every bond per library step.
+    vertex: Vec<TimeFunction>,
+
+    /// The items of one q point.
+    per_q: usize,
+}
+
+/// The ring of the polarization of the exchange term, per q point and
+/// item: the scalar half rings with their history and the lines of the
+/// steps of the convolution of the item, read into the cross
+/// polarization of the q point. The bond phase `e^{i (p + q - k) . d}`
+/// of the vertex is carried by the half rings as the weights
+/// `cos (k . d)` and `sin (k . d)` of the lines `k`: the two half rings
+/// `a` and `b` of an item are their own hermitian-conjugate partners
+/// (the partners the convolution of the library assumes), and the
+/// convolution of the item is `2 ( a * v * a + b * v * b )`.
+struct Ring {
+    /// The constants of the ring.
+    config: RingConfig,
+
+    /// The half ring `a`, the cosines of `k . d`, per item: the index
+    /// `q per_q + item`.
+    x: GreenSet,
+
+    /// The half ring `b`, the sines of `k . d`, per item.
+    y: GreenSet,
+
+    /// The lines of the steps of the convolution of the item.
+    lines: Vec<StepRecords>,
+}
+
+impl Ring {
+    /// The ring of the bonds of the lattice on the grid of the solver;
+    /// every bond joins a site-orbital to itself (`Cross::new`).
+    fn new(ctx: &SolverContext, core: &Core) -> Ring {
+        let lattice = core.lattice();
+        let (s, nk, nt, h) = (
+            lattice.n_site_orbitals(),
+            core.nk(),
+            ctx.contour.nt,
+            ctx.hstep(),
+        );
+        let terms = lattice.bonds();
+        let bonds: Vec<Bond> = terms
+            .iter()
+            .map(|term| Bond {
+                a: term.a,
+                d: lattice.cartesian(&term.r),
+            })
+            .collect();
+        let pairs: Vec<Vec<Pair>> = bonds
+            .iter()
+            .map(|bond| {
+                (0..s)
+                    .map(|z| Pair {
+                        c1: 0,
+                        c2: 0,
+                        a1: z,
+                        a2: bond.a,
+                        b1: z,
+                        b2: bond.a,
+                    })
+                    .collect()
+            })
+            .collect();
+        let vertex = terms
+            .iter()
+            .map(|term| {
+                let coupling = &term.c;
+                let mut f = TimeFunction::new(nt as usize, 1, 1, Complex::ZERO);
+                for tstp in 0..=nt {
+                    f.set(tstp, 0, 0, Complex::new(core.at(tstp, h)(coupling), 0.0));
+                }
+                f.set(
+                    MATSUBARA,
+                    0,
+                    0,
+                    Complex::new(core.at(MATSUBARA, h)(coupling), 0.0),
+                );
+                f
+            })
+            .collect();
+        let per_q = SPIN * bonds.len();
+        let count = nk * per_q;
+        let scalar = |c: &Contour, _, _| ContourGreen::new(c, Sign::Bose, Complex::ZERO);
+        Ring {
+            config: RingConfig {
+                bonds,
+                pairs,
+                vertex,
+                per_q,
+            },
+            x: GreenSet::from_fn(ctx.contour, SpinLayout::Bosonic { n_orb: 1 }, count, scalar),
+            y: GreenSet::from_fn(ctx.contour, SpinLayout::Bosonic { n_orb: 1 }, count, scalar),
+            lines: (0..count)
+                .map(|_| StepRecords::new(ctx.solver.order))
+                .collect(),
+        }
+    }
+
+    /// The items of the ring.
+    fn len(&self) -> usize {
+        self.x.n_points()
+    }
+}
+
+/// The scratch of the ring for one chunk of items: the Matsubara
+/// operand scaled by the bond amplitude, the two convolutions and the
+/// convolution workspace of the library.
+struct RTools {
+    /// The Matsubara component of the second operand scaled by the
+    /// initial amplitude.
+    scaled: ContourGreen,
+
+    /// The convolution `a * v * a`.
+    conv: ContourGreen,
+
+    /// The convolution `b * v * b`.
+    conv2: ContourGreen,
+
+    /// The convolution workspace of the library.
+    ws: ConvWorkspace,
+}
+
+impl RTools {
+    /// The scratch of blocks of one site-orbital on the contour of the
+    /// solver; the scaled operand lives on a contour of one real-time
+    /// step (its Matsubara component alone is written).
+    fn new(ctx: &SolverContext) -> RTools {
+        let mat_only = Contour::new(
+            1,
+            ctx.contour.ntau,
+            1,
+            1,
+            ctx.contour.tmax(),
+            ctx.contour.beta,
+        );
+        let scalar = Contour::new(
+            ctx.contour.nt,
+            ctx.contour.ntau,
+            1,
+            1,
+            ctx.contour.tmax(),
+            ctx.contour.beta,
+        );
+        RTools {
+            scaled: ContourGreen::new(&mat_only, Sign::Bose, Complex::ZERO),
+            conv: ContourGreen::new(&scalar, Sign::Bose, Complex::ZERO),
+            conv2: ContourGreen::new(&scalar, Sign::Bose, Complex::ZERO),
+            ws: ConvWorkspace::new(1, 1, 1, 1),
+        }
+    }
 }
 
 /// The bosonic sets of every q point and the cell-periodic copy of the
@@ -145,11 +533,25 @@ struct Workspace {
 
     /// The cross polarizations `Pi^{cross}_q`, one scalar per q point.
     mixed: GreenSet,
+
+    /// The sets of the exchange term, with bonds alone (V21b of the v5
+    /// plan).
+    exchange: Option<Exchange>,
+
+    /// The scratch of the exchange term, one group per chunk of pairs.
+    xtools: Vec<XTools>,
+
+    /// The ring of the polarization of the exchange term, with bonds
+    /// alone (V21b of the v5 plan).
+    ring: Option<Ring>,
+
+    /// The scratch of the ring, one group per chunk of items.
+    rtools: Vec<RTools>,
 }
 
 impl Workspace {
     /// The sets on the contour of the solver for `s` site-orbitals.
-    fn new(ctx: &SolverContext, core: &Core, s: usize) -> Workspace {
+    fn new(ctx: &SolverContext, core: &Core, s: usize, bonded: bool) -> Workspace {
         let build = |n_orb: usize| {
             GreenSet::from_fn(
                 ctx.contour,
@@ -180,6 +582,7 @@ impl Workspace {
             forward: build(s),
             backward: build(s),
             combined: build(s),
+            bonded: None,
         };
         let tools = (0..n_chunks(ctx.solver.threads, core.nk()))
             .map(|_| Tools {
@@ -187,13 +590,64 @@ impl Workspace {
                 backward: ConvWorkspace::new(s, s, s, s),
             })
             .collect();
-        Workspace {
+        let mut workspace = Workspace {
             spins: [sets(), sets()],
             screened: build(s),
             tools,
             cell: None,
             mixed: build(1),
+            exchange: None,
+            xtools: Vec::new(),
+            ring: None,
+            rtools: Vec::new(),
+        };
+        // the exchange term and the brackets of the bond vertex, with
+        // bonds alone
+        if bonded {
+            let count = SPIN * core.nk() * core.nk();
+            workspace.exchange = Some(Exchange::new(ctx.solver.order, count, s));
+            workspace.xtools = (0..n_chunks(ctx.solver.threads, count))
+                .map(|_| XTools::new(ctx, s))
+                .collect();
+            workspace.ring = Some(Ring::new(ctx, core));
+            let items = core.nk() * workspace.ring.as_ref().map_or(0, Ring::len);
+            workspace.rtools = (0..n_chunks(ctx.solver.threads, items))
+                .map(|_| RTools::new(ctx))
+                .collect();
+            for set in workspace.spins.iter_mut() {
+                set.bonded = Some(build(s));
+            }
         }
+        workspace
+    }
+
+    /// The blocks of the brackets of the bonds: per spin the forward and
+    /// the backward convolution and the bracket of the bonds, for every q
+    /// point; the states of the chunking.
+    fn bond_blocks<'a>(spins: &'a mut [SpinSets; SPIN]) -> Vec<Box<[&'a mut ContourGreen; 6]>> {
+        let [up, down] = spins;
+        let missing = "Cross: the brackets of the bonds are allocated with bonds alone";
+        let (f0, k0, c0) = (
+            &mut up.forward,
+            &mut up.backward,
+            up.bonded.as_mut().expect(missing),
+        );
+        let (f1, k1, c1) = (
+            &mut down.forward,
+            &mut down.backward,
+            down.bonded.as_mut().expect(missing),
+        );
+        c0.as_mut_slice()
+            .iter_mut()
+            .zip(f0.as_mut_slice().iter_mut())
+            .zip(k0.as_mut_slice().iter_mut())
+            .zip(c1.as_mut_slice().iter_mut())
+            .zip(f1.as_mut_slice().iter_mut())
+            .zip(k1.as_mut_slice().iter_mut())
+            .map(|(((((c0, f0), k0), c1), f1), k1)| {
+                Box::new([f0, k0, c0, f1, k1, c1]) as Box<[&'a mut ContourGreen; 6]>
+            })
+            .collect()
     }
 
     /// The mutable blocks of every q point: the cross polarization, the
@@ -213,6 +667,7 @@ impl Workspace {
             forward: f_up,
             backward: k_up,
             combined: c_up,
+            ..
         } = up;
         let SpinSets {
             bubble: b_down,
@@ -221,6 +676,7 @@ impl Workspace {
             forward: f_down,
             backward: k_down,
             combined: c_down,
+            ..
         } = down;
         mixed
             .as_mut_slice()
@@ -407,8 +863,414 @@ fn combine(
     }
 }
 
-/// The cross self-energy of every `(k, sigma)` of the spin `SPIN - 1 -
-/// spin_of` on the step `tstp`:
+/// Writes the Matsubara component of `x` multiplied by the matrix `w` on
+/// the left into `y` (`s` site-orbitals).
+fn scale_matrix(tstp: i64, x: &ContourGreen, w: &DenseMat, s: usize, y: &mut ContourGreen) {
+    for ((cx, kx, _, _), (cy, ky, _, _)) in step_blocks(tstp, x, 0)
+        .into_iter()
+        .zip(step_blocks(tstp, y, 0))
+    {
+        let product = w.mat_mul(&DenseMat::from_slice(s, s, block(x, cx, kx)));
+        block_mut(y, cy, ky).copy_from_slice(product.raw());
+    }
+}
+
+/// The convolution `c = a * W * b` of the step `tstp` with the matrix
+/// vertex `W` at the internal argument, the bond vertex with the on-site
+/// `U` on the diagonal (the opposite spins) or alone (the same spins):
+/// `a * ( W^{M} b )` by `conv_mat` on the Matsubara component, `W^{M}`
+/// read from the vertex; `convolution_timestep` with the interpolating
+/// vertex on a real time step (each operand its own hermitian-conjugate
+/// partner).
+#[allow(clippy::too_many_arguments)]
+fn convolve_matrix(
+    tstp: i64,
+    ctx: &SolverContext,
+    a: &ContourGreen,
+    b: &ContourGreen,
+    scaled: &mut ContourGreen,
+    vertex: &TimeFunction,
+    s: usize,
+    c: &mut ContourGreen,
+    ws: &mut ConvWorkspace,
+) {
+    let (beta, h, integ) = (ctx.solver.beta, ctx.hstep(), ctx.integ);
+    if tstp == MATSUBARA {
+        scale_matrix(
+            tstp,
+            b,
+            &DenseMat::from_slice(s, s, vertex.block(MATSUBARA)),
+            s,
+            scaled,
+        );
+        conv_mat(&mut c.mat, &a.mat, &scaled.mat, integ, beta, Sign::Bose);
+    } else {
+        clear_step(tstp, c);
+        convolution_timestep(tstp, c, a, a, Some(vertex), b, b, integ, beta, h, Some(ws));
+    }
+}
+
+/// The bracket of the bonds of the step `tstp` for `s` site-orbitals at
+/// the q point `q`: the element `(a, b)` is the sum over `c` of
+/// `V^{a c}_q (1)` times the row sum of `f` plus the column sum of `bwd`
+/// times `V^{c b}_q (2)`, the bond vertex on the row `a` at the first
+/// argument of the self-energy and on the column `b` at the second (the
+/// vertex per step record, the last record the initial values).
+fn combine_bonds(
+    tstp: i64,
+    vertex: &[Vec<DenseMat>],
+    s: usize,
+    q: usize,
+    f: &ContourGreen,
+    bwd: &ContourGreen,
+    c: &mut ContourGreen,
+) {
+    let initial = vertex.len() - 1;
+    for (comp, k, first, second) in step_blocks(tstp, f, initial) {
+        let (f, bwd) = (block(f, comp, k), block(bwd, comp, k));
+        let (v1, v2) = (&vertex[first][q], &vertex[second][q]);
+        let out = block_mut(c, comp, k);
+        let row = |x: usize| (0..s).fold(Complex::ZERO, |acc, d| acc + f[x * s + d]);
+        let column = |x: usize| (0..s).fold(Complex::ZERO, |acc, d| acc + bwd[d * s + x]);
+        for a in 0..s {
+            for b in 0..s {
+                out[a * s + b] = (0..s).fold(Complex::ZERO, |acc, x| {
+                    acc + v1.get(a, x) * row(x) + column(x) * v2.get(x, b)
+                });
+            }
+        }
+    }
+}
+
+/// The composite bubble of the exchange term on the step `tstp`,
+/// `- i G_f (1, 2) G_r (2, 1)` with the matrix product over the
+/// site-orbitals (`pairs`), of the forward line `f` and the reverse line
+/// `r`, written into `b`.
+fn composite(
+    tstp: i64,
+    b: &mut ContourGreen,
+    forward: &ContourGreen,
+    reverse: &ContourGreen,
+    pairs: &[Pair],
+) {
+    clear_step(tstp, b);
+    bubble1_step(
+        tstp,
+        b,
+        forward,
+        forward,
+        reverse,
+        reverse,
+        pairs,
+        Complex::new(-1.0, 0.0),
+    );
+}
+
+/// The lines of the steps `tstps` of the convolution of the composite
+/// bubble of the lines `f` and `r` with the phonon line `line`: the
+/// bubble is written with its history from the Matsubara component to
+/// the last step of the block first (the convolution of a step of the
+/// start-up block below the order reads it at the step of the order, and
+/// every convolution reads the whole history), `B_X * S` with
+/// `forward`, `S * B_X'` without, and the lines of the convolution of
+/// every step are taken into `record`.
+#[allow(clippy::too_many_arguments)]
+fn exchange_lines(
+    tstps: &RangeInclusive<i64>,
+    ctx: &SolverContext,
+    f: &ContourGreen,
+    r: &ContourGreen,
+    pairs: &[Pair],
+    line: &ContourGreen,
+    forward: bool,
+    tools: &mut XTools,
+    record: &mut StepRecords,
+) {
+    let XTools {
+        bubble, conv, ws, ..
+    } = tools;
+    composite(MATSUBARA, bubble, f, r, pairs);
+    for step in 0..=*tstps.end() {
+        composite(step, bubble, f, r, pairs);
+    }
+    for tstp in tstps.clone() {
+        if forward {
+            convolve(tstp, ctx, bubble, line, conv, ws);
+        } else {
+            convolve(tstp, ctx, line, bubble, conv, ws);
+        }
+        record.take(tstp, conv);
+    }
+}
+
+/// The index of the block of the component `c` of the step `tstp` that
+/// [`step_blocks`] addresses with `m`: the Matsubara block `m`, the
+/// retarded `(tstp, m)`, the lesser `(m, tstp)` or the left-mixing
+/// `(tstp, m)`.
+fn block_index(g: &ContourGreen, c: Component, tstp: i64, m: usize) -> usize {
+    match c {
+        Component::Mat => m,
+        Component::Ret => g.ret.idx(tstp, m as i64),
+        Component::Less => g.less.idx(m as i64, tstp),
+        Component::Lmix => g.lmix.idx(tstp, m as i64),
+    }
+}
+
+/// The block of the lines that corresponds to the block `m` of the
+/// component `c` of the step `tstp`.
+fn lines_block(lines: &StepLines, c: Component, tstp: i64, m: usize) -> &[Complex] {
+    match c {
+        Component::Mat => lines.mat(m),
+        Component::Ret => lines.ret(tstp, m as i64),
+        Component::Less => lines.less(m as i64, tstp),
+        Component::Lmix => lines.lmix(tstp, m as i64),
+    }
+}
+
+/// Adds the exchange term of the cross diagram with bonds
+/// (`docs/theory/migdal.md`, section 4.2) to the self-energy block `sb`
+/// of `(k, spin)` on the step `tstp`: per pair `(k1, k3)` the bracket
+/// `V^{a x} (1) C^{a x} + V^{a x} (2) C'^{a x}` of the lines of the step
+/// of the two orders of the convolution of its composite bubble,
+/// `C = B_X * S_{- Q}` and `C' = S_{- Q} * B_X`, the bond vertex
+/// `V (k - k1)` at the first and at the second argument (the last record
+/// the initial values), is contracted with the line `G_{k2}` of the
+/// cell-periodic copy `cell`, `k2 = k - k1 + k3`, by the kernel of the
+/// two-bubble term with the weight `- w^2`.
+#[allow(clippy::too_many_arguments)]
+fn contract_exchange(
+    tstp: i64,
+    sb: &mut ContourGreen,
+    k: usize,
+    spin: usize,
+    core: &Core,
+    cell: &[ContourGreen],
+    vertex: &[Vec<DenseMat>],
+    s: usize,
+    exchange: &Exchange,
+    tools: &mut XTools,
+) {
+    let nk = core.nk();
+    let weight = Complex::new(-(core.weight() * core.weight()), 0.0);
+    let initial = vertex.len() - 1;
+    let ntau = sb.ntau as i64;
+    let count = nk * nk;
+    // the blocks of the step with the positions of the vertex at the first
+    // and at the second argument of the self-energy
+    let mut blocks = Vec::new();
+    if tstp == MATSUBARA {
+        for m in 0..=ntau {
+            blocks.push((Component::Mat, m as usize, initial, initial));
+        }
+    } else {
+        for m in 0..=tstp {
+            blocks.push((Component::Ret, m as usize, tstp as usize, m as usize));
+            blocks.push((Component::Less, m as usize, m as usize, tstp as usize));
+        }
+        for m in 0..=ntau {
+            blocks.push((Component::Lmix, m as usize, tstp as usize, initial));
+        }
+    }
+    let Exchange {
+        forward,
+        backward,
+        pairs,
+    } = exchange;
+    let bracket = &mut tools.bracket;
+    for k1 in 0..nk {
+        let q = core.difference(k, k1);
+        for k3 in 0..nk {
+            let k2 = core.difference(k, core.difference(k1, k3));
+            let (lines, lines_p) = (
+                forward[spin * count + k1 * nk + k3].lines(tstp),
+                backward[spin * count + k1 * nk + k3].lines(tstp),
+            );
+            for (c, m, first, second) in &blocks {
+                let at = block_index(sb, *c, tstp, *m);
+                let out = block_mut(bracket, *c, at);
+                let (cx, cy) = (
+                    lines_block(lines, *c, tstp, *m),
+                    lines_block(lines_p, *c, tstp, *m),
+                );
+                let (v1, v2) = (&vertex[*first][q], &vertex[*second][q]);
+                for a in 0..s {
+                    for z in 0..s {
+                        let x = v1.get(a, z) * cx[a * s + z];
+                        let y = v2.get(a, z) * cy[a * s + z];
+                        out[a * s + z] = x + y;
+                    }
+                }
+            }
+            let gb = &cell[k2 * SPIN + spin];
+            bubble2_lines_step(tstp, sb, bracket, bracket, gb, gb, pairs, weight);
+        }
+    }
+}
+
+/// The lines of the steps `tstps` of the convolution of the ring for the
+/// item `i`, from the cell-periodic copy `cell`: the scalar half rings
+/// `a` and `b` are written from the Matsubara component with their
+/// history to the last step of the block first (the convolution of a
+/// step of the start-up block below the order reads them at the step of
+/// the order), then the convolution `2 ( a * v * a + b * v * b )`, the
+/// amplitude of the bond at the inner time, of every step is taken into
+/// `record`.
+#[allow(clippy::too_many_arguments)]
+fn ring_lines(
+    tstps: &RangeInclusive<i64>,
+    ctx: &SolverContext,
+    core: &Core,
+    cell: &[ContourGreen],
+    config: &RingConfig,
+    i: usize,
+    x: &mut ContourGreen,
+    y: &mut ContourGreen,
+    record: &mut StepRecords,
+    tools: &mut RTools,
+) {
+    let nk = core.nk();
+    let (q, rest) = (i / config.per_q, i % config.per_q);
+    let (spin, dir) = (rest / config.bonds.len(), rest % config.bonds.len());
+    let bond = &config.bonds[dir];
+    let theta = |k: usize| -> f64 {
+        core.kvec(k)
+            .iter()
+            .zip(&bond.d)
+            .map(|(ki, di)| ki * di)
+            .sum()
+    };
+    let weight = Complex::new(-core.weight(), 0.0);
+    // the half rings of the item: `a` with the cosines, `b` with the sines
+    // of `k . d`
+    let pairs = &config.pairs[dir];
+    for tstp in MATSUBARA..=*tstps.end() {
+        clear_step(tstp, x);
+        clear_step(tstp, y);
+        for k in 0..nk {
+            let kmq = core.difference(k, q);
+            let (gk, gq) = (&cell[k * SPIN + spin], &cell[kmq * SPIN + spin]);
+            let t = theta(k);
+            bubble1_step(
+                tstp,
+                x,
+                gq,
+                gq,
+                gk,
+                gk,
+                pairs,
+                Complex::new(t.cos(), 0.0) * weight,
+            );
+            bubble1_step(
+                tstp,
+                y,
+                gq,
+                gq,
+                gk,
+                gk,
+                pairs,
+                Complex::new(t.sin(), 0.0) * weight,
+            );
+        }
+    }
+    let RTools {
+        scaled,
+        conv,
+        conv2,
+        ws,
+    } = tools;
+    let (beta, h, integ) = (ctx.solver.beta, ctx.hstep(), ctx.integ);
+    let ntau = ctx.contour.ntau;
+    let two = Complex::new(2.0, 0.0);
+    for tstp in tstps.clone() {
+        if tstp == MATSUBARA {
+            let v = config.vertex[dir].block(MATSUBARA)[0];
+            for m in 0..=ntau as usize {
+                scaled.mat.block_mut(m)[0] = v * x.mat.block(m)[0];
+            }
+            conv_mat(&mut conv.mat, &x.mat, &scaled.mat, integ, beta, Sign::Bose);
+            for m in 0..=ntau as usize {
+                scaled.mat.block_mut(m)[0] = v * y.mat.block(m)[0];
+            }
+            conv_mat(&mut conv2.mat, &y.mat, &scaled.mat, integ, beta, Sign::Bose);
+            for m in 0..=ntau as usize {
+                conv.mat.block_mut(m)[0] = two * (conv.mat.block(m)[0] + conv2.mat.block(m)[0]);
+            }
+        } else {
+            clear_step(tstp, conv);
+            convolution_timestep(
+                tstp,
+                conv,
+                x,
+                x,
+                Some(&config.vertex[dir]),
+                x,
+                x,
+                integ,
+                beta,
+                h,
+                Some(ws),
+            );
+            clear_step(tstp, conv2);
+            convolution_timestep(
+                tstp,
+                conv2,
+                y,
+                y,
+                Some(&config.vertex[dir]),
+                y,
+                y,
+                integ,
+                beta,
+                h,
+                Some(ws),
+            );
+            for m in 0..=tstp {
+                let v = conv2.ret.block(conv2.ret.idx(tstp, m))[0];
+                conv.ret.block_mut(conv.ret.idx(tstp, m))[0] += v;
+                let v = conv2.less.block(conv2.less.idx(m, tstp))[0];
+                conv.less.block_mut(conv.less.idx(m, tstp))[0] += v;
+            }
+            for m in 0..=ntau {
+                let v = conv2.lmix.block(conv2.lmix.idx(tstp, m))[0];
+                conv.lmix.block_mut(conv.lmix.idx(tstp, m))[0] += v;
+            }
+            conv.smul_at(tstp, two);
+        }
+        record.take(tstp, conv);
+    }
+}
+
+/// Adds the lines of the step `tstp` of the convolution `C` of one
+/// item of the ring into the scalar cross polarization `y` of the q
+/// point `q`: `- g (1) g (2) C (1, 2)`, the coupling at the two time
+/// arguments of every block.
+fn ring_add(tstp: i64, lines: &StepLines, couplings: &[Vec<f64>], q: usize, y: &mut ContourGreen) {
+    let initial = couplings.len() - 1;
+    let ntau = y.ntau as i64;
+    let sign = -1.0;
+    let scale = |first: usize, second: usize| {
+        Complex::new(sign * couplings[first][q] * couplings[second][q], 0.0)
+    };
+    if tstp == MATSUBARA {
+        for m in 0..=ntau {
+            y.mat.block_mut(m as usize)[0] += scale(initial, initial) * lines.mat(m as usize)[0];
+        }
+        return;
+    }
+    for m in 0..=tstp {
+        let v = lines.ret(tstp, m)[0];
+        y.ret.block_mut(y.ret.idx(tstp, m))[0] += scale(tstp as usize, m as usize) * v;
+        let v = lines.less(m, tstp)[0];
+        y.less.block_mut(y.less.idx(m, tstp))[0] += scale(m as usize, tstp as usize) * v;
+    }
+    for m in 0..=ntau {
+        y.lmix.block_mut(y.lmix.idx(tstp, m))[0] +=
+            scale(tstp as usize, initial) * lines.lmix(tstp, m)[0];
+    }
+}
+
+/// The cross self-energy of every `(k, sigma)` of the spin `spin_of`
+/// (`same`) or of the opposite spin on the step `tstp`:
 /// `i sum_q w_q C_q^{a b} G^{a b}_{k - q, sigma}` elementwise,
 /// accumulated into `sigma`; the `(k, sigma)` in parallel.
 #[allow(clippy::too_many_arguments)]
@@ -419,6 +1281,7 @@ fn contract(
     pairs: &[Pair],
     cell: &GreenSet,
     combined: &GreenSet,
+    same: bool,
     spin_of: usize,
     sigma: &mut GreenSet,
 ) {
@@ -427,7 +1290,8 @@ fn contract(
     for_chunks(threads, sigma.as_mut_slice(), |start, chunk| {
         for (i, sb) in chunk.iter_mut().enumerate() {
             let (k, spin) = ((start + i) / SPIN, (start + i) % SPIN);
-            if SPIN - 1 - spin != spin_of {
+            let target = if same { spin_of } else { SPIN - 1 - spin_of };
+            if spin != target {
                 continue;
             }
             for q in 0..core.nk() {
@@ -464,6 +1328,9 @@ pub struct Cross {
     /// library step, the initial values on Matsubara.
     vertex: TimeFunction,
 
+    /// The bond terms; `None` without bonds.
+    bonds: Option<Bonds>,
+
     /// The bosonic sets; allocated at the first entry.
     workspace: Option<Workspace>,
 
@@ -479,6 +1346,10 @@ impl Cross {
         assert!(nt >= 1, "Cross: at least one real-time step");
         let core = Core::new(model.lattice());
         let lattice = core.lattice();
+        assert!(
+            lattice.bonds().iter().all(|term| term.a == term.b),
+            "Cross: the exchange term and the ring of the polarization take a bond of a site-orbital to itself alone"
+        );
         let (s, nq) = (lattice.n_site_orbitals(), core.nk());
         let mut g: Vec<Vec<f64>> = (0..=nt)
             .map(|tstp| {
@@ -519,12 +1390,14 @@ impl Cross {
         for (a, value) in u[initial].iter().enumerate() {
             vertex.set(MATSUBARA, a, a, Complex::new(*value, 0.0));
         }
+        let bonds = lattice.has_v().then(|| Bonds::new(&core, &u, nt, hstep));
         Cross {
             core,
             g,
             u,
             pairs,
             vertex,
+            bonds,
             workspace: None,
             sigma: None,
         }
@@ -562,7 +1435,8 @@ impl Cross {
         check_layout(&self.core, g, "Cross");
         if self.workspace.is_none() {
             let s = self.core.lattice().n_site_orbitals();
-            self.workspace = Some(Workspace::new(ctx, &self.core, s));
+            let bonded = self.bonds.is_some();
+            self.workspace = Some(Workspace::new(ctx, &self.core, s, bonded));
         }
         let Cross {
             core,
@@ -570,8 +1444,10 @@ impl Cross {
             u,
             pairs,
             vertex,
+            bonds,
             ..
         } = self;
+        let bonds = bonds.as_ref();
         let ws = self.workspace.as_mut().expect("the workspace is allocated");
         let (s, threads) = (core.lattice().n_site_orbitals(), ctx.solver.threads);
         core.fill_cell_steps(tstps.clone(), threads, g, &mut ws.cell, ctx.contour);
@@ -581,9 +1457,48 @@ impl Cross {
             tools,
             cell,
             mixed,
+            ring,
+            rtools,
+            ..
         } = ws;
         let cell = core.cell_view(g, cell);
         let cell = cell.as_slice();
+        // the ring of the exchange term: the lines of the convolutions of
+        // every item
+        if let Some(ring) = ring.as_mut() {
+            let Ring {
+                config,
+                x,
+                y,
+                lines,
+            } = ring;
+            let mut rows: Vec<(&mut ContourGreen, &mut ContourGreen, &mut StepRecords)> = x
+                .as_mut_slice()
+                .iter_mut()
+                .zip(y.as_mut_slice().iter_mut())
+                .zip(lines.iter_mut())
+                .map(|((x, y), record)| (x, y, record))
+                .collect();
+            let config = &*config;
+            for_chunks_with(threads, &mut rows, rtools, |start, chunk, tools| {
+                for (offset, row) in chunk.iter_mut().enumerate() {
+                    let (x, y, record) = (&mut row.0, &mut row.1, &mut row.2);
+                    ring_lines(
+                        &tstps,
+                        ctx,
+                        core,
+                        cell,
+                        config,
+                        start + offset,
+                        x,
+                        y,
+                        record,
+                        tools,
+                    );
+                }
+            });
+        }
+        let ring = ring.as_ref();
         let mut blocks = Workspace::blocks(spins, screened, mixed);
         for_chunks_with(threads, &mut blocks, tools, |q0, chunk, tools| {
             for (offset, row) in chunk.iter_mut().enumerate() {
@@ -614,16 +1529,69 @@ impl Cross {
                     polarize(tstp, core, pairs, cell, 1, q, true, n1);
                 }
                 for tstp in tstps.clone() {
-                    // the two spin orderings of `P^{-s}_{-q} * U * P^s_{-q}`
-                    for (a, b, scaled, c, ws) in [
-                        (&**n1, &**n0, &mut **s0, &mut **f0, &mut tools.forward),
-                        (&**n0, &**n1, &mut **s1, &mut **f1, &mut tools.backward),
-                    ] {
-                        convolve_vertex(tstp, ctx, a, b, scaled, u, vertex, s, c, ws);
+                    // the two spin orderings of `P^{-s}_{-q} * V * P^s_{-q}`:
+                    // the on-site `U` alone, with bonds the bond vertex added
+                    match bonds {
+                        Some(bonds) => {
+                            let full = &bonds.full[q];
+                            convolve_matrix(tstp, ctx, n1, n0, s0, full, s, f0, &mut tools.forward);
+                            convolve_matrix(
+                                tstp,
+                                ctx,
+                                n0,
+                                n1,
+                                s1,
+                                full,
+                                s,
+                                f1,
+                                &mut tools.backward,
+                            );
+                        }
+                        None => {
+                            convolve_vertex(
+                                tstp,
+                                ctx,
+                                n1,
+                                n0,
+                                s0,
+                                u,
+                                vertex,
+                                s,
+                                f0,
+                                &mut tools.forward,
+                            );
+                            convolve_vertex(
+                                tstp,
+                                ctx,
+                                n0,
+                                n1,
+                                s1,
+                                u,
+                                vertex,
+                                s,
+                                f1,
+                                &mut tools.backward,
+                            );
+                        }
                     }
                     clear_step(tstp, mixed);
                     add_total(tstp, f0, couplings, q, mixed);
                     add_total(tstp, f1, couplings, q, mixed);
+                    // the two same-spin orderings, through the bonds alone
+                    if let Some(bonds) = bonds {
+                        let bare = &bonds.bare[q];
+                        convolve_matrix(tstp, ctx, n0, n0, s0, bare, s, f0, &mut tools.forward);
+                        convolve_matrix(tstp, ctx, n1, n1, s1, bare, s, f1, &mut tools.backward);
+                        add_total(tstp, f0, couplings, q, mixed);
+                        add_total(tstp, f1, couplings, q, mixed);
+                    }
+                    // the ring of the exchange term
+                    if let Some(ring) = ring {
+                        let base = q * ring.config.per_q;
+                        for record in &ring.lines[base..base + ring.config.per_q] {
+                            ring_add(tstp, record.lines(tstp), couplings, q, mixed);
+                        }
+                    }
                 }
             }
         });
@@ -651,10 +1619,12 @@ impl Cross {
             g: couplings,
             u,
             pairs,
+            bonds,
             workspace,
             sigma: stored,
             ..
         } = self;
+        let bonds = bonds.as_ref();
         let stored = stored.as_mut().expect("the cross self-energy is allocated");
         for tstp in tstps.clone() {
             for s in stored.iter_mut() {
@@ -668,6 +1638,9 @@ impl Cross {
             screened,
             tools,
             mixed,
+            cell,
+            exchange,
+            xtools,
             ..
         } = ws;
         let mut blocks = Workspace::blocks(spins, screened, mixed);
@@ -705,6 +1678,77 @@ impl Cross {
             }
         });
         drop(blocks);
+        // the brackets of the bond vertex `V (q, t)` of the two spins
+        if let Some(bonds) = bonds {
+            let mut rows = Workspace::bond_blocks(spins);
+            for_chunks_with(threads, &mut rows, tools, |q0, chunk, _| {
+                for (offset, row) in chunk.iter_mut().enumerate() {
+                    let q = q0 + offset;
+                    let [f0, k0, c0, f1, k1, c1] = &mut **row;
+                    for tstp in tstps.clone() {
+                        combine_bonds(tstp, &bonds.vertex, s, q, f0, k0, c0);
+                        combine_bonds(tstp, &bonds.vertex, s, q, f1, k1, c1);
+                    }
+                }
+            });
+            drop(rows);
+        }
+        // the exchange term: the lines of the convolutions of every pair
+        // of k points, `B_X * S_{- Q}` then `S_{Q'} * B_X'`
+        if let (Some(bonds), Some(exchange)) = (bonds, exchange.as_mut()) {
+            let view = core.cell_view(g, cell).as_slice();
+            let lines = &*screened;
+            let nk = core.nk();
+            let count = nk * nk;
+            for_chunks_with(
+                threads,
+                &mut exchange.forward[..],
+                xtools,
+                |start, chunk, tools| {
+                    for (offset, record) in chunk.iter_mut().enumerate() {
+                        let i = start + offset;
+                        let (spin, k1, k3) = (i / count, (i / nk) % nk, i % nk);
+                        let (f, r) = (&view[k1 * SPIN + spin], &view[k3 * SPIN + spin]);
+                        let line = lines.get(KPointIdx(core.difference(k1, k3)), 0);
+                        exchange_lines(
+                            &tstps,
+                            ctx,
+                            f,
+                            r,
+                            &bonds.pairs[0],
+                            line,
+                            true,
+                            tools,
+                            record,
+                        );
+                    }
+                },
+            );
+            for_chunks_with(
+                threads,
+                &mut exchange.backward[..],
+                xtools,
+                |start, chunk, tools| {
+                    for (offset, record) in chunk.iter_mut().enumerate() {
+                        let i = start + offset;
+                        let (spin, k1, k3) = (i / count, (i / nk) % nk, i % nk);
+                        let (f, r) = (&view[k1 * SPIN + spin], &view[k3 * SPIN + spin]);
+                        let line = lines.get(KPointIdx(core.difference(k1, k3)), 0);
+                        exchange_lines(
+                            &tstps,
+                            ctx,
+                            f,
+                            r,
+                            &bonds.pairs[0],
+                            line,
+                            false,
+                            tools,
+                            record,
+                        );
+                    }
+                },
+            );
+        }
         let cell = core.cell_view(g, &ws.cell);
         for tstp in tstps.clone() {
             for (spin_of, set) in ws.spins.iter().enumerate() {
@@ -715,8 +1759,36 @@ impl Cross {
                     pairs,
                     cell,
                     &set.combined,
+                    false,
                     spin_of,
                     stored,
+                );
+                if let Some(bonded) = set.bonded.as_ref() {
+                    contract(
+                        tstp, core, threads, pairs, cell, bonded, false, spin_of, stored,
+                    );
+                    contract(
+                        tstp, core, threads, pairs, cell, bonded, true, spin_of, stored,
+                    );
+                }
+            }
+            if let Some(exchange) = ws.exchange.as_ref() {
+                let vertex = &bonds
+                    .map(|bonds| &bonds.vertex)
+                    .expect("Cross: the exchange term goes with the bonds");
+                let view = cell.as_slice();
+                for_chunks_with(
+                    threads,
+                    stored.as_mut_slice(),
+                    xtools,
+                    |start, chunk, tools| {
+                        for (i, sb) in chunk.iter_mut().enumerate() {
+                            let (k, spin) = ((start + i) / SPIN, (start + i) % SPIN);
+                            contract_exchange(
+                                tstp, sb, k, spin, core, view, vertex, s, exchange, tools,
+                            );
+                        }
+                    },
                 );
             }
             core.restore_step(tstp, threads, stored);

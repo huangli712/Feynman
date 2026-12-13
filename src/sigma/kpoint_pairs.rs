@@ -80,7 +80,8 @@ use crate::sigma::kpoint_hf::{check_layout, instantaneous};
 use crate::sigma::kpoint_ladder::solve;
 
 use crate::sigma::channel_pair;
-use crate::sigma::ladder::{kernels, screen};
+use crate::sigma::kpoint_channel::Tagged;
+use crate::sigma::ladder::{kernels, screen, screen_with};
 
 /// The phase `exp(i k . e)` of the vector `k` along the exponent `e`.
 fn phase(k: &[f64], e: &[f64]) -> Complex {
@@ -301,6 +302,23 @@ impl Types {
     /// The number of types, the block size of the channel.
     fn len(&self) -> usize {
         self.types.len()
+    }
+
+    /// The on-site part of the rung per step record: the entries of the
+    /// on-site pair types alone, those of the bond types zero
+    /// (`docs/theory/channels.md`, section 3).
+    fn onsite_rung(&self, rung: &[DenseMat]) -> Vec<DenseMat> {
+        rung.iter()
+            .map(|r| {
+                let mut out = r.clone();
+                for (k, ty) in self.types.iter().enumerate() {
+                    if ty.bond.is_some() {
+                        out.set(k, k, Complex::ZERO);
+                    }
+                }
+                out
+            })
+            .collect()
     }
 
     /// The basis of the indices of a block of the types (V6e of the v4
@@ -567,6 +585,11 @@ struct Workspace {
     /// per k point (V23b of the v5 plan).
     screened: Vec<StepRecords>,
 
+    /// The lines of the step records of the tagged screened ladders
+    /// `W^{(L)}` and `W^{(R)}` per k point (`docs/theory/channels.md`,
+    /// section 3); empty for a run that does not resolve the channel.
+    tagged: [Vec<StepRecords>; 2],
+
     /// The bubble, the screened block of the step and the VIE2 workspace
     /// of the library, one of each per chunk of k points (V23b of the
     /// v5 plan).
@@ -598,11 +621,16 @@ struct Tools {
 
     /// The screened ladder `W = V T V` of the step.
     screened: ContourGreen,
+
+    /// The tagged screened ladders of the step, the rung replaced by its
+    /// on-site part at the left and at the right; with the channel
+    /// resolved alone.
+    tagged: Option<[ContourGreen; 2]>,
 }
 
 impl Workspace {
     /// The sets on a block contour of `m` pair types.
-    fn new(ctx: &SolverContext, core: &Core, m: usize) -> Workspace {
+    fn new(ctx: &SolverContext, core: &Core, m: usize, channel: bool) -> Workspace {
         let build = || {
             GreenSet::from_fn(
                 ctx.contour,
@@ -620,10 +648,15 @@ impl Workspace {
             ctx.contour.tmax(),
             ctx.contour.beta,
         );
-        let tools = || Tools {
+        let tools = |channel: bool| Tools {
             vie2: Vie2Workspace::new(ctx.order(), m, ctx.contour.ntau as usize),
             source: ContourGreen::new(&block, Sign::Bose, Complex::ZERO),
             screened: ContourGreen::new(&block, Sign::Bose, Complex::ZERO),
+            tagged: if channel {
+                Some([(); 2].map(|()| ContourGreen::new(&block, Sign::Bose, Complex::ZERO)))
+            } else {
+                None
+            },
         };
         Workspace {
             kernel: build(),
@@ -632,8 +665,17 @@ impl Workspace {
             screened: (0..core.nk())
                 .map(|_| StepRecords::new(ctx.order()))
                 .collect(),
+            tagged: [(); 2].map(|()| {
+                if channel {
+                    (0..core.nk())
+                        .map(|_| StepRecords::new(ctx.order()))
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            }),
             tools: (0..n_chunks(ctx.solver.threads, core.nk()))
-                .map(|_| tools())
+                .map(|_| tools(channel))
                 .collect(),
             contour: ctx.contour.clone(),
             blocks: OnceLock::new(),
@@ -676,6 +718,7 @@ impl Workspace {
         core: &Core,
         groups: &[Group],
         rung: &[DenseMat],
+        onsite: &[DenseMat],
         g: &GreenSet,
     ) -> Result<(), SolveError> {
         let Workspace {
@@ -683,12 +726,22 @@ impl Workspace {
             kernel_cc,
             solution,
             screened,
+            tagged,
             tools,
             cell,
             ..
         } = self;
         let cell = core.cell_view(g, cell);
         let threads = ctx.solver.threads;
+        // the tagged records of every k point: none for a run that does
+        // not resolve the channel
+        let resolved = !tagged[0].is_empty();
+        let [left, right] = tagged.each_mut();
+        let records: Vec<Option<(&mut StepRecords, &mut StepRecords)>> = if resolved {
+            left.iter_mut().zip(right.iter_mut()).map(Some).collect()
+        } else {
+            (0..core.nk()).map(|_| None).collect()
+        };
         // the three bosonic blocks and the lines of every k point
         let mut blocks: Vec<_> = kernel
             .as_mut_slice()
@@ -696,6 +749,7 @@ impl Workspace {
             .zip(kernel_cc.as_mut_slice())
             .zip(solution.as_mut_slice())
             .zip(screened.iter_mut())
+            .zip(records)
             .collect();
         let tol = ctx.solver.residual_tol;
         try_for_chunks_with(threads, &mut blocks, tools, |q0, chunk, tools| {
@@ -703,8 +757,9 @@ impl Workspace {
                 vie2,
                 source,
                 screened: w,
+                tagged: tagged_buf,
             } = tools;
-            for (offset, (((f, fcc), t), lines)) in chunk.iter_mut().enumerate() {
+            for (offset, ((((f, fcc), t), lines), tagged)) in chunk.iter_mut().enumerate() {
                 let q = q0 + offset;
                 for tstp in tstps.clone() {
                     bubble(tstp, core, groups, cell, source, q);
@@ -716,6 +771,15 @@ impl Workspace {
                 for tstp in tstps.clone() {
                     screen(tstp, t, rung, w);
                     lines.take(tstp, w);
+                    // the channel of the interaction energy: `U T V` and
+                    // `V T U`, the rung of the on-site pair types alone
+                    if let (Some((left, right)), Some(buf)) = (tagged.as_mut(), tagged_buf.as_mut())
+                    {
+                        screen_with(tstp, t, onsite, rung, &mut buf[0]);
+                        left.take(tstp, &buf[0]);
+                        screen_with(tstp, t, rung, onsite, &mut buf[1]);
+                        right.take(tstp, &buf[1]);
+                    }
                 }
             }
             Ok(())
@@ -812,6 +876,47 @@ fn close(
     });
 }
 
+/// The channel of the steps `tstps` (`docs/theory/channels.md`, section
+/// 5): the two tagged self-energies of each step from the tagged lines,
+/// the gauge of the solver restored, and the Hartree-Fock part, then the
+/// Galitskii terms; nothing for a run that does not resolve the channel.
+#[allow(clippy::too_many_arguments)]
+fn channel_of(
+    tagged: &mut Option<Box<Tagged>>,
+    channel: Channel,
+    closings: &[Vec<Group>; SPIN],
+    ctx: &SolverContext,
+    core: &Core,
+    ws: &Workspace,
+    tstps: RangeInclusive<i64>,
+    cell: &GreenSet,
+    g: &GreenSet,
+) {
+    let Some(tagged) = tagged.as_mut() else {
+        return;
+    };
+    let threads = ctx.solver.threads;
+    let lines = &ws.tagged;
+    for tstp in tstps.clone() {
+        tagged.tag(core, threads, tstp, |side, set| {
+            close(
+                tstp,
+                core,
+                threads,
+                channel,
+                closings,
+                cell,
+                set,
+                &lines[side],
+            )
+        });
+        tagged.write_hartree_fock(core, ctx, tstp, g);
+    }
+    for tstp in tstps {
+        tagged.add_correlation(ctx, core, tstp, g);
+    }
+}
+
 /// The T-matrix approximation of a channel in the pair basis in momentum
 /// space; `kpoint_tpp.rs` and `kpoint_tph.rs` wrap it for a lattice with
 /// non-local bonds.
@@ -847,6 +952,20 @@ pub(crate) struct PairLadder {
     /// `Sigma^HF` of the library steps `0..=nt`, then the Matsubara
     /// slot, per `(k, spin)`; recorded for the energy observables.
     sigma_h: Vec<Vec<DenseMat>>,
+
+    /// The on-site part of the rung per step record, the entries of the
+    /// on-site pair types alone, for the channel of the interaction
+    /// energy (`docs/theory/channels.md`, section 3).
+    onsite: Vec<DenseMat>,
+
+    /// Whether the run asked for the channel
+    /// (`SelfEnergy::resolve_channels`).
+    resolved: bool,
+
+    /// The tagged self-energies and `E_U`, boxed to keep the ladder
+    /// small; allocated at the first entry of a run that resolves the
+    /// channel.
+    tagged: Option<Box<Tagged>>,
 }
 
 impl PairLadder {
@@ -907,6 +1026,7 @@ impl PairLadder {
         let core = Core::new(lattice);
         let types = Types::new(lattice, channel);
         let rung = types.rungs(&core, nt, hstep);
+        let onsite = types.onsite_rung(&rung);
         PairLadder {
             core,
             channel,
@@ -917,11 +1037,27 @@ impl PairLadder {
             closings: closings(&types),
             types,
             workspace: None,
+            onsite,
+            resolved: false,
+            tagged: None,
             sigma_h: vec![
                 vec![DenseMat::zeros(lattice.n_site_orbitals()); SPIN * lattice.nk()];
                 nt as usize + 2
             ],
         }
+    }
+
+    /// Lets the ladder resolve the channel of the interaction energy
+    /// (`docs/theory/channels.md`) from now on: the trait method
+    /// `SelfEnergy::resolve_channels` of the approximation that wraps it.
+    pub(crate) fn resolve_channels(&mut self) {
+        self.resolved = true;
+    }
+
+    /// `E_U` of the library steps `0..=nt`, then the Matsubara slot, of a
+    /// run that resolves the channel; `None` otherwise.
+    pub(crate) fn hubbard_channel(&self) -> Option<&[f64]> {
+        self.tagged.as_deref().map(Tagged::energy)
     }
 
     /// The block of `Sigma^HF` of the k point `k` and the spin `spin`
@@ -935,7 +1071,8 @@ impl PairLadder {
     fn prepare(&mut self, ctx: &SolverContext, g: &GreenSet) {
         check_layout(&self.core, g, self.name);
         if self.workspace.is_none() {
-            self.workspace = Some(Workspace::new(ctx, &self.core, self.m));
+            self.tagged = self.resolved.then(|| Box::new(Tagged::new(ctx, g)));
+            self.workspace = Some(Workspace::new(ctx, &self.core, self.m, self.resolved));
         }
     }
 
@@ -958,8 +1095,11 @@ impl PairLadder {
             channel,
             m: _,
             rung,
+            onsite,
             bubbles,
             closings,
+            tagged,
+            resolved: _,
             workspace,
             sigma_h,
             ..
@@ -967,9 +1107,9 @@ impl PairLadder {
         let ws = workspace.as_mut().expect("the workspace is allocated");
         let threads = ctx.solver.threads;
         core.fill_cell_steps(tstps.clone(), threads, g, &mut ws.cell, ctx.contour);
-        ws.channels(tstps.clone(), stage, ctx, core, bubbles, rung, g)?;
+        ws.channels(tstps.clone(), stage, ctx, core, bubbles, rung, onsite, g)?;
         let cell = core.cell_view(g, &ws.cell);
-        for tstp in tstps {
+        for tstp in tstps.clone() {
             close(
                 tstp,
                 core,
@@ -983,6 +1123,7 @@ impl PairLadder {
             core.restore_step(tstp, threads, sigma);
             instantaneous(core, ctx, tstp, g, h_eff, sigma_h);
         }
+        channel_of(tagged, *channel, closings, ctx, core, ws, tstps, cell, g);
         Ok(())
     }
 

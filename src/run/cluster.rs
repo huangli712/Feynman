@@ -21,7 +21,7 @@ use crate::driver::{Diagnostics, LogEvent};
 use crate::greens::KPointIdx;
 use crate::run::RunError;
 use crate::run::RunReport;
-use crate::run::observables::ObservableInput;
+use crate::run::observables::{ObservableInput, asks_total_double_occupancy};
 
 use crate::observables::{
     bond_currents, drift, drift_from, energy, orbital_density, particle_number, spin_density,
@@ -78,6 +78,11 @@ pub(super) fn run(
             failure(&dir, &config.output, g0, &error, dt);
             return Err(error.into());
         }
+    }
+    // the total double occupancy of a model with bonds needs the
+    // interaction energy by channel (`docs/theory/channels.md`, section 5)
+    if cluster.has_v() && asks_total_double_occupancy(&config.observables.list) {
+        approx.solver().resolve_channels();
     }
     let statistics = match drive(
         &grid.ctx(&config.solver),
@@ -193,7 +198,14 @@ pub(super) fn run(
             phonons: None,
             a_field: &[],
             e_pot: &e_pot,
-            uniform_u: &|t| cluster.uniform_hubbard_u(t),
+            // with a bond the rows come from the channel of the interaction
+            // energy (`docs/theory/channels.md`, section 4)
+            uniform_u: &|t| {
+                approx
+                    .reference()
+                    .hubbard_channel()
+                    .map_or_else(|| cluster.uniform_hubbard_u(t), |_| cluster.uniform_u(t))
+            },
             phonon_field: &[],
             approximation: approx.reference(),
         },

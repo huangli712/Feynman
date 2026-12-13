@@ -122,8 +122,15 @@ impl TMatrixPH {
         let vertex = Vertex::new(cluster, nt, hstep);
         let basis = PairBasis::bonded(cluster, Channel::ParticleHole);
         let rung = rung_diagonal(vertex.blocks(), &basis);
+        // the channel of the interaction energy: the rung of the on-site
+        // pairs alone
+        let onsite = cluster.has_v().then(|| Vertex::onsite(cluster, nt, hstep));
+        let tagged = onsite
+            .as_ref()
+            .map_or_else(Vec::new, |v| rung_diagonal(v.blocks(), &basis));
         TMatrixPH {
-            core: LadderCore::from_steps(nt, "TPH", d, rung, HartreeFock::Density(vertex)),
+            core: LadderCore::from_steps(nt, "TPH", d, rung, HartreeFock::Density(vertex))
+                .with_channel(tagged, onsite),
             pair: Some(PairLists::new(&basis, d)),
             bubble_pairs: bubble_pairs(cluster.n_site_orbitals()),
             sigma_pairs: sigma_pairs(cluster.n_site_orbitals()),
@@ -218,6 +225,14 @@ impl SelfEnergy for TMatrixPH {
             TMatrixPH::closures(self.pair.as_ref(), &self.bubble_pairs, &self.sigma_pairs);
         self.core
             .write_step(ctx, tstp, g, sigma, h_eff, &bubble, SIGN, &self_energy)
+    }
+
+    fn resolve_channels(&mut self) {
+        self.core.resolve_channels();
+    }
+
+    fn hubbard_channel(&self) -> Option<&[f64]> {
+        self.core.hubbard_channel()
     }
 
     fn reset(&mut self) {}

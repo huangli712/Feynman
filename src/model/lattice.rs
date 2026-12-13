@@ -624,6 +624,15 @@ impl Lattice {
         (uniform && u0 != 0.0 && !self.has_v()).then_some(u0)
     }
 
+    /// The instantaneous on-site interaction when it is a uniform,
+    /// non-zero Hubbard `U`, with or without bonds: `Some(U(t))`,
+    /// otherwise `None` (the rule of the cluster, `Cluster::uniform_u`).
+    pub fn uniform_u(&self, t: f64) -> Option<f64> {
+        let u0 = self.u.first()?.value(t);
+        let uniform = self.u.iter().all(|c| c.value(t) == u0);
+        (uniform && u0 != 0.0).then_some(u0)
+    }
+
     /// The Peierls pulse.
     pub fn pulse(&self) -> Option<&Pulse> {
         self.pulse.as_ref()

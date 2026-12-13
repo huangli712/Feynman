@@ -35,9 +35,10 @@
 //! (`KPointMigdal`); the cross diagram vanishes at `U = 0` and at `g = 0`. A
 //! lattice with a non-local `V` term is taken by `2b+migdal` (the second
 //! Born part takes the bonds, the Migdal part has no `V`; V21 of the v5
-//! plan) and rejected for `2b+migdal+cross` by the configuration and by
-//! `with_cross` (the cross diagram leaves out the exchange term of a
-//! bond).
+//! plan); `2b+migdal+cross` takes a bond of a site-orbital to itself, with
+//! its exchange term and the ring of its polarization (`cross.rs`, V21b
+//! of the v5 plan), and refuses a bond between two site-orbitals (the
+//! configuration rejects it, `Cross::new` asserts it).
 //!
 
 use std::ops::RangeInclusive;
@@ -104,15 +105,13 @@ impl KPointHubbardHolstein {
         }
     }
 
-    /// The approximation with the cross diagram of the order `U g^2`
-    /// added to the Migdal part (`docs/theory/migdal.md`, section 4.1);
-    /// panics when the lattice carries a non-local bond, which the cross
-    /// diagram does not take (the configuration rejects it before).
+    /// The approximation with the cross diagram of the mixed order
+    /// `U g^2` added to the Migdal part (`docs/theory/migdal.md`, section
+    /// 4.1); with the non-local bonds of the lattice the whole mixed
+    /// order enters, the two-bubble term with the bond vertex, the
+    /// exchange term and the ring of the polarization (`docs/theory/migdal.md`,
+    /// section 4.2; V21b of the v5 plan).
     pub fn with_cross(model: &Holstein, nt: i64, hstep: f64) -> KPointHubbardHolstein {
-        assert!(
-            !model.lattice().has_v(),
-            "KPointHubbardHolstein::with_cross: the cross diagram takes the on-site U alone, no non-local V term"
-        );
         let mut hh = KPointHubbardHolstein::new(model, nt, hstep);
         hh.cross = Some(Cross::new(model, nt, hstep));
         hh
@@ -256,6 +255,19 @@ impl SelfEnergy for KPointHubbardHolstein {
         h_eff: &mut HamiltonianSet,
     ) -> Result<(), SolveError> {
         self.write(ctx, tstp..=tstp, Stage::Step, g, sigma, h_eff)
+    }
+
+    fn resolve_channels(&mut self) {
+        // the channel of the second Born part alone: the cross diagram
+        // carries a phonon-line term without an electronic vertex at the
+        // outer time (`docs/theory/channels.md`, section 4)
+        if self.cross.is_none() {
+            self.born.resolve_channels();
+        }
+    }
+
+    fn hubbard_channel(&self) -> Option<&[f64]> {
+        self.born.hubbard_channel()
     }
 
     fn reset(&mut self) {}

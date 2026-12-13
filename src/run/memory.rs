@@ -85,7 +85,7 @@
 //! | | `toa` | the objects of `2b` and 2 bosons `n` per truncated ladder; 3 bosons `n` per chunk of each (the rung, the truncated ladder and the screened ladder, V23b) and the lines of the step records of the latter; 2 sets, and one per object for a basis of several positions |
 //! | `holstein` | `migdal` | 5 bosons `1` per q point; the screened propagator as 1 boson `1` per chunk of q points and the lines of its step records per q point (V23b); one `Vie2Workspace` `1` per chunk of q points; 1 set, and one more for a basis of several positions |
 //! | `hubbard-holstein` | `2b+migdal` | the objects of `migdal` and of `2b`; 1 more set |
-//! | | `2b+migdal+cross` | 6 bosons `1` and 11 bosons `n`, the buffers and the lines of the second Born and the buffer and the step records of the screened propagator of `migdal` (V23b), the `Vie2Workspace` of `migdal`; 3 sets, and two more for a basis of several positions |
+//! | | `2b+migdal+cross` | 6 bosons `1` and 11 bosons `n`, the buffers and the lines of the second Born and the buffer and the step records of the screened propagator of `migdal` (V23b), the `Vie2Workspace` of `migdal`; 3 sets, and two more for a basis of several positions; with `V` bonds the step records of the exchange term and of the ring, 2 bosons `1` per bond term and spin, the scratch of their chunks and 2 bosons `n` (V21b) |
 //!
 //! Since V23 of the v5 plan the cell-periodic copy of the step of `G` (one
 //! set) is allocated for a basis of several positions alone: with
@@ -94,6 +94,15 @@
 //! per step record (not sets), the screened blocks of unequal spins of
 //! the bonded `2b` are not built, and the scaled Matsubara operand of the
 //! cross diagram holds its Matsubara component alone (not counted).
+//!
+//! Since V20b of the v5 plan a run that resolves the channel of the
+//! interaction energy (`docs/theory/channels.md`: a bond, the total
+//! double occupancy in the list, the main approximation alone) keeps
+//! nothing under `hf`, whose channel is its Hartree-Fock part; on a
+//! cluster table the pair of tagged self-energies and the pair of tagged
+//! screened interactions; on a lattice two sets with the layout of `G`,
+//! the buffers of the chunks and the lines of the tagged screened
+//! interactions (`channel_objects`).
 //!
 //! Since V23b of the v5 plan a bosonic set written and read within one
 //! step alone is a buffer of the chunks of the k points, and a set that
@@ -122,8 +131,10 @@ use kadanoffbaym::io::fmt_g17;
 
 use crate::config::{Config, Model, Solver};
 use crate::driver::n_chunks;
+use crate::greens::SPIN;
 use crate::model::{BareVertex, Cluster, Lattice};
 use crate::run::execute::{base, one_shot};
+use crate::run::observables::asks_total_double_occupancy;
 use crate::run::probe::{conserving, probe_steps};
 use crate::sigma::{KPointChannel, PairBasis, PairChannel, n_types};
 
@@ -464,6 +475,25 @@ fn lattice_objects(name: &str, lattice: &Lattice, grid: Grid, solver: &Solver) -
         buffers(stage, nk, 2, n);
         stage.payload += grid.lines(2 * nk, n);
     };
+    // with bonds the cross diagram takes its exchange term and its ring
+    // (V21b of the v5 plan): the step records of the forward and the
+    // backward composite bubble of every pair `(k1, k3)` of every spin
+    // and the three scratch contours of their chunks; the two half
+    // rings of every item `(q, spin, bond)`, their step records and the
+    // two convolutions of their chunks; the bonded set of every spin
+    let exchange = |stage: &mut Stage| {
+        let pairs = SPIN * nk * nk;
+        records(stage, 2 * pairs, 1);
+        buffers(stage, pairs, 3, n);
+        let per_q = SPIN * lattice.bonds().len();
+        boson(stage, 2 * per_q, 1);
+        records(stage, nk * per_q, 1);
+        // the vectors of these records: `k + 3` records of four lines
+        // each, their headers and the rounding of the allocator
+        stage.payload += (2 * pairs + nk * per_q) as f64 * (k + 3) as f64 * 4.0 * 48.0;
+        buffers(stage, nk * per_q, 2, 1);
+        boson(stage, 2, n);
+    };
     let gw = |stage: &mut Stage| {
         boson(stage, 3, 2 * n);
         // the polarization and the screened interaction (V23b of the v5
@@ -558,10 +588,84 @@ fn lattice_objects(name: &str, lattice: &Lattice, grid: Grid, solver: &Solver) -
             // the scratch of the Migdal self-energy, the second Born part
             // and the cross self-energy; the copies of a split basis
             copy(&mut stage, 3 + 2 * split);
+            if lattice.has_v() {
+                exchange(&mut stage);
+            }
         }
         _ => return None,
     }
     Some(stage)
+}
+
+/// The two-time objects of the channel of the interaction energy
+/// (`docs/theory/channels.md`, section 5) of the approximation `name` for
+/// a run that resolves it: `hf` keeps its Hartree-Fock part alone. On a
+/// cluster table the approximation keeps the pair of tagged self-energies
+/// and the pair of tagged screened interactions, `m x m` with `m` the
+/// size of its channel vertex: the spin-orbitals under `2b` and `gw`, the
+/// pairs of the basis under the ladders. On a lattice the tagged
+/// self-energies are two sets with the layout of `G` (`copy`), the tagged
+/// screened interactions are buffers of the chunks of the k points, and
+/// their lines are kept per k point and spin: the lines of one step under
+/// `2b`, the step records under `gw`; under the ladders of the pair basis
+/// two step records per k point.
+fn channel_objects(table: &Table, name: &str, grid: Grid, solver: &Solver, copy: f64) -> f64 {
+    let (threads, k) = (solver.threads, solver.order);
+    // a bosonic set written and read within one step alone: a buffer per
+    // chunk of the k points (V23b of the v5 plan)
+    let buffers =
+        |nk: usize, count: usize, size: usize| grid.contours(count * n_chunks(threads, nk), size);
+    match table {
+        Table::Cluster(cluster, _) if name != "hf" => {
+            let m = match name {
+                "tpp" => PairBasis::bonded(cluster, PairChannel::ParticleParticle)
+                    .pairs()
+                    .len(),
+                "tph" => PairBasis::bonded(cluster, PairChannel::ParticleHole)
+                    .pairs()
+                    .len(),
+                _ => cluster.n_spin_orbitals(),
+            };
+            2.0 * copy + 2.0 * grid.contours(1, m)
+        }
+        Table::Lattice(lattice) if name != "hf" => {
+            let (n, nk) = (lattice.n_site_orbitals(), lattice.nk());
+            // the lines of the tagged screened interactions, the size of
+            // their blocks, and their number per chunk of k points
+            let (lines, size, per_chunk) = match name {
+                "2b" | "2b+migdal" => (grid.lines(2 * SPIN * nk, n), n, 2 * SPIN),
+                "gw" => (grid.records(2 * SPIN * nk, n, k), n, 2 * SPIN),
+                "tpp" | "tph" => {
+                    let channel = if name == "tpp" {
+                        KPointChannel::Pair
+                    } else {
+                        KPointChannel::Hole
+                    };
+                    let m = n_types(lattice, channel);
+                    (grid.records(2 * nk, m, k), m, 2)
+                }
+                // no other name of a lattice table resolves the channel
+                _ => return 0.0,
+            };
+            2.0 * copy + lines + buffers(nk, per_chunk, size)
+        }
+        _ => 0.0,
+    }
+}
+
+/// Whether the run resolves the interaction energy by channel
+/// (`docs/theory/channels.md`, section 5): the model has a bond, the list
+/// of observables asks for the total double occupancy and the
+/// approximation carries the channel (the Hubbard-Holstein table without
+/// the cross diagram).
+fn channel(config: &Config, table: &Table) -> bool {
+    let bonded = match table {
+        Table::Cluster(cluster, kanamori) => !*kanamori && cluster.has_v(),
+        Table::Lattice(lattice) => lattice.has_v(),
+    };
+    bonded
+        && asks_total_double_occupancy(&config.observables.list)
+        && config.approximation() != "2b+migdal+cross"
 }
 
 /// The peak memory of the run of `config`: `None` for a configuration
@@ -578,8 +682,16 @@ pub fn estimate(config: &Config) -> Option<MemoryEstimate> {
     let name = config.approximation();
     let main = table.objects(name, full, solver)?;
     // the main solve, or the evaluation of the one-shot mode
+    // the channel of the interaction energy of the main approximation
+    // alone (`docs/theory/channels.md`, section 5): the base point of the
+    // one-shot mode does not resolve it
+    let tagged = if channel(config, &table) {
+        channel_objects(&table, name, full, solver, copy)
+    } else {
+        0.0
+    };
     let mut peak = Stage {
-        payload: 3.0 * copy + main.payload,
+        payload: 3.0 * copy + main.payload + tagged,
         workspaces: main.workspaces + dyson,
     };
     if one_shot(config) {
@@ -835,6 +947,22 @@ mod tests {
             objects("2b+migdal"),
             with(stage(6.25, 2, VIE2), 2.0 * lines8 + records4)
         );
+        // `2b+migdal+cross` adds the exchange term and the ring of the
+        // cross diagram (V21b of the v5 plan): the step records of the
+        // forward and the backward composite bubble of the `32` pairs
+        // (`64`) and of the `8` items of the ring, the two half rings of
+        // the items, the vectors of the records, the scratch of their
+        // chunks (one each) and the bonded set of every spin
+        assert_eq!(
+            objects("2b+migdal+cross"),
+            with(
+                with(
+                    stage(17.75, 3, VIE2),
+                    GRID.records(72, 1, solver.order) + 29.0 * SCALAR + 96_768.0,
+                ),
+                lines8 + records4,
+            )
+        );
         // a basis of two positions keeps the cell-periodic copy: one set
         // per approximation that reads it (V23 of the v5 plan); a set is
         // eight scalar contours per k point there (two spin blocks of
@@ -1078,6 +1206,93 @@ mod tests {
             cluster_objects(false, "migdal", &cluster, GRID, &solver),
             None
         );
+    }
+
+    /// The channel of the interaction energy (`docs/theory/channels.md`):
+    /// a run with a bond that asks for the total double occupancy keeps
+    /// the tagged self-energies and the tagged screened interactions, four
+    /// contours of the dimer under `2b` on a cluster table, and nothing
+    /// under `hf`, whose channel is its Hartree-Fock part alone; the same
+    /// table without the observable, and the table without the bond, keep
+    /// none.
+    #[test]
+    fn l7_channel_adds_the_tagged_sets() {
+        let bonded = |name: &str| {
+            dimer_table(name).replacen(
+                "mu = 1.0\n",
+                "v = [{ i = 0, j = 1, v = 0.5 }]\nmu = 1.0\n",
+                1,
+            )
+        };
+        let observable = "[observables]\nlist = [\"double_occupancy_total\"]\n";
+        let with = |table: &str| {
+            estimate(&config(Model::Cluster, table, ""))
+                .unwrap()
+                .payload
+        };
+        // one contour of the dimer: a block `4 x 4`
+        let set = GRID.contours(1, 4);
+        let extra = with(&format!("{}{observable}", bonded("2b"))) - with(&bonded("2b"));
+        assert!(
+            (extra - 4.0 * set).abs() <= 1e-6 * set,
+            "the tagged self-energies and the tagged screened interactions: {extra} against {}",
+            4.0 * set
+        );
+        assert_eq!(
+            with(&format!("{}{observable}", bonded("hf"))),
+            with(&bonded("hf"))
+        );
+        assert_eq!(
+            with(&format!("{}{observable}", dimer_table("2b"))),
+            with(&dimer_table("2b"))
+        );
+    }
+
+    /// The channel of the interaction energy on a lattice
+    /// (`channel_objects`): the ring of four cells with a bond keeps
+    /// nothing under `hf`; two sets, the lines of two steps per k point
+    /// and spin and two buffers per spin under `2b`; the step records in
+    /// place of the lines under `gw`; the step records of two per k point
+    /// and two buffers of the pair types under the ladders.
+    #[test]
+    fn l8_channel_objects_on_a_lattice() {
+        let (solver, lattice) = (solver(), ring(4, true));
+        let table = Table::Lattice(lattice.clone());
+        let (nk, order) = (lattice.nk(), solver.order);
+        let copy = GRID.contours(2 * nk, 1);
+        let pairs = n_types(&lattice, KPointChannel::Pair);
+        let holes = n_types(&lattice, KPointChannel::Hole);
+        let buffers = |count: usize| count as f64 * SCALAR;
+        let sets = 2.0 * copy;
+        for (name, expected) in [
+            ("hf", 0.0),
+            (
+                "2b",
+                sets + GRID.lines(2 * SPIN * nk, 1) + buffers(2 * SPIN),
+            ),
+            (
+                "2b+migdal",
+                sets + GRID.lines(2 * SPIN * nk, 1) + buffers(2 * SPIN),
+            ),
+            (
+                "gw",
+                sets + GRID.records(2 * SPIN * nk, 1, order) + buffers(2 * SPIN),
+            ),
+            (
+                "tpp",
+                sets + GRID.records(2 * nk, pairs, order) + buffers(2 * pairs * pairs),
+            ),
+            (
+                "tph",
+                sets + GRID.records(2 * nk, holes, order) + buffers(2 * holes * holes),
+            ),
+        ] {
+            assert_eq!(
+                channel_objects(&table, name, GRID, &solver, copy),
+                expected,
+                "{name}"
+            );
+        }
     }
 
     #[test]

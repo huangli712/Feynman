@@ -766,20 +766,22 @@ fn check_observables(
             );
             continue;
         }
-        // the total double occupancy is the potential energy over the
-        // on-site `U` alone: a bond of the Hubbard-Holstein table makes it
-        // undefined (V21 of the v5 plan lets `2b+migdal` take bonds; the
-        // run would write no file)
+        // the total double occupancy of the Hubbard-Holstein table with a
+        // bond: the potential energy of its second Born part carries the
+        // channel of the interaction energy (`docs/theory/channels.md`,
+        // section 4); the cross diagram adds a phonon-line term without
+        // an electronic vertex at the outer time, and its channel is not
+        // resolved
         if model == Model::HubbardHolstein
             && spec.kind == crate::config::observables::ObservableKind::DoubleOccupancyTotal
             && lattice
                 .or(holstein.map(|h| &h.lattice))
-                .is_some_and(|l| !l.v.is_empty())
+                .is_some_and(|l| !l.v.is_empty() && l.approximation == "2b+migdal+cross")
         {
             report(
                 format!("observables.list.{n}"),
                 line_of("list"),
-                "not defined with a non-local V term: the total double occupancy is the potential energy over the on-site U alone".to_string(),
+                "not available with a non-local V term for 2b+migdal+cross: the Hubbard channel of the cross diagram is not resolved (docs/theory/channels.md, section 4)".to_string(),
                 diags,
             );
             continue;
@@ -1310,11 +1312,6 @@ fn check_approximation(
     let Some(spec) = holstein else {
         return;
     };
-    // the `V` bonds of the lattice table of the phonon models
-    let has_v = |spec: &LatticeSpec| {
-        spec.lattice()
-            .map_or(!spec.v.is_empty(), |lattice| lattice.has_v())
-    };
     // a coupling is non-zero when its base value or the value after its drive is
     let driven = |base: f64, target: Target| {
         base != 0.0
@@ -1350,13 +1347,18 @@ fn check_approximation(
             );
         }
     }
+    // the exchange term and the ring of the cross diagram take a bond of a
+    // site-orbital to itself alone (V21b of the v5 plan)
     if model == Model::HubbardHolstein
-        && has_v(&spec.lattice)
         && spec.lattice.approximation == "2b+migdal+cross"
+        && let Some(term) = spec.lattice.v.iter().find(|term| term.a != term.b)
     {
         report(
             "v",
-            "approximation \"2b+migdal+cross\" takes the on-site U alone: the cross diagram leaves out the exchange term of a non-local V term (2b+migdal takes it)".to_string(),
+            format!(
+                "approximation \"2b+migdal+cross\" takes a bond of a site-orbital to itself alone: the bond of the site-orbitals {} and {} joins two site-orbitals (2b+migdal takes it)",
+                term.a, term.b
+            ),
             diags,
         );
     }
@@ -2489,8 +2491,9 @@ mod tests {
             let config = resolve_as(&cluster_text(approx, pair_bond), Model::Cluster).unwrap();
             assert_eq!(config.approximation(), approx);
         }
-        // `2b+migdal` takes the bonds, `2b+migdal+cross` does not (V21 of
-        // the v5 plan: the cross diagram leaves out their exchange term)
+        // `2b+migdal` and `2b+migdal+cross` take the bond of a site-orbital
+        // to itself (V21 and V21b of the v5 plan); `2b+migdal+cross` alone
+        // refuses a bond between two site-orbitals
         let text =
             format!("[hubbard-holstein]\nnk = [2]\nu = [1.0]\n{bond}g = 0.3\n{SOLVER_TABLE}");
         let config = resolve_as(&text, Model::HubbardHolstein).unwrap();
@@ -2498,24 +2501,46 @@ mod tests {
         let text = format!(
             "[hubbard-holstein]\napproximation = \"2b+migdal+cross\"\nnk = [2]\nu = [1.0]\n{bond}g = 0.3\n{SOLVER_TABLE}"
         );
+        let config = resolve_as(&text, Model::HubbardHolstein).unwrap();
+        assert_eq!(config.approximation(), "2b+migdal+cross");
+        let between = "v = [{ oi = 0, oj = 1, r = [0], v = 0.5 }]\n";
+        let text = format!(
+            "[hubbard-holstein]\napproximation = \"2b+migdal+cross\"\nnk = [2]\norbitals = 2\nu = [1.0, 1.0]\n{between}g = 0.3\n{SOLVER_TABLE}"
+        );
         let diags = resolve_as(&text, Model::HubbardHolstein).unwrap_err();
         assert_eq!(diags.len(), 1, "{diags:?}");
         assert!(
             diags[0].path == "hubbard-holstein.v"
-                && diags[0].line == Some(5)
+                && diags[0].line == Some(6)
                 && diags[0].message.contains("2b+migdal+cross")
-                && diags[0].message.contains("exchange term"),
+                && diags[0].message.contains("joins two site-orbitals"),
             "{diags:?}"
         );
-        // with a bond the total double occupancy is not defined: the run
-        // would write no file (V21 of the v5 plan)
+        let text = format!(
+            "[hubbard-holstein]\nnk = [2]\norbitals = 2\nu = [1.0, 1.0]\n{between}g = 0.3\n{SOLVER_TABLE}"
+        );
+        assert_eq!(
+            resolve_as(&text, Model::HubbardHolstein)
+                .unwrap()
+                .approximation(),
+            "2b+migdal"
+        );
+        // with a bond the total double occupancy comes from the channel of
+        // the second Born part (V20b of the v5 plan): admitted for
+        // `2b+migdal`, refused for `2b+migdal+cross`, whose cross diagram
+        // has no channel resolved
         let text = format!(
             "[hubbard-holstein]\nnk = [2]\nu = [1.0]\n{bond}g = 0.3\n[observables]\nlist = [\"double_occupancy_total\"]\n{SOLVER_TABLE}"
+        );
+        resolve_as(&text, Model::HubbardHolstein).unwrap();
+        let text = format!(
+            "[hubbard-holstein]\nnk = [2]\nu = [1.0]\n{bond}g = 0.3\napproximation = \"2b+migdal+cross\"\n[observables]\nlist = [\"double_occupancy_total\"]\n{SOLVER_TABLE}"
         );
         let diags = resolve_as(&text, Model::HubbardHolstein).unwrap_err();
         assert!(
             diags.iter().any(|d| d.path == "observables.list.0"
-                && d.message.contains("not defined with a non-local V term")),
+                && d.message
+                    .contains("not available with a non-local V term for 2b+migdal+cross")),
             "{diags:?}"
         );
         let text = format!("[holstein]\nnk = [2]\nu = [1.0]\ng = 0.3\n{SOLVER_TABLE}");

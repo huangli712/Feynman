@@ -48,7 +48,7 @@ pub fn double_occupancy(rho: &DenseMat, i: usize) -> f64 {
 /// The total double occupancy of a correlated trajectory,
 /// `sum_i < n_{i up} n_{i down} > = E_U / U`, from the interaction energy
 /// `e_u` of the Hubbard channel and the uniform instantaneous `U`
-/// (`Cluster::uniform_hubbard_u`); `None` when `U = 0`, when the double
+/// (`Cluster::uniform_u`, `Lattice::uniform_u`); `None` when `U = 0`, when the double
 /// occupancy is not available from the energy.
 pub fn double_occupancy_total(e_u: f64, u: f64) -> Option<f64> {
     if u == 0.0 { None } else { Some(e_u / u) }

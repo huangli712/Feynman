@@ -62,8 +62,15 @@ impl GW {
             !cluster.has_kanamori(),
             "GW: the cluster carries a Kanamori U' or J; its GW channel is KanamoriGW (docs/theory/kanamori.md, section 6)"
         );
+        // the channel of the interaction energy: the on-site part of the
+        // vertex of a cluster with a bond
+        let onsite = cluster.has_v().then(|| Vertex::onsite(cluster, nt, hstep));
+        let tagged = onsite
+            .as_ref()
+            .map_or_else(Vec::new, |v| v.blocks().to_vec());
         GW {
-            core: LadderCore::from_vertex(cluster, nt, "GW", Vertex::new(cluster, nt, hstep)),
+            core: LadderCore::from_vertex(cluster, nt, "GW", Vertex::new(cluster, nt, hstep))
+                .with_channel(tagged, onsite),
             pairs: polarization_pairs(cluster.n_spin_orbitals()),
         }
     }
@@ -142,6 +149,14 @@ impl SelfEnergy for GW {
         };
         self.core
             .write_step(ctx, tstp, g, sigma, h_eff, &bubble, SIGN, &self_energy)
+    }
+
+    fn resolve_channels(&mut self) {
+        self.core.resolve_channels();
+    }
+
+    fn hubbard_channel(&self) -> Option<&[f64]> {
+        self.core.hubbard_channel()
     }
 
     fn reset(&mut self) {}

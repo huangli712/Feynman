@@ -85,6 +85,7 @@ use crate::driver::Vie2Failure;
 use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
 use crate::kernels::{Pair, StepRecords};
 use crate::model::{Coupling, Lattice};
+use crate::sigma::kpoint_channel::Tagged;
 use crate::sigma::kpoint_hf::Core;
 use crate::sigma::{AuxBasis, AuxChannel, AuxQuantity, Auxiliary, SelfEnergy, SolveError};
 
@@ -130,6 +131,12 @@ struct Workspace {
     /// v5 plan).
     w: Vec<StepRecords>,
 
+    /// The lines of the step of the tagged screened interactions
+    /// `W^{(L), sigma sigma}` and `W^{(R), sigma sigma}` per `(q, spin)`
+    /// (`docs/theory/channels.md`, section 3); empty for a run that does
+    /// not resolve the channel.
+    tagged: [Vec<StepRecords>; 2],
+
     /// The polarization, the screened blocks and the VIE2 workspace of the
     /// library, one of each per chunk of k points (V23b of the v5 plan).
     tools: Vec<Tools>,
@@ -165,11 +172,16 @@ struct Tools {
 
     /// The screened interaction of the step, per spin.
     w: [ContourGreen; SPIN],
+
+    /// The tagged screened interactions of the step, the vertex replaced
+    /// by its on-site part at the left and at the right; with the channel
+    /// resolved alone.
+    tagged: Option<[[ContourGreen; SPIN]; 2]>,
 }
 
 impl Workspace {
     /// The sets on a block contour of the lattice.
-    fn new(ctx: &SolverContext, core: &Core) -> Workspace {
+    fn new(ctx: &SolverContext, core: &Core, channel: bool) -> Workspace {
         let n = core.lattice().n_site_orbitals();
         let stacked = || {
             GreenSet::from_fn(
@@ -192,10 +204,15 @@ impl Workspace {
             )
         };
         let (spin, block) = (contour(n), contour(SPIN * n));
-        let tools = || Tools {
+        let tagged = |spin: &Contour| {
+            [(); 2]
+                .map(|()| [(); SPIN].map(|()| ContourGreen::new(spin, Sign::Bose, Complex::ZERO)))
+        };
+        let tools = |channel: bool| Tools {
             vie2: Vie2Workspace::new(ctx.order(), SPIN * n, ctx.contour.ntau as usize),
             p: ContourGreen::new(&block, Sign::Bose, Complex::ZERO),
             w: [(); SPIN].map(|()| ContourGreen::new(&spin, Sign::Bose, Complex::ZERO)),
+            tagged: if channel { Some(tagged(&spin)) } else { None },
         };
         Workspace {
             f: stacked(),
@@ -204,8 +221,17 @@ impl Workspace {
             w: (0..SPIN * core.nk())
                 .map(|_| StepRecords::new(ctx.order()))
                 .collect(),
+            tagged: [(); 2].map(|()| {
+                if channel {
+                    (0..SPIN * core.nk())
+                        .map(|_| StepRecords::new(ctx.order()))
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            }),
             tools: (0..n_chunks(ctx.solver.threads, core.nk()))
-                .map(|_| tools())
+                .map(|_| tools(channel))
                 .collect(),
             contour: ctx.contour.clone(),
             spins: OnceLock::new(),
@@ -280,6 +306,7 @@ impl Workspace {
         core: &Core,
         pairs: &[Vec<Pair>],
         vertex: &[Vec<DenseMat>],
+        onsite: &[DenseMat],
         g: &GreenSet,
     ) -> Result<(), SolveError> {
         let Workspace {
@@ -287,12 +314,25 @@ impl Workspace {
             fcc,
             chi,
             w,
+            tagged,
             tools,
             cell,
             ..
         } = self;
         let cell = core.cell_view(g, cell);
         let threads = ctx.solver.threads;
+        // the tagged records of every k point: none for a run that does
+        // not resolve the channel
+        let resolved = !tagged[0].is_empty();
+        let records: Vec<Option<(&mut [StepRecords], &mut [StepRecords])>> = if resolved {
+            let [left, right] = tagged.each_mut();
+            left.chunks_mut(SPIN)
+                .zip(right.chunks_mut(SPIN))
+                .map(Some)
+                .collect()
+        } else {
+            (0..core.nk()).map(|_| None).collect()
+        };
         // the three bosonic blocks of every k point, k point by k point
         let mut blocks: Vec<Blocks> = f
             .as_mut_slice()
@@ -300,14 +340,32 @@ impl Workspace {
             .zip(fcc.as_mut_slice())
             .zip(chi.as_mut_slice())
             .zip(w.chunks_mut(SPIN))
-            .map(|(((f, fcc), chi), w)| Blocks { f, fcc, chi, w })
+            .zip(records)
+            .map(|((((f, fcc), chi), w), tagged)| Blocks {
+                f,
+                fcc,
+                chi,
+                w,
+                tagged,
+            })
             .collect();
         let tol = ctx.solver.residual_tol;
         try_for_chunks_with(threads, &mut blocks, tools, |q0, chunk, tools| {
-            let Tools { vie2, p, w: buf } = tools;
+            let Tools {
+                vie2,
+                p,
+                w: buf,
+                tagged: tagged_buf,
+            } = tools;
             for (offset, b) in chunk.iter_mut().enumerate() {
                 let q = q0 + offset;
-                let Blocks { f, fcc, chi, w } = &mut *b;
+                let Blocks {
+                    f,
+                    fcc,
+                    chi,
+                    w,
+                    tagged,
+                } = &mut *b;
                 for tstp in tstps.clone() {
                     self_polarize(tstp, core, pairs, cell, p, q);
                     kernels(tstp, p, &vertex[q], -1.0, f, fcc);
@@ -320,11 +378,59 @@ impl Workspace {
                     for (lines, g) in w.iter_mut().zip(buf.iter()) {
                         lines.take(tstp, g);
                     }
+                    // the channel of the interaction energy:
+                    // `cal{U} chi cal{V}` and `cal{V} chi cal{U}`
+                    if let (Some((left, right)), Some(buf)) = (tagged.as_mut(), tagged_buf.as_mut())
+                    {
+                        let vq: &[DenseMat] = &vertex[q];
+                        for (side, lines) in [&mut **left, &mut **right].into_iter().enumerate() {
+                            let (a, b) = if side == 0 {
+                                (onsite, vq)
+                            } else {
+                                (vq, onsite)
+                            };
+                            screen_with(tstp, chi, a, b, &mut buf[side]);
+                            for (lines, g) in lines.iter_mut().zip(buf[side].iter()) {
+                                lines.take(tstp, g);
+                            }
+                        }
+                    }
                 }
             }
             Ok(())
         })?;
         Ok(())
+    }
+}
+
+/// The channel of the steps `tstps` (`docs/theory/channels.md`, section
+/// 5): the two tagged self-energies of each step from the tagged lines,
+/// the gauge of the solver restored, and the Hartree-Fock part, then the
+/// Galitskii terms; nothing for a run that does not resolve the channel.
+#[allow(clippy::too_many_arguments)]
+fn channel_of(
+    channel: &mut Option<Tagged>,
+    contraction: &[Pair],
+    ctx: &SolverContext,
+    core: &Core,
+    ws: &Workspace,
+    tstps: RangeInclusive<i64>,
+    cell: &GreenSet,
+    g: &GreenSet,
+) {
+    let Some(tagged) = channel.as_mut() else {
+        return;
+    };
+    let threads = ctx.solver.threads;
+    let lines = &ws.tagged;
+    for tstp in tstps.clone() {
+        tagged.tag(core, threads, tstp, |side, set| {
+            contract(tstp, core, threads, contraction, cell, set, &lines[side])
+        });
+        tagged.write_hartree_fock(core, ctx, tstp, g);
+    }
+    for tstp in tstps {
+        tagged.add_correlation(ctx, core, tstp, g);
     }
 }
 
@@ -341,6 +447,10 @@ struct Blocks<'a> {
 
     /// `W^{sigma sigma}`, per spin.
     w: &'a mut [StepRecords],
+
+    /// The tagged records of the k point, the left and the right;
+    /// `None` for a run that does not resolve the channel.
+    tagged: Option<(&'a mut [StepRecords], &'a mut [StepRecords])>,
 }
 
 /// The GW approximation of the lattice in momentum space.
@@ -366,6 +476,19 @@ pub struct KPointGW {
     /// `Sigma^HF` of the library steps `0..=nt`, then the Matsubara
     /// slot, per `(k, spin)`; recorded for the energy observables.
     sigma_h: Vec<Vec<DenseMat>>,
+
+    /// The on-site part `cal{U}` of the vertex of every step record, for
+    /// the channel of the interaction energy (`docs/theory/channels.md`);
+    /// `None` without a bond.
+    onsite: Option<Vec<DenseMat>>,
+
+    /// Whether the run asked for the channel
+    /// (`SelfEnergy::resolve_channels`).
+    resolved: bool,
+
+    /// The tagged self-energies and `E_U`; allocated at the first entry
+    /// of a run that resolves the channel.
+    channel: Option<Tagged>,
 }
 
 impl KPointGW {
@@ -399,6 +522,23 @@ impl KPointGW {
             }
             vertex.push(vq);
         }
+        // the on-site part of the vertex for the channel of the
+        // interaction energy: no bond term
+        let onsite = lattice.has_v().then(|| {
+            let zero = DenseMat::zeros(s);
+            steps
+                .map(|tstp| {
+                    let u_at = |a: usize| {
+                        if tstp == MATSUBARA {
+                            lattice.u_initial(a)
+                        } else {
+                            lattice.u_at(a, tstp as f64 * hstep)
+                        }
+                    };
+                    stacked_vertex(&zero, u_at, s)
+                })
+                .collect()
+        });
         // elementwise in the orbital indices: `Sigma = i G W` of the
         // cluster GW is elementwise in the sites
         let polarization = (0..SPIN)
@@ -436,6 +576,9 @@ impl KPointGW {
             workspace: None,
             polarization,
             contraction,
+            onsite,
+            resolved: false,
+            channel: None,
             sigma_h: vec![vec![DenseMat::zeros(s); SPIN * lattice.nk()]; nt as usize + 2],
         }
     }
@@ -457,7 +600,9 @@ impl KPointGW {
     fn prepare(&mut self, ctx: &SolverContext, g: &GreenSet) {
         check_layout(&self.core, g, "KPointGW");
         if self.workspace.is_none() {
-            self.workspace = Some(Workspace::new(ctx, &self.core));
+            let channel = self.resolved && self.onsite.is_some();
+            self.channel = channel.then(|| Tagged::new(ctx, g));
+            self.workspace = Some(Workspace::new(ctx, &self.core, channel));
         }
     }
 
@@ -473,9 +618,12 @@ impl KPointGW {
         let KPointGW {
             core,
             vertex,
+            onsite,
             workspace,
             polarization,
             contraction,
+            channel,
+            resolved: _,
             sigma_h,
         } = self;
         let ws = workspace.as_mut().expect("the workspace is allocated");
@@ -488,12 +636,23 @@ impl KPointGW {
             core,
             polarization,
             vertex.as_slice(),
+            onsite.as_deref().unwrap_or(&[]),
             g,
         )?;
         let cell = core.cell_view(g, &ws.cell);
         contract(MATSUBARA, core, threads, contraction, cell, sigma, &ws.w);
         core.restore_step(MATSUBARA, threads, sigma);
         instantaneous(core, ctx, MATSUBARA, g, h_eff, sigma_h);
+        channel_of(
+            channel,
+            contraction,
+            ctx,
+            core,
+            ws,
+            MATSUBARA..=MATSUBARA,
+            cell,
+            g,
+        );
         Ok(())
     }
 
@@ -510,9 +669,12 @@ impl KPointGW {
         let KPointGW {
             core,
             vertex,
+            onsite,
             workspace,
             polarization,
             contraction,
+            channel,
+            resolved: _,
             sigma_h,
         } = self;
         let ws = workspace.as_mut().expect("the workspace is allocated");
@@ -525,6 +687,7 @@ impl KPointGW {
             core,
             polarization,
             vertex.as_slice(),
+            onsite.as_deref().unwrap_or(&[]),
             g,
         )?;
         let cell = core.cell_view(g, &ws.cell);
@@ -533,6 +696,7 @@ impl KPointGW {
             core.restore_step(tstp, threads, sigma);
             instantaneous(core, ctx, tstp, g, h_eff, sigma_h);
         }
+        channel_of(channel, contraction, ctx, core, ws, 0..=k, cell, g);
         Ok(())
     }
 
@@ -549,9 +713,12 @@ impl KPointGW {
         let KPointGW {
             core,
             vertex,
+            onsite,
             workspace,
             polarization,
             contraction,
+            channel,
+            resolved: _,
             sigma_h,
         } = self;
         let ws = workspace.as_mut().expect("the workspace is allocated");
@@ -564,12 +731,14 @@ impl KPointGW {
             core,
             polarization,
             vertex.as_slice(),
+            onsite.as_deref().unwrap_or(&[]),
             g,
         )?;
         let cell = core.cell_view(g, &ws.cell);
         contract(tstp, core, threads, contraction, cell, sigma, &ws.w);
         core.restore_step(tstp, threads, sigma);
         instantaneous(core, ctx, tstp, g, h_eff, sigma_h);
+        channel_of(channel, contraction, ctx, core, ws, tstp..=tstp, cell, g);
         Ok(())
     }
 }
@@ -652,6 +821,14 @@ impl SelfEnergy for KPointGW {
         self.step_entry(ctx, tstp, g, sigma, h_eff)
     }
 
+    fn resolve_channels(&mut self) {
+        self.resolved = self.onsite.is_some();
+    }
+
+    fn hubbard_channel(&self) -> Option<&[f64]> {
+        self.channel.as_ref().map(Tagged::energy)
+    }
+
     fn reset(&mut self) {}
 }
 
@@ -711,20 +888,35 @@ fn solve(
     }
 }
 
-/// Screens the solution of the step, `W = cal{V} chi cal{V}` of the step
-/// into the diagonal spin block `w[sigma]`; the vertices at the two time
-/// arguments of every block.
-fn screen(tstp: i64, chi: &ContourGreen, vertex: &[DenseMat], w: &mut [ContourGreen]) {
+/// Screens the solution of the step, `cal{V}_left chi cal{V}_right` of
+/// the step into the diagonal spin block `w[sigma]`; the two vertices at
+/// the time arguments of every block: the channel of the interaction
+/// energy replaces one of them by the on-site part
+/// (`docs/theory/channels.md`, section 3).
+fn screen_with(
+    tstp: i64,
+    chi: &ContourGreen,
+    left: &[DenseMat],
+    right: &[DenseMat],
+    w: &mut [ContourGreen],
+) {
     let (d, d2) = (chi.size1, chi.size2);
     let n = d / SPIN;
-    let initial = vertex.len() - 1;
+    let initial = left.len() - 1;
     for (c, k, first, second) in step_blocks(tstp, chi, initial) {
         let xb = DenseMat::from_slice(d, d2, block(chi, c, k));
-        let wb = vertex[first].mat_mul(&xb).mat_mul(&vertex[second]);
+        let wb = left[first].mat_mul(&xb).mat_mul(&right[second]);
         for (s, w) in w.iter_mut().enumerate() {
             block_mut(w, c, k).copy_from_slice(part(&wb, n, s, s).raw());
         }
     }
+}
+
+/// Screens the solution of the step, `W = cal{V} chi cal{V}` of the step
+/// into the diagonal spin block `w[sigma]`; the vertex at the two time
+/// arguments of every block.
+fn screen(tstp: i64, chi: &ContourGreen, vertex: &[DenseMat], w: &mut [ContourGreen]) {
+    screen_with(tstp, chi, vertex, vertex, w);
 }
 
 /// Splits the solution of the step into its spin blocks, per spin

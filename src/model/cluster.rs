@@ -644,6 +644,18 @@ impl Cluster {
         (uniform && u0 != 0.0 && !self.has_v() && !self.has_kanamori()).then_some(u0)
     }
 
+    /// The instantaneous on-site interaction when it is a uniform,
+    /// non-zero Hubbard `U`, with or without `V_ij` bonds: `Some(U(t))`,
+    /// `None` otherwise (a Kanamori coupling included). It is the
+    /// interaction the rows of the total double occupancy need from a run
+    /// that resolves the interaction energy by channel
+    /// (`docs/theory/channels.md`, section 4).
+    pub fn uniform_u(&self, t: f64) -> Option<f64> {
+        let u0 = self.u.first()?.value(t);
+        let uniform = self.u.iter().all(|c| c.value(t) == u0);
+        (uniform && u0 != 0.0 && !self.has_kanamori()).then_some(u0)
+    }
+
     /// The interaction matrix `W_ij(t)` on the site-orbitals: `U_i(t)` on
     /// the diagonal and `V_ij(t)` off it (`docs/theory/hf.md`, section 1).
     pub fn interaction(&self, t: f64) -> DenseMat {
@@ -655,6 +667,27 @@ impl Cluster {
     /// also when a drive starts at `t = 0`.
     pub fn interaction_initial(&self) -> DenseMat {
         self.interaction_with(Coupling::initial)
+    }
+
+    /// The interaction matrix of the on-site couplings alone, `U_i(t)` on
+    /// the diagonal and no bond (`docs/theory/channels.md`, section 3).
+    pub fn onsite_interaction(&self, t: f64) -> DenseMat {
+        self.onsite_with(|c| c.value(t))
+    }
+
+    /// The on-site interaction matrix of the initial state (`t <= 0`).
+    pub fn onsite_interaction_initial(&self) -> DenseMat {
+        self.onsite_with(Coupling::initial)
+    }
+
+    /// The interaction matrix of the on-site couplings alone from the
+    /// values `at` takes of them.
+    fn onsite_with(&self, at: impl Fn(&Coupling) -> f64) -> DenseMat {
+        let mut w = DenseMat::zeros(self.n_site_orbitals());
+        for (i, u) in self.u.iter().enumerate() {
+            w.set(i, i, Complex::new(at(u), 0.0));
+        }
+        w
     }
 
     /// The interaction matrix from the values `at` takes of the couplings.

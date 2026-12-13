@@ -131,6 +131,19 @@ impl SelfEnergy for KPointTPP {
         }
     }
 
+    fn resolve_channels(&mut self) {
+        if let Equations::Pairs(ladder) = &mut self.ladder {
+            ladder.resolve_channels();
+        }
+    }
+
+    fn hubbard_channel(&self) -> Option<&[f64]> {
+        match &self.ladder {
+            Equations::Onsite(_) => None,
+            Equations::Pairs(ladder) => ladder.hubbard_channel(),
+        }
+    }
+
     fn reset(&mut self) {}
 }
 

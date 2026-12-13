@@ -62,6 +62,7 @@ use crate::greens::SPIN;
 use crate::driver::{for_chunks, for_chunks_with, n_chunks};
 use crate::kernels::{bubble1_step, bubble2_lines_of, clear_step, exchange_with};
 use crate::model::index;
+use crate::sigma::kpoint_channel::Tagged;
 use crate::sigma::kpoint_hf::{add_blocks, check_layout};
 use crate::sigma::kpoint_pairs::{bond_vertex, total};
 use crate::sigma::ladder::{block, block_mut, step_blocks};
@@ -104,6 +105,18 @@ pub struct KPointSecondBorn {
     /// `Sigma^HF` of the library steps `0..=nt`, then the Matsubara
     /// slot, per `(k, spin)`; recorded for the energy observables.
     sigma_h: Vec<Vec<DenseMat>>,
+
+    /// Whether the run asked for the channel
+    /// (`SelfEnergy::resolve_channels`).
+    resolved: bool,
+
+    /// The tagged self-energies and `E_U`; allocated at the first entry
+    /// of a run that resolves the channel.
+    tagged: Option<Tagged>,
+
+    /// The lines of the step of the tagged screened interactions, the
+    /// left and the right, per `(q, spin)`; with the channel alone.
+    tagged_lines: Option<[Vec<StepLines>; 2]>,
 }
 
 /// The tools of one chunk of k points (V23b of the v5 plan): the
@@ -117,12 +130,17 @@ struct Tools {
     /// The screened interactions `W^{sigma sigma}` of the step, with
     /// bonds alone.
     screened: Option<[ContourGreen; SPIN]>,
+
+    /// The tagged screened interactions of the step, the vertex replaced
+    /// by its on-site part at the left and at the right; with the channel
+    /// resolved alone.
+    tagged: Option<[[ContourGreen; SPIN]; 2]>,
 }
 
 impl Tools {
     /// The tools of a solve on the grid of `ctx`, with the screened
     /// blocks for a lattice with bonds alone.
-    fn new(ctx: &SolverContext, core: &Core, bonds: bool) -> Tools {
+    fn new(ctx: &SolverContext, core: &Core, bonds: bool, channel: bool) -> Tools {
         let n = core.lattice().n_site_orbitals();
         // the grid of the solver with the block of the site-orbitals
         let block = Contour::new(
@@ -137,6 +155,11 @@ impl Tools {
         Tools {
             polarization: from_fn(set),
             screened: bonds.then(|| from_fn(set)),
+            tagged: if channel {
+                Some([(); 2].map(|()| from_fn(set)))
+            } else {
+                None
+            },
         }
     }
 }
@@ -193,6 +216,9 @@ impl KPointSecondBorn {
             polarization,
             contraction,
             bonds: lattice.has_v().then(|| Bonds::new(lattice, nt, hstep)),
+            resolved: false,
+            tagged: None,
+            tagged_lines: None,
             sigma_h: vec![vec![DenseMat::zeros(s); SPIN * lattice.nk()]; nt as usize + 2],
         }
     }
@@ -214,19 +240,25 @@ impl KPointSecondBorn {
         h_eff: &mut HamiltonianSet,
     ) -> Result<(), SolveError> {
         check_layout(&self.core, g, "KPointSecondBorn");
-        self.allocate(ctx);
-        self.evaluate(ctx, tstp, g, sigma, h_eff)
+        self.allocate(ctx, g);
+        self.evaluate(ctx, tstp, g, sigma, h_eff)?;
+        self.add_channel_energies(ctx, tstp..=tstp, g);
+        Ok(())
     }
 
     /// Allocates the lines and the tools at the first entry.
-    fn allocate(&mut self, ctx: &SolverContext) {
+    fn allocate(&mut self, ctx: &SolverContext, g: &GreenSet) {
         if self.lines.is_none() {
             let nk = self.core.nk();
+            let channel = self.resolved && self.bonds.is_some();
+            self.tagged = channel.then(|| Tagged::new(ctx, g));
+            self.tagged_lines = channel
+                .then(|| [(); 2].map(|()| (0..SPIN * nk).map(|_| StepLines::new()).collect()));
             let lines = (0..SPIN * nk)
                 .map(|_| StepLines::new())
                 .collect::<Vec<StepLines>>();
             let tools = (0..n_chunks(ctx.solver.threads, nk))
-                .map(|_| Tools::new(ctx, &self.core, self.bonds.is_some()))
+                .map(|_| Tools::new(ctx, &self.core, self.bonds.is_some(), self.resolved))
                 .collect::<Vec<Tools>>();
             self.lines = Some(lines);
             self.tools = Some(tools);
@@ -253,6 +285,9 @@ impl KPointSecondBorn {
             cell,
             polarization,
             contraction,
+            tagged,
+            tagged_lines,
+            resolved: _,
             sigma_h,
             bonds,
         } = self;
@@ -270,6 +305,7 @@ impl KPointSecondBorn {
             cell,
             bonds.as_ref(),
             lines,
+            tagged_lines.as_mut(),
             tools,
         );
         match bonds.as_mut() {
@@ -284,7 +320,42 @@ impl KPointSecondBorn {
         add_blocks(h_eff, &blocks, tstp);
         let i = index(tstp, sigma_h.len());
         sigma_h[i] = blocks;
+        // the channel of the interaction energy: the two tagged
+        // self-energies, the gauge of the solver restored, and the
+        // Hartree-Fock part
+        if let Some(tagged) = tagged.as_mut() {
+            let tagged_lines = tagged_lines
+                .as_mut()
+                .expect("the tagged lines are allocated with the channel");
+            tagged.tag(core, threads, tstp, |side, set| {
+                contract_bonds(
+                    tstp,
+                    threads,
+                    core,
+                    contraction,
+                    cell,
+                    set,
+                    &tagged_lines[side],
+                )
+            });
+            tagged.write_hartree_fock(core, ctx, tstp, g);
+        }
         Ok(())
+    }
+    /// The Galitskii terms of the tagged pair added to `E_U` of the
+    /// steps `tstps` (`docs/theory/channels.md`, section 5); nothing for
+    /// a run that does not resolve the channel.
+    fn add_channel_energies(
+        &mut self,
+        ctx: &SolverContext,
+        tstps: std::ops::RangeInclusive<i64>,
+        g: &GreenSet,
+    ) {
+        if let Some(tagged) = self.tagged.as_mut() {
+            for tstp in tstps {
+                tagged.add_correlation(ctx, &self.core, tstp, g);
+            }
+        }
     }
 }
 
@@ -311,10 +382,11 @@ impl SelfEnergy for KPointSecondBorn {
         h_eff: &mut HamiltonianSet,
     ) -> Result<(), SolveError> {
         check_layout(&self.core, g, "KPointSecondBorn");
-        self.allocate(ctx);
+        self.allocate(ctx, g);
         for tstp in 0..=ctx.order() {
             self.evaluate(ctx, tstp, g, sigma, h_eff)?;
         }
+        self.add_channel_energies(ctx, 0..=ctx.order(), g);
         Ok(())
     }
 
@@ -327,6 +399,14 @@ impl SelfEnergy for KPointSecondBorn {
         h_eff: &mut HamiltonianSet,
     ) -> Result<(), SolveError> {
         self.write_one(ctx, tstp, g, sigma, h_eff)
+    }
+
+    fn resolve_channels(&mut self) {
+        self.resolved = self.bonds.is_some();
+    }
+
+    fn hubbard_channel(&self) -> Option<&[f64]> {
+        self.tagged.as_ref().map(Tagged::energy)
     }
 
     fn reset(&mut self) {}
@@ -348,6 +428,7 @@ fn polarize(
     g: &GreenSet,
     bonds: Option<&Bonds>,
     lines: &mut [StepLines],
+    tagged: Option<&mut [Vec<StepLines>; 2]>,
     tools: &mut [Tools],
 ) {
     let (nk, w) = (core.nk(), core.weight());
@@ -356,13 +437,26 @@ fn polarize(
     let scale = bonds.map_or(u, |b| &b.ones[..]);
     // the k points `q` in parallel, with the tools of the chunk; the sum
     // over `k` stays in order
-    let mut sets: Vec<&mut [StepLines]> = lines.chunks_mut(SPIN).collect();
+    // the tagged lines of every k point: none for a run that does not
+    // resolve the channel
+    let tagged: Vec<Option<(&mut [StepLines], &mut [StepLines])>> = match tagged {
+        Some(tagged) => {
+            let [left, right] = tagged.each_mut();
+            left.chunks_mut(SPIN)
+                .zip(right.chunks_mut(SPIN))
+                .map(Some)
+                .collect()
+        }
+        None => (0..nk).map(|_| None).collect(),
+    };
+    let mut sets = lines.chunks_mut(SPIN).zip(tagged).collect::<Vec<_>>();
     for_chunks_with(threads, &mut sets, tools, |q0, chunk, tools| {
         let Tools {
             polarization,
             screened,
+            tagged: tagged_buf,
         } = tools;
-        for (offset, lines) in chunk.iter_mut().enumerate() {
+        for (offset, (lines, tagged)) in chunk.iter_mut().enumerate() {
             let q = q0 + offset;
             for (spin, p) in polarization.iter_mut().enumerate() {
                 clear_step(tstp, p);
@@ -382,6 +476,27 @@ fn polarize(
                 screen_bonds(tstp, u, &b.vertex, q, polarization, screened);
                 for (sigma, w) in screened.iter_mut().enumerate() {
                     lines[sigma].take(tstp, w);
+                }
+                // the channel of the interaction energy: `U P [V + U]`
+                // and `[V + U] P U`, the on-site part of the vertex at
+                // the left and at the right
+                if let (Some(buf), Some((left, right))) = (tagged_buf.as_mut(), tagged.as_mut()) {
+                    for (side, at_right) in [false, true].into_iter().enumerate() {
+                        let lines = if at_right { &mut **right } else { &mut **left };
+                        for (sigma, w) in buf[side].iter_mut().enumerate() {
+                            screen_bonds_tagged(
+                                tstp,
+                                u,
+                                &b.vertex,
+                                q,
+                                sigma,
+                                polarization,
+                                w,
+                                at_right,
+                            );
+                            lines[sigma].take(tstp, w);
+                        }
+                    }
                 }
             } else {
                 for (spin, p) in polarization.iter_mut().enumerate() {
@@ -552,6 +667,42 @@ fn screen_bonds(
             x.axpy(1.0, &u1.mat_mul(p_sigma).mat_mul(&u2));
             block_mut(w, c, k).copy_from_slice(x.raw());
         }
+    }
+}
+
+/// The tagged screened interaction of the k point `q` on the step `tstp`
+/// (`docs/theory/channels.md`, section 3): with `right` false
+/// `U(1) P^{-sigma}_q (1, 2) [ V(2) + U(2) ]`, with `right` true
+/// `[ V(1) + U(1) ] P^{-sigma}_q (1, 2) U(2)`, the on-site part of the
+/// vertex at the left and at the right, from the unscaled polarization
+/// `p`; the exchange term carries the bond vertex alone.
+#[allow(clippy::too_many_arguments)]
+fn screen_bonds_tagged(
+    tstp: i64,
+    u: &[Vec<f64>],
+    vertex: &[Vec<DenseMat>],
+    q: usize,
+    sigma: usize,
+    p: &[ContourGreen; SPIN],
+    screened: &mut ContourGreen,
+    right: bool,
+) {
+    let s = p[0].size1;
+    let initial = u.len() - 1;
+    clear_step(tstp, screened);
+    for (c, k, first, second) in step_blocks(tstp, screened, initial) {
+        let of = |g: &ContourGreen| DenseMat::from_slice(s, s, block(g, c, k));
+        let (up, down) = (of(&p[0]), of(&p[1]));
+        // P^{-sigma}
+        let p_sigma = if sigma == 0 { &down } else { &up };
+        let (u1, u2) = (diagonal(&u[first]), diagonal(&u[second]));
+        let mut x = u1.mat_mul(p_sigma).mat_mul(&u2);
+        if right {
+            x.axpy(1.0, &vertex[first][q].mat_mul(p_sigma).mat_mul(&u2));
+        } else {
+            x.axpy(1.0, &u1.mat_mul(p_sigma).mat_mul(&vertex[second][q]));
+        }
+        block_mut(screened, c, k).copy_from_slice(x.raw());
     }
 }
 

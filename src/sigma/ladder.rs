@@ -51,6 +51,8 @@ use crate::sigma::channel_pair;
 
 use crate::model::{hartree_fock, index};
 
+use crate::sigma::Channel;
+
 /// A stored component of a contour function.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Component {
@@ -115,6 +117,11 @@ pub(crate) struct LadderCore {
 
     /// The name of the approximation in the messages.
     quantity: String,
+
+    /// The Hubbard channel of the interaction energy
+    /// (`docs/theory/channels.md`): the on-site parts of the vertex of a
+    /// model with a bond; `None` without a bond.
+    channel: Option<ChannelCore>,
 }
 
 impl LadderCore {
@@ -175,6 +182,7 @@ impl LadderCore {
             hf,
             workspace: None,
             quantity: name.to_string(),
+            channel: None,
         }
     }
 
@@ -188,6 +196,49 @@ impl LadderCore {
     /// initial values).
     pub fn vertex_at(&self, tstp: i64) -> &DenseMat {
         &self.vertex[index(tstp, self.vertex.len())]
+    }
+
+    /// Adds the on-site parts of the vertex for the channel of the
+    /// interaction energy (`docs/theory/channels.md`) of a model with a
+    /// bond: `tagged` the on-site part of the channel vertex of every
+    /// step (the size of the channel) and `density` the on-site density
+    /// vertex, for the Hartree-Fock part; without `density` the core
+    /// never resolves the channel.
+    pub fn with_channel(mut self, tagged: Vec<DenseMat>, density: Option<Vertex>) -> LadderCore {
+        if let Some(density) = density {
+            assert!(
+                tagged.len() == self.vertex.len(),
+                "{}: the channel vertex needs {} steps, got {}",
+                self.quantity,
+                self.vertex.len(),
+                tagged.len()
+            );
+            self.channel = Some(ChannelCore {
+                tagged,
+                density,
+                resolved: false,
+                record: None,
+            });
+        }
+        self
+    }
+
+    /// Lets the core resolve the channel from now on: the trait method
+    /// `SelfEnergy::resolve_channels` of the approximation; a model
+    /// without a bond keeps the channel unresolved.
+    pub fn resolve_channels(&mut self) {
+        if let Some(core) = &mut self.channel {
+            core.resolved = true;
+        }
+    }
+
+    /// `E_U` of the library steps `0..=nt`, then the Matsubara slot, of a
+    /// run that resolves the channel; `None` otherwise.
+    pub fn hubbard_channel(&self) -> Option<&[f64]> {
+        self.channel
+            .as_ref()
+            .and_then(|core| core.record.as_ref())
+            .map(Channel::energy)
     }
 
     /// The Matsubara entry: the bubble `Q` on the Matsubara component,
@@ -240,8 +291,18 @@ impl LadderCore {
                 Ok(())
             };
             step(ws, gb, sb)?;
+            tag_channel(
+                &mut self.channel,
+                ctx,
+                MATSUBARA,
+                &ws.solution,
+                &self.vertex,
+                gb,
+                self_energy,
+            );
             last = Some(self.hf.add(MATSUBARA, gb, hb));
         }
+        add_channel_energies(&mut self.channel, ctx, MATSUBARA..=MATSUBARA, g);
         if let Some(sh) = last {
             self.sigma_h[t_index] = sh;
         }
@@ -292,8 +353,18 @@ impl LadderCore {
                 screen(tstp, &ws.solution, &self.vertex, &mut ws.screened);
                 self_energy(tstp, gb, &ws.screened, sb);
                 last[tstp as usize] = Some(self.hf.add(tstp, gb, hb));
+                tag_channel(
+                    &mut self.channel,
+                    ctx,
+                    tstp,
+                    &ws.solution,
+                    &self.vertex,
+                    gb,
+                    self_energy,
+                );
             }
         }
+        add_channel_energies(&mut self.channel, ctx, 0..=k, g);
         for (tstp, sh) in last.into_iter().enumerate() {
             if let Some(sh) = sh {
                 self.sigma_h[tstp] = sh;
@@ -347,7 +418,17 @@ impl LadderCore {
             screen(tstp, &ws.solution, &self.vertex, &mut ws.screened);
             self_energy(tstp, gb, &ws.screened, sb);
             last = Some(self.hf.add(tstp, gb, hb));
+            tag_channel(
+                &mut self.channel,
+                ctx,
+                tstp,
+                &ws.solution,
+                &self.vertex,
+                gb,
+                self_energy,
+            );
         }
+        add_channel_energies(&mut self.channel, ctx, tstp..=tstp, g);
         if let Some(sh) = last {
             self.sigma_h[t_index] = sh;
         }
@@ -524,16 +605,30 @@ pub(crate) fn kernels(
     }
 }
 
+/// `W = V X V` of the step, one vertex at the first argument of every
+/// block and the other at the second: the channel of the interaction
+/// energy replaces one of the two by the on-site part of the vertex
+/// (`docs/theory/channels.md`, section 3).
+pub(crate) fn screen_with(
+    tstp: i64,
+    x: &ContourGreen,
+    left: &[DenseMat],
+    right: &[DenseMat],
+    w: &mut ContourGreen,
+) {
+    let (d, d2) = (x.size1, x.size2);
+    let initial = left.len() - 1;
+    for (c, k, first, second) in step_blocks(tstp, x, initial) {
+        let xb = DenseMat::from_slice(d, d2, block(x, c, k));
+        let wb = left[first].mat_mul(&xb).mat_mul(&right[second]);
+        block_mut(w, c, k).copy_from_slice(wb.raw());
+    }
+}
+
 /// `W = V X V` of the step, the vertex at the two arguments of every
 /// block.
 pub(crate) fn screen(tstp: i64, x: &ContourGreen, vertex: &[DenseMat], w: &mut ContourGreen) {
-    let (d, d2) = (x.size1, x.size2);
-    let initial = vertex.len() - 1;
-    for (c, k, first, second) in step_blocks(tstp, x, initial) {
-        let xb = DenseMat::from_slice(d, d2, block(x, c, k));
-        let wb = vertex[first].mat_mul(&xb).mat_mul(&vertex[second]);
-        block_mut(w, c, k).copy_from_slice(wb.raw());
-    }
+    screen_with(tstp, x, vertex, vertex, w);
 }
 
 /// Adds `Sigma^HF` of the step, the Hartree-Fock block (HF) of
@@ -552,6 +647,85 @@ pub(crate) fn add_hartree(
         *x += *y;
     }
     sh
+}
+
+/// The Hubbard channel of a ladder core (`docs/theory/channels.md`): the
+/// on-site parts of the vertex of a model with a bond, and the record of
+/// a run that resolves the channel.
+struct ChannelCore {
+    /// The on-site part of the channel vertex of every step, the size of
+    /// the channel: the spin-orbitals of the density vertex, the pairs of
+    /// a T matrix.
+    tagged: Vec<DenseMat>,
+
+    /// The on-site part of the density vertex, for the Hartree-Fock part
+    /// of the channel energy.
+    density: Vertex,
+
+    /// Whether the run asked for the channel
+    /// (`SelfEnergy::resolve_channels`).
+    resolved: bool,
+
+    /// The record of the two tagged self-energies and `E_U`; allocated at
+    /// the first entry of a run that resolves the channel.
+    record: Option<Channel>,
+}
+
+/// The channel of the step of a ladder core (`docs/theory/channels.md`,
+/// section 3): the two tagged screenings `W^{(L)}`, `W^{(R)}` of the
+/// solution, the two tagged self-energies by the contraction
+/// `self_energy` of the approximation and the Hartree-Fock part; nothing
+/// for a run that does not resolve the channel.
+#[allow(clippy::too_many_arguments)]
+fn tag_channel(
+    channel: &mut Option<ChannelCore>,
+    ctx: &SolverContext,
+    tstp: i64,
+    solution: &ContourGreen,
+    vertex: &[DenseMat],
+    gb: &ContourGreen,
+    self_energy: &dyn Fn(i64, &ContourGreen, &ContourGreen, &mut ContourGreen),
+) {
+    let Some(core) = channel.as_mut().filter(|core| core.resolved) else {
+        return;
+    };
+    let (d, m) = (gb.size1, core.tagged[0].nrows());
+    let ChannelCore {
+        tagged,
+        density,
+        record,
+        ..
+    } = core;
+    let tagged: &[DenseMat] = tagged;
+    let record = record.get_or_insert_with(|| Channel::new(ctx, d, m));
+    for (w, (left, right)) in record
+        .screened
+        .iter_mut()
+        .zip([(tagged, vertex), (vertex, tagged)])
+    {
+        screen_with(tstp, solution, left, right, w);
+    }
+    record.tag(tstp, gb, self_energy);
+    record.write_hartree_fock(tstp, density.at(tstp), gb);
+}
+
+/// The channel energies of the steps `tstps`
+/// (`docs/theory/channels.md`, section 5): the Galitskii term of the
+/// tagged pair of every block of `g` added to the Hartree-Fock part of
+/// the step; nothing for a run that does not resolve the channel.
+fn add_channel_energies(
+    channel: &mut Option<ChannelCore>,
+    ctx: &SolverContext,
+    tstps: std::ops::RangeInclusive<i64>,
+    g: &GreenSet,
+) {
+    if let Some(record) = channel.as_mut().and_then(|core| core.record.as_mut()) {
+        for gb in g.iter() {
+            for tstp in tstps.clone() {
+                record.add_correlation(ctx, tstp, gb);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -604,6 +778,57 @@ mod tests {
                 assert_eq!(flip.get(a, a), Complex::ZERO);
                 assert_eq!(diagonal.get(a, a), Complex::new(ui, 0.0));
                 assert_eq!(diagonal.get(a, b), Complex::ZERO);
+            }
+        }
+    }
+
+    /// The screening with one vertex factor replaced is linear in that
+    /// factor at both time arguments (acceptance item 6 of
+    /// `docs/theory/channels.md`): `U X V + V_b X V = V X V` and
+    /// `V X U + V X V_b = V X V`, with `V = U + V_b` the on-site part and
+    /// the bond part of a vertex under a time-dependent `U`.
+    #[test]
+    fn tagged_screening_is_linear() {
+        let contour = Contour::new(3, 8, 4, 4, 0.3, 5.0);
+        let bond = vertex_spin_diagonal(&[0.3, 0.3], 4);
+        // `U = 0.5` at the steps 0 and the initial values, 1.5 afterwards
+        let (mut tagged, mut vertex) = (Vec::new(), Vec::new());
+        for u in [0.5, 1.5, 1.5, 1.5, 0.5] {
+            let mut v = bond.clone();
+            v.axpy(1.0, &vertex_spin_flip(&[u, u], 4));
+            tagged.push(vertex_spin_flip(&[u, u], 4));
+            vertex.push(v);
+        }
+        let bonds: Vec<DenseMat> = (0..5).map(|_| bond.clone()).collect();
+        let mut x = ContourGreen::new(&contour, Sign::Bose, Complex::ZERO);
+        randomize(&mut x, &mut 11);
+        let zeros = || ContourGreen::new(&contour, Sign::Bose, Complex::ZERO);
+        let (mut full, mut part, mut rest) = (zeros(), zeros(), zeros());
+        for tstp in [MATSUBARA, 0, 1, 2, 3] {
+            screen(tstp, &x, &vertex, &mut full);
+            for swapped in [false, true] {
+                // the on-site part and the bond part at the left, or at the right
+                let (left, right) = if swapped {
+                    (&vertex, &tagged)
+                } else {
+                    (&tagged, &vertex)
+                };
+                screen_with(tstp, &x, left, right, &mut part);
+                if swapped {
+                    screen_with(tstp, &x, &vertex, &bonds, &mut rest);
+                } else {
+                    screen_with(tstp, &x, &bonds, &vertex, &mut rest);
+                }
+                for (c, k, _, _) in step_blocks(tstp, &x, 4) {
+                    let (a, b, f) = (block(&part, c, k), block(&rest, c, k), block(&full, c, k));
+                    for ((p, q), r) in a.iter().zip(b).zip(f) {
+                        let err = (*p + *q - *r).abs();
+                        assert!(
+                            err <= 1e-13,
+                            "tstp {tstp}, swapped {swapped}, {c:?} block {k}: {err}"
+                        );
+                    }
+                }
             }
         }
     }

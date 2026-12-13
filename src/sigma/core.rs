@@ -73,6 +73,22 @@ pub trait SelfEnergy {
         Vec::new()
     }
 
+    /// Lets the approximation resolve the interaction energy by channel
+    /// from now on (`docs/theory/channels.md`, V20b of the v5 plan): the
+    /// run calls it before the solve when the model has a bond and an
+    /// observable needs the channel. A model without a bond keeps the
+    /// channel unresolved: its potential energy is the channel itself.
+    fn resolve_channels(&mut self) {}
+
+    /// The interaction energy of the Hubbard channel of the library steps
+    /// `0..=nt`, then the Matsubara slot,
+    /// `E_U(t) = U(t) sum_i < n_{i up} n_{i down} >` of the latest
+    /// evaluation (`docs/theory/channels.md`, section 2); `None` unless
+    /// [`SelfEnergy::resolve_channels`] was called on a model with a bond.
+    fn hubbard_channel(&self) -> Option<&[f64]> {
+        None
+    }
+
     /// Drops what the approximation cached for the Matsubara stage alone;
     /// called by the driver once the Matsubara stage is accepted. Every
     /// approximation keeps the workspace the propagation reuses, so the

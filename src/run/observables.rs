@@ -1641,18 +1641,32 @@ fn double_occupancy_rows(input: &ObservableInput) -> (Vec<&'static str>, Vec<Vec
     (vec!["t", "site", "orb", "d"], rows)
 }
 
+/// Whether the list of observables asks for the total double
+/// occupancy, which a model with a bond gets from the channel of the
+/// interaction energy (`docs/theory/channels.md`, section 5).
+pub(super) fn asks_total_double_occupancy(list: &[ObservableSpec]) -> bool {
+    list.iter()
+        .any(|spec| spec.kind == ObservableKind::DoubleOccupancyTotal)
+}
+
 /// The rows of `double_occupancy_total.txt`: `# t d_U` with the total
 /// double occupancy of a correlated trajectory,
-/// `d_U = sum_i < n_{i up} n_{i down} > = e_pot / U (t)`, at the steps
-/// where the interaction is a uniform, non-zero on-site `U` alone; a
-/// step with `U = 0` carries no row (the quotient is undefined there).
+/// `d_U = sum_i < n_{i up} n_{i down} >`, at the steps where the on-site
+/// couplings are a uniform, non-zero `U` (`Cluster::uniform_u`,
+/// `Lattice::uniform_u`); a step with `U = 0` carries no row (the
+/// quotient is undefined there). The interaction energy of the Hubbard
+/// channel is the potential energy itself without a bond and comes from
+/// the channel the approximation resolved with one
+/// (`SelfEnergy::hubbard_channel`, `docs/theory/channels.md`).
 fn double_occupancy_total_rows(input: &ObservableInput) -> Vec<Vec<f64>> {
+    let channel = input.approximation.hubbard_channel();
     (0..=input.nt)
         .filter_map(|tstp| {
             let u = (input.uniform_u)(tstp as f64 * input.dt)?;
+            let e_u = channel.map_or(input.e_pot[tstp as usize], |e_u| e_u[tstp as usize]);
             Some(vec![
                 tstp as f64 * input.dt,
-                double_occupancy_total(input.e_pot[tstp as usize], u)?,
+                double_occupancy_total(e_u, u)?,
             ])
         })
         .collect()

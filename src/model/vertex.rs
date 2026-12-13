@@ -60,6 +60,21 @@ impl Vertex {
         Vertex { blocks }
     }
 
+    /// The on-site part of the vertex of `cluster`, `U` alone and no
+    /// bond (`docs/theory/channels.md`, section 3), on the steps and the
+    /// Matsubara slot of [`Vertex::new`].
+    pub fn onsite(cluster: &Cluster, nt: i64, hstep: f64) -> Vertex {
+        assert!(nt >= 1, "Vertex: at least one real-time step, got {nt}");
+        let mut blocks = Vec::with_capacity(nt as usize + 2);
+        for tstp in 0..=nt {
+            blocks.push(from_interaction(
+                &cluster.onsite_interaction(tstp as f64 * hstep),
+            ));
+        }
+        blocks.push(from_interaction(&cluster.onsite_interaction_initial()));
+        Vertex { blocks }
+    }
+
     /// The matrix at the library step `tstp` (`MATSUBARA` for the initial
     /// values); an index out of range panics (library API).
     pub fn at(&self, tstp: i64) -> &DenseMat {

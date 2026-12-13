@@ -39,6 +39,7 @@ use crate::model::{Cluster, Vertex};
 use crate::sigma::{SelfEnergy, SolveError};
 
 use crate::model::{from_interaction, hartree_fock, index};
+use crate::observables::hf_potential_energy;
 /// The Hartree-Fock approximation of `cluster`.
 #[derive(Clone, Debug)]
 pub struct HartreeFock {
@@ -50,6 +51,15 @@ pub struct HartreeFock {
 
     /// `Sigma_HF` of the library steps `0..=nt`, then the Matsubara slot.
     sigma: Vec<DenseMat>,
+
+    /// The on-site part of the vertex of a cluster with a bond, for the
+    /// channel of the interaction energy (`docs/theory/channels.md`);
+    /// built at the first entry, `None` without a bond.
+    onsite: Option<Vertex>,
+
+    /// `E_U` of the library steps `0..=nt`, then the Matsubara slot, of a
+    /// run that resolves the channel; `None` otherwise.
+    channel: Option<Vec<f64>>,
 }
 
 impl HartreeFock {
@@ -67,6 +77,8 @@ impl HartreeFock {
             cluster: cluster.clone(),
             vertex: None,
             sigma: vec![DenseMat::zeros(d); nt as usize + 2],
+            onsite: None,
+            channel: None,
         }
     }
 
@@ -105,6 +117,18 @@ impl HartreeFock {
                 *x += *y;
             }
             self.sigma[idx] = s;
+            // the Hartree-Fock part of the channel of the interaction
+            // energy (`docs/theory/channels.md`, section 3): the block of
+            // the on-site couplings alone
+            if let Some(channel) = self.channel.as_mut()
+                && self.cluster.has_v()
+            {
+                let onsite = self.onsite.get_or_insert_with(|| {
+                    Vertex::onsite(&self.cluster, ctx.contour.nt, ctx.hstep())
+                });
+                let rho = density_matrix(gb, tstp);
+                channel[idx] = hf_potential_energy(&hartree_fock(onsite.at(tstp), &rho), &rho);
+            }
             sb.set_zero();
         }
         Ok(())
@@ -148,6 +172,17 @@ impl SelfEnergy for HartreeFock {
         h_eff: &mut HamiltonianSet,
     ) -> Result<(), SolveError> {
         self.write(ctx, g, sigma, h_eff, tstp)
+    }
+
+    fn resolve_channels(&mut self) {
+        if self.cluster.has_v() {
+            self.channel
+                .get_or_insert_with(|| vec![0.0; self.sigma.len()]);
+        }
+    }
+
+    fn hubbard_channel(&self) -> Option<&[f64]> {
+        self.channel.as_deref()
     }
 
     fn reset(&mut self) {}

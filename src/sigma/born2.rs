@@ -48,7 +48,8 @@ use crate::sigma::{SelfEnergy, SolveError};
 
 use crate::kernels::{bubble1_step, bubble2_step, clear_step, exchange_step};
 use crate::model::{hartree_fock, index};
-use crate::sigma::ladder::screen;
+use crate::sigma::Channel;
+use crate::sigma::ladder::{screen, screen_with};
 
 /// The second Born approximation of a cluster: the Hartree-Fock block and
 /// the second-order self-energy of the density-density vertex, the
@@ -74,6 +75,14 @@ pub struct SecondBorn {
     /// that are non-zero at some step.
     exchange_pairs: Vec<Pair>,
 
+    /// The on-site part of the vertex of a cluster with a bond, for the
+    /// channel of the interaction energy (`docs/theory/channels.md`);
+    /// `None` without a bond.
+    onsite: Option<Vertex>,
+
+    /// Whether the run asked for the channel (`SelfEnergy::resolve_channels`).
+    resolved: bool,
+
     /// The scratch blocks; allocated at the first entry.
     workspace: Option<Workspace>,
 }
@@ -96,6 +105,8 @@ impl SecondBorn {
             vertex,
             bubble_pairs: polarization_pairs(d),
             sigma_pairs: polarization_pairs(d),
+            onsite: cluster.has_v().then(|| Vertex::onsite(cluster, nt, hstep)),
+            resolved: false,
             workspace: None,
         }
     }
@@ -141,11 +152,72 @@ impl SecondBorn {
                 *x += *y;
             }
             last = Some(sh);
+            // the channel of the interaction energy
+            // (`docs/theory/channels.md`, section 3): the direct term with
+            // the vertex replaced by its on-site part at the left and at
+            // the right; the exchange term carries the bond alone
+            if let Some(onsite) = &self.onsite
+                && self.resolved
+            {
+                let d = self.vertex.size();
+                let channel = ws.channel.get_or_insert_with(|| Channel::new(ctx, d, d));
+                let tag = |tstp: i64, g: &ContourGreen, w: &ContourGreen, s: &mut ContourGreen| {
+                    clear_step(tstp, s);
+                    bubble2_step(
+                        tstp,
+                        s,
+                        g,
+                        g,
+                        w,
+                        w,
+                        &self.sigma_pairs,
+                        Complex::new(1.0, 0.0),
+                    );
+                };
+                // `W^{(L)} = U(1) P(1, 2) V(2)` and `W^{(R)} = V(1) P(1, 2) U(2)`
+                let [left, right] = &mut channel.screened;
+                clear_step(tstp, left);
+                screen_with(
+                    tstp,
+                    &ws.polarization,
+                    onsite.blocks(),
+                    self.vertex.blocks(),
+                    left,
+                );
+                clear_step(tstp, right);
+                screen_with(
+                    tstp,
+                    &ws.polarization,
+                    self.vertex.blocks(),
+                    onsite.blocks(),
+                    right,
+                );
+                channel.tag(tstp, gb, &tag);
+                channel.write_hartree_fock(tstp, onsite.at(tstp), gb);
+            }
         }
         if let Some(sh) = last {
             self.sigma_h[t_index] = sh;
         }
         Ok(())
+    }
+    /// The channel energies of the steps `tstps`
+    /// (`docs/theory/channels.md`, section 5): the Galitskii term of the
+    /// tagged pair of every block of `g` added to the Hartree-Fock part
+    /// of the step; nothing for a run that does not resolve the channel.
+    fn add_channel_energies(
+        &mut self,
+        ctx: &SolverContext,
+        tstps: std::ops::RangeInclusive<i64>,
+        g: &GreenSet,
+    ) {
+        if let Some(channel) = self.workspace.as_mut().and_then(|ws| ws.channel.as_mut()) {
+            for gb in g.iter() {
+                for tstp in tstps.clone() {
+                    channel.add_correlation(ctx, tstp, gb);
+                }
+            }
+        }
     }
 }
 
@@ -161,7 +233,9 @@ impl SelfEnergy for SecondBorn {
         sigma: &mut GreenSet,
         h_eff: &mut HamiltonianSet,
     ) -> Result<(), SolveError> {
-        self.write(ctx, MATSUBARA, g, sigma, h_eff)
+        self.write(ctx, MATSUBARA, g, sigma, h_eff)?;
+        self.add_channel_energies(ctx, MATSUBARA..=MATSUBARA, g);
+        Ok(())
     }
 
     fn start(
@@ -174,6 +248,7 @@ impl SelfEnergy for SecondBorn {
         for tstp in 0..=ctx.order() {
             self.write(ctx, tstp, g, sigma, h_eff)?;
         }
+        self.add_channel_energies(ctx, 0..=ctx.order(), g);
         Ok(())
     }
 
@@ -185,7 +260,20 @@ impl SelfEnergy for SecondBorn {
         sigma: &mut GreenSet,
         h_eff: &mut HamiltonianSet,
     ) -> Result<(), SolveError> {
-        self.write(ctx, tstp, g, sigma, h_eff)
+        self.write(ctx, tstp, g, sigma, h_eff)?;
+        self.add_channel_energies(ctx, tstp..=tstp, g);
+        Ok(())
+    }
+
+    fn resolve_channels(&mut self) {
+        self.resolved = self.onsite.is_some();
+    }
+
+    fn hubbard_channel(&self) -> Option<&[f64]> {
+        self.workspace
+            .as_ref()
+            .and_then(|ws| ws.channel.as_ref())
+            .map(Channel::energy)
     }
 
     fn reset(&mut self) {}
@@ -199,6 +287,10 @@ struct Workspace {
 
     /// The scratch block of the screened interaction.
     screened: ContourGreen,
+
+    /// The record of the channel of the interaction energy; allocated at
+    /// the first entry of a run that resolves it.
+    channel: Option<Channel>,
 }
 
 impl Workspace {
@@ -211,6 +303,7 @@ impl Workspace {
         Workspace {
             polarization: zeros(),
             screened: zeros(),
+            channel: None,
         }
     }
 }
@@ -710,6 +803,93 @@ mod tests {
             assert_eq!(*z, Complex::ZERO);
         }
         assert_eq!(sh0.raw(), DenseMat::zeros(4).raw());
+    }
+
+    /// The channel of a bond of amplitude zero is the potential energy
+    /// itself (`docs/theory/channels.md`, section 5): on a fixed random
+    /// input, block diagonal in spin, `E_U = E_pot` at the Matsubara slot
+    /// and at every step, those of the start-up block included; without a
+    /// bond the approximation does not resolve the channel.
+    #[test]
+    fn the_channel_of_a_zero_bond_is_the_potential_energy() {
+        let (contour, integ, solver) = context(3);
+        let h = HamiltonianSet::from_fn(&contour, SpinLayout::Dense { n_orb: 2 }, 1, |_, _, _| {
+            TimeFunction::zeros(3, 4, 4)
+        });
+        let ctx = SolverContext {
+            contour: &contour,
+            mu: 0.5,
+            h: &h,
+            integ: &integ,
+            solver: &solver,
+        };
+        let mut g = GreenSet::zeros(&contour, SpinLayout::Dense { n_orb: 2 }, 1);
+        randomize(g.get_mut(KPointIdx(0), 0), &mut 5);
+        // block diagonal in spin, as in the runs of the cluster table: the
+        // exchange term of the second Born vanishes there
+        let gb = g.get_mut(KPointIdx(0), 0);
+        for raw in [
+            gb.mat.raw_mut(),
+            gb.ret.raw_mut(),
+            gb.less.raw_mut(),
+            gb.lmix.raw_mut(),
+        ] {
+            for blk in raw.as_chunks_mut::<16>().0 {
+                for p in 0..4 {
+                    for q in 0..4 {
+                        if p % 2 != q % 2 {
+                            blk[p * 4 + q] = Complex::ZERO;
+                        }
+                    }
+                }
+            }
+        }
+        let cluster = dimer_with_v(Coupling::constant(2.0), Coupling::constant(0.0));
+        let mut approx = SecondBorn::new(&cluster, 3, 0.1);
+        approx.resolve_channels();
+        assert!(approx.hubbard_channel().is_none());
+        let mut sigma = GreenSet::zeros(&contour, SpinLayout::Dense { n_orb: 2 }, 1);
+        let mut h_eff = h.clone();
+        approx.matsubara(&ctx, &g, &mut sigma, &mut h_eff).unwrap();
+        approx.start(&ctx, &g, &mut sigma, &mut h_eff).unwrap();
+        for tstp in 2..=3 {
+            approx.step(&ctx, tstp, &g, &mut sigma, &mut h_eff).unwrap();
+        }
+        let channel = approx.hubbard_channel().unwrap();
+        let gb = g.get(KPointIdx(0), 0);
+        for tstp in [MATSUBARA, 0, 1, 2, 3] {
+            let (_, e_pot, _) = crate::observables::energy(
+                tstp,
+                gb,
+                sigma.get(KPointIdx(0), 0),
+                approx.sigma_hartree_at(tstp),
+                h.get(KPointIdx(0), 0).block(tstp),
+                &density_matrix(gb, tstp),
+                &integ,
+                solver.beta,
+                0.1,
+            );
+            let e_u = channel[index(tstp, channel.len())];
+            assert!(
+                (e_u - e_pot).abs() <= 1e-12,
+                "tstp {tstp}: E_U {e_u} against E_pot {e_pot}"
+            );
+        }
+        // without a bond the channel stays unresolved
+        let free = Cluster::new(
+            2,
+            1,
+            vec![Coupling::constant(0.0); 2],
+            vec![],
+            vec![Coupling::constant(2.0); 2],
+            vec![],
+            Coupling::constant(0.5),
+        )
+        .unwrap();
+        let mut plain = SecondBorn::new(&free, 3, 0.1);
+        plain.resolve_channels();
+        plain.matsubara(&ctx, &g, &mut sigma, &mut h_eff).unwrap();
+        assert!(plain.hubbard_channel().is_none());
     }
 
     /// Case W (non-local vertex): with `U` and `V` both stepping from

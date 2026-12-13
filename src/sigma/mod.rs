@@ -26,6 +26,7 @@
 
 mod auxiliary;
 mod born2;
+mod channel;
 mod core;
 mod cross;
 mod error;
@@ -37,6 +38,7 @@ mod kanamori;
 mod kanamori_ladder;
 mod kanamori_third;
 mod kpoint_born2;
+mod kpoint_channel;
 mod kpoint_flex;
 mod kpoint_gw;
 mod kpoint_hf;
@@ -77,6 +79,7 @@ pub use tph::TMatrixPH;
 pub use tpp::TMatrixPP;
 
 pub use auxiliary::channel_pair;
+pub(crate) use channel::Channel;
 pub(crate) use kpoint_ladder::Channel as KPointChannel;
 pub(crate) use kpoint_pairs::n_types;
 pub(crate) use pairs::{Channel as PairChannel, PairBasis};
