@@ -344,7 +344,7 @@ pub fn fourier_to_cluster(run: &LatticeRun, g: &GreenSet) -> ContourGreen {
 /// The two-time self-energy of one evaluation of `approx` on the fixed
 /// `g`: the Matsubara entry, the start-up block and every propagation
 /// step.
-pub fn fixed(ctx: &SolverContext<'_>, approx: &mut impl SelfEnergy, g: &GreenSet) -> GreenSet {
+pub fn fixed(ctx: &SolverContext<'_>, approx: &mut dyn SelfEnergy, g: &GreenSet) -> GreenSet {
     let mut sigma = GreenSet::zeros(ctx.contour, g.layout(), g.n_points());
     let mut h_eff = HamiltonianSet::new(ctx.contour, g.layout(), g.n_points(), Complex::ZERO);
     approx.matsubara(ctx, g, &mut sigma, &mut h_eff).unwrap();

@@ -34,11 +34,14 @@ use feynman::config::{Overrides, Preset};
 use feynman::ed::{HubbardModel, RealTimeEvolution, ThermalState};
 use feynman::observables::Spectrum;
 
-use feynman::greens::KPointIdx;
+use feynman::greens::{GreenSet, KPointIdx};
 
-use feynman::sigma::KPointHartreeFock;
+use feynman::sigma::{
+    GW, HartreeFock, KPointGW, KPointHartreeFock, KPointSecondBorn, KPointTPH, KPointTPP,
+    SecondBorn, SelfEnergy, TMatrixPH, TMatrixPP,
+};
 
-use util::LatticeRun;
+use util::{LatticeRun, Run, ring_with_bonds};
 
 use feynman::config::{parse, resolve};
 use feynman::driver::{Diagnostics, Phase};
@@ -53,6 +56,14 @@ use feynman::greens::cluster_index;
 use feynman::run::{RunReport, execute, execute_with};
 use util::two_site_cell;
 use util::{read_table, scratch};
+
+use feynman::model::{Cluster, Coupling, Lattice};
+
+use kadanoffbaym::types::{Contour, MATSUBARA};
+
+use feynman::observables::{hf_potential_energy, hf_potential_energy_k, potential_energy};
+
+use kadanoffbaym::observables::{correlation_energy, density_matrix};
 
 /// A free ring of two cells with the hopping `- 1` and `mu = 0.5`, on
 /// a grid of 20 steps; lines 1-11, the `[solver]` table is the open
@@ -1636,11 +1647,11 @@ fn n3_4_model_support() {
 /// file of the same lattice under the second Born on the `lattice`
 /// table, byte for byte; with the phonons on, the rows are the Hubbard
 /// column `e_u` of `energy.txt` over `U`, the cross diagram included;
-/// and a bond `v` is taken by `2b+migdal` since V21 of the v5 plan
-/// (its second Born part) and refused by the configuration for
-/// `2b+migdal+cross`, while the observable itself is refused with a
-/// bond: the total double occupancy is the potential energy over the
-/// on-site `U` alone.
+/// and with a bond `v` the total double occupancy of `2b+migdal` comes
+/// from the channel of its second Born part (V20b of the v5 plan,
+/// `docs/theory/channels.md`, section 4): at `g = 0` the file is the file
+/// of the lattice table under the second Born with the same bond, while
+/// `2b+migdal+cross` is refused for the observable with a bond.
 #[test]
 fn n3_5_hubbard_holstein_total_double_occupancy() {
     let solver = "[solver]\nnt = 10\nntau = 32\ntmax = 0.5\nbeta = 10.0\norder = 4\n";
@@ -1702,30 +1713,43 @@ fn n3_5_hubbard_holstein_total_double_occupancy() {
         assert!(worst <= 1e-15, "{approximation}: {worst:.3e}");
         let _ = fs::remove_dir_all(&dir);
     }
-    // a bond `v`: refused for `2b+migdal+cross` (the cross diagram
-    // leaves out the exchange term of a bond) and, for both
-    // approximations, for this observable, the total double occupancy
-    // being the potential energy over the on-site `U` alone (V21 of the
-    // v5 plan)
-    for approximation in ["2b+migdal", "2b+migdal+cross"] {
-        let text = table(approximation, 0.3).replacen(
-            "u = [1.5]\n",
-            "u = [1.5]\nv = [{ oi = 0, oj = 0, r = [1, 0], v = 0.3 }]\n",
-            1,
-        );
-        let diags = resolve(
-            &parse(&text).unwrap(),
-            Model::HubbardHolstein,
-            Preset::Default,
-            &Overrides::default(),
-        )
-        .unwrap_err();
-        assert!(
-            diags.iter().any(|d| d.path == "observables.list.0"
-                && d.message.contains("not defined with a non-local V term")),
-            "{approximation}: {diags:?}"
-        );
-    }
+    // a bond `v`: taken by `2b+migdal`, whose total double occupancy is
+    // the channel of its second Born part (`docs/theory/channels.md`):
+    // at `g = 0` the file of the lattice table under the second Born with
+    // the same bond, byte for byte
+    let bond = "v = [{ oi = 0, oj = 0, r = [1, 0], v = 0.3 }]\n";
+    let text = table("2b+migdal", 0.0).replacen("u = [1.5]\n", &format!("u = [1.5]\n{bond}"), 1);
+    let phonons = run_into(Model::HubbardHolstein, &text, "n3-5-bond", 1);
+    let lattice = lattice.replacen("u = [1.5]\n", &format!("u = [1.5]\n{bond}"), 1);
+    let born = run_into(Model::Lattice, &lattice, "n3-5-lattice-bond", 1);
+    let file = fs::read_to_string(phonons.join("double_occupancy_total.txt")).unwrap();
+    let reference = fs::read_to_string(born.join("double_occupancy_total.txt")).unwrap();
+    let _ = fs::remove_dir_all(&born);
+    let _ = fs::remove_dir_all(&phonons);
+    eprintln!(
+        "N3-5: a bond, g = 0: the file of 2b+migdal against the lattice 2b: {} and {} bytes, equal {}",
+        file.len(),
+        reference.len(),
+        file == reference
+    );
+    assert_eq!(file, reference);
+    // `2b+migdal+cross`: refused for this observable with a bond, the
+    // channel of its cross diagram not being resolved
+    let text =
+        table("2b+migdal+cross", 0.3).replacen("u = [1.5]\n", &format!("u = [1.5]\n{bond}"), 1);
+    let diags = resolve(
+        &parse(&text).unwrap(),
+        Model::HubbardHolstein,
+        Preset::Default,
+        &Overrides::default(),
+    )
+    .unwrap_err();
+    assert!(
+        diags.iter().any(|d| d.path == "observables.list.0"
+            && d.message
+                .contains("not available with a non-local V term for 2b+migdal+cross")),
+        "{diags:?}"
+    );
 }
 
 // --- N4: thread equivalence over every enabled file ---
@@ -2805,4 +2829,679 @@ fn w3_9_pade_parameters_are_validated() {
         assert_eq!(texts, [expected.to_string()], "{text}");
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+// --- V20b: the total double occupancy with a bond, the interaction energy by channel ---
+
+/// The real-time step of the library runs of the cases V20b.
+const V20B_HSTEP: f64 = 0.05;
+
+/// The solver table of the runs of the cases V20b through the run layer.
+const V20B_SOLVER: &str = "[solver]\nnt = 10\nntau = 32\ntmax = 0.5\nbeta = 10.0\norder = 4\n";
+
+/// The double occupancy of the determinant rule alone, and with the total
+/// double occupancy.
+const V20B_DETERMINANT: &str = "[observables]\nlist = [\"double_occupancy\"]\n";
+const V20B_TOTAL: &str =
+    "[observables]\nlist = [\"double_occupancy\", \"double_occupancy_total\"]\n";
+
+/// The bound of `| d_U - ED | / lambda^2` at the three couplings of the
+/// case V20b-2: three times the largest measured value, `3.783e-2` under
+/// `tpp` at `lambda = 0.1`.
+const V20B_WEAK_BOUND: f64 = 0.114;
+
+/// The bound of the distance of the case V20b-3 for the approximations
+/// whose skeleton diagrams are rings (`hf`, `2b`, `gw`): three times the
+/// largest measured value, `7.5e-6` under `gw` on the dimer, the
+/// truncation of the central difference (on the dimer the distance of
+/// `gw` falls by about four per halving of `delta`).
+const V20B_RING_BOUND: f64 = 2.3e-5;
+
+/// The bound of the distance of the case V20b-3 for the ladders (`tpp`,
+/// `tph`): three times the largest measured value, `1.54e-4` under `tph`
+/// on the dimer. The distance of the ladders does not fall with `delta`:
+/// on the dimer it fell with the Matsubara grid in a probe of the stage
+/// (`8.0e-6` at `ntau = 48`, `4.5e-7` at `96` under `tpp`), the error of
+/// the grid for the VIE2 solve of the ladder.
+const V20B_LADDER_BOUND: f64 = 4.7e-4;
+
+/// The `[cluster]` table of the half-filled dimer with the hopping `1`,
+/// `u = 1.5` and `mu = 0.75`, under `approximation`, with the bond `v` of
+/// the amplitude `v` when it is given.
+fn v20b_cluster_table(approximation: &str, v: Option<f64>) -> String {
+    let bond = v.map_or(String::new(), |v| {
+        format!("v = [{{ i = 0, j = 1, v = {v} }}]\n")
+    });
+    format!(
+        "[cluster]\napproximation = \"{approximation}\"\nsites = 2\n\
+         hopping = [{{ i = 0, j = 1, t = 1.0 }}]\nu = [1.5, 1.5]\n{bond}mu = 0.75\n"
+    )
+}
+
+/// The `[lattice]` table of the ring of four cells with the hopping `1`
+/// and the same keys per cell, with the nearest-neighbour bond `v` of the
+/// amplitude `v` when it is given.
+fn v20b_lattice_table(approximation: &str, v: Option<f64>) -> String {
+    let bond = v.map_or(String::new(), |v| {
+        format!("v = [{{ oi = 0, oj = 0, r = [1], v = {v} }}]\n")
+    });
+    format!(
+        "[lattice]\napproximation = \"{approximation}\"\nnk = [4]\n\
+         hopping = [{{ oi = 0, oj = 0, r = [1], t = 1.0 }}]\nu = [1.5]\n{bond}mu = 0.75\n"
+    )
+}
+
+/// The rows of `double_occupancy_total.txt` of a run of the cases V20b.
+fn v20b_total(dir: &Path) -> Vec<Vec<f64>> {
+    read_table(&dir.join("double_occupancy_total.txt"))
+}
+
+/// Case V20b-1: the total double occupancy with a bond through the run
+/// layer (`docs/theory/channels.md`, section 6). A bond of amplitude zero
+/// gives the file of the model without the bond (items 1 and 2); under
+/// Hartree-Fock the rows are the determinant rule of
+/// `double_occupancy.txt` (item 3); the solve is untouched: `energy.txt`
+/// and `density.txt` are the same with and without the observable in the
+/// list, and the file is the same at one and two threads (item 7).
+#[test]
+fn v20b_1_the_channel_through_the_run_layer() {
+    type Table = fn(&str, Option<f64>) -> String;
+    for (model, table, label) in [
+        (Model::Cluster, v20b_cluster_table as Table, "cluster"),
+        (Model::Lattice, v20b_lattice_table as Table, "lattice"),
+    ] {
+        // a bond of amplitude zero: the channel is the potential energy itself
+        let free = run_into(
+            model,
+            &format!("{}{V20B_SOLVER}{V20B_TOTAL}", table("2b", None)),
+            &format!("v20b-1-{label}-free"),
+            1,
+        );
+        let zero = run_into(
+            model,
+            &format!("{}{V20B_SOLVER}{V20B_TOTAL}", table("2b", Some(0.0))),
+            &format!("v20b-1-{label}-zero"),
+            1,
+        );
+        let (free_rows, zero_rows) = (v20b_total(&free), v20b_total(&zero));
+        let _ = fs::remove_dir_all(&free);
+        let _ = fs::remove_dir_all(&zero);
+        assert_eq!(free_rows.len(), 11, "{label}");
+        assert_eq!(zero_rows.len(), free_rows.len(), "{label}");
+        let worst = free_rows
+            .iter()
+            .zip(&zero_rows)
+            .map(|(a, b)| (a[1] - b[1]).abs())
+            .fold(0.0, f64::max);
+        eprintln!(
+            "V20b-1: {label}: a bond of amplitude zero against the model without the bond: {} rows, |d_U - d_U| {worst:.3e}",
+            free_rows.len()
+        );
+        assert!(worst <= 1e-12, "{label}: {worst:.3e}");
+
+        // Hartree-Fock: the rows are the determinant rule of `double_occupancy.txt`
+        let dir = run_into(
+            model,
+            &format!("{}{V20B_SOLVER}{V20B_TOTAL}", table("hf", Some(0.5))),
+            &format!("v20b-1-{label}-hf"),
+            1,
+        );
+        let total = v20b_total(&dir);
+        let determinant = read_table(&dir.join("double_occupancy.txt"));
+        let _ = fs::remove_dir_all(&dir);
+        // `# t site orb d` for a cluster, two rows per step; `# t d` for a lattice
+        let (per_step, column) = if model == Model::Cluster {
+            (2, 3)
+        } else {
+            (1, 1)
+        };
+        assert_eq!(determinant.len(), per_step * total.len(), "{label}");
+        let worst = total
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                let rule: f64 = determinant[per_step * i..per_step * (i + 1)]
+                    .iter()
+                    .map(|row| row[column])
+                    .sum();
+                (d[1] - rule).abs()
+            })
+            .fold(0.0, f64::max);
+        eprintln!("V20b-1: {label}: Hartree-Fock, |d_U - sum_i d_i| {worst:.3e}");
+        assert!(worst <= 1e-12, "{label}: Hartree-Fock {worst:.3e}");
+
+        // the solve is untouched, and the file does not depend on the threads
+        let plain = run_into(
+            model,
+            &format!("{}{V20B_SOLVER}{V20B_DETERMINANT}", table("gw", Some(0.3))),
+            &format!("v20b-1-{label}-plain"),
+            1,
+        );
+        let with = run_into(
+            model,
+            &format!("{}{V20B_SOLVER}{V20B_TOTAL}", table("gw", Some(0.3))),
+            &format!("v20b-1-{label}-with"),
+            1,
+        );
+        let two = run_into(
+            model,
+            &format!("{}{V20B_SOLVER}{V20B_TOTAL}", table("gw", Some(0.3))),
+            &format!("v20b-1-{label}-two-threads"),
+            2,
+        );
+        for file in ["energy.txt", "density.txt"] {
+            let a = fs::read_to_string(plain.join(file)).unwrap();
+            let b = fs::read_to_string(with.join(file)).unwrap();
+            assert!(a == b, "{label}: {file} changed with the channel");
+        }
+        let a = fs::read_to_string(with.join("double_occupancy_total.txt")).unwrap();
+        let b = fs::read_to_string(two.join("double_occupancy_total.txt")).unwrap();
+        for dir in [&plain, &with, &two] {
+            let _ = fs::remove_dir_all(dir);
+        }
+        eprintln!(
+            "V20b-1: {label}: gw with a bond: {} rows at one and two threads, equal {}",
+            a.lines().count() - 1,
+            a == b
+        );
+        assert!(a == b, "{label}: the file depends on the number of threads");
+    }
+}
+
+/// The approximations of the cluster that take a bond, behind
+/// `SelfEnergy`, with their instantaneous block and their channel.
+enum ClusterApprox {
+    /// `hf`.
+    HartreeFock(HartreeFock),
+
+    /// `2b`.
+    SecondBorn(SecondBorn),
+
+    /// `gw`.
+    Gw(GW),
+
+    /// `tpp`.
+    Tpp(TMatrixPP),
+
+    /// `tph`.
+    Tph(TMatrixPH),
+}
+
+impl ClusterApprox {
+    /// The approximation `name` of `cluster` on a grid with `nt` steps
+    /// of `hstep`.
+    fn new(name: &str, cluster: &Cluster, nt: i64, hstep: f64) -> ClusterApprox {
+        match name {
+            "hf" => ClusterApprox::HartreeFock(HartreeFock::new(cluster, nt)),
+            "2b" => ClusterApprox::SecondBorn(SecondBorn::new(cluster, nt, hstep)),
+            "gw" => ClusterApprox::Gw(GW::new(cluster, nt, hstep)),
+            "tpp" => ClusterApprox::Tpp(TMatrixPP::new(cluster, nt, hstep)),
+            "tph" => ClusterApprox::Tph(TMatrixPH::new(cluster, nt, hstep)),
+            other => panic!("V20b: no cluster approximation {other}"),
+        }
+    }
+
+    /// The approximation behind the trait.
+    fn solver(&mut self) -> &mut dyn SelfEnergy {
+        match self {
+            ClusterApprox::HartreeFock(a) => a,
+            ClusterApprox::SecondBorn(a) => a,
+            ClusterApprox::Gw(a) => a,
+            ClusterApprox::Tpp(a) => a,
+            ClusterApprox::Tph(a) => a,
+        }
+    }
+
+    /// `Sigma^HF` of the library step `tstp` of the latest evaluation.
+    fn sigma_h(&self, tstp: i64) -> &DenseMat {
+        match self {
+            ClusterApprox::HartreeFock(a) => a.sigma_at(tstp),
+            ClusterApprox::SecondBorn(a) => a.sigma_hartree_at(tstp),
+            ClusterApprox::Gw(a) => a.sigma_hartree_at(tstp),
+            ClusterApprox::Tpp(a) => a.sigma_hartree_at(tstp),
+            ClusterApprox::Tph(a) => a.sigma_hartree_at(tstp),
+        }
+    }
+
+    /// The channel of the interaction energy of the latest evaluation.
+    fn channel(&self) -> Option<&[f64]> {
+        match self {
+            ClusterApprox::HartreeFock(a) => a.hubbard_channel(),
+            ClusterApprox::SecondBorn(a) => a.hubbard_channel(),
+            ClusterApprox::Gw(a) => a.hubbard_channel(),
+            ClusterApprox::Tpp(a) => a.hubbard_channel(),
+            ClusterApprox::Tph(a) => a.hubbard_channel(),
+        }
+    }
+}
+
+/// The approximations of the lattice that take a bond, behind
+/// `SelfEnergy`, with their instantaneous blocks and their channel.
+enum LatticeApprox {
+    /// `hf`.
+    HartreeFock(KPointHartreeFock),
+
+    /// `2b`.
+    SecondBorn(KPointSecondBorn),
+
+    /// `gw`.
+    Gw(KPointGW),
+
+    /// `tpp`.
+    Tpp(KPointTPP),
+
+    /// `tph`.
+    Tph(KPointTPH),
+}
+
+impl LatticeApprox {
+    /// The approximation `name` of `lattice` on a grid with `nt` steps
+    /// of `hstep`.
+    fn new(name: &str, lattice: &Lattice, nt: i64, hstep: f64) -> LatticeApprox {
+        match name {
+            "hf" => LatticeApprox::HartreeFock(KPointHartreeFock::new(lattice, nt)),
+            "2b" => LatticeApprox::SecondBorn(KPointSecondBorn::new(lattice, nt, hstep)),
+            "gw" => LatticeApprox::Gw(KPointGW::new(lattice, nt, hstep)),
+            "tpp" => LatticeApprox::Tpp(KPointTPP::new(lattice, nt, hstep)),
+            "tph" => LatticeApprox::Tph(KPointTPH::new(lattice, nt, hstep)),
+            other => panic!("V20b: no lattice approximation {other}"),
+        }
+    }
+
+    /// The approximation behind the trait.
+    fn solver(&mut self) -> &mut dyn SelfEnergy {
+        match self {
+            LatticeApprox::HartreeFock(a) => a,
+            LatticeApprox::SecondBorn(a) => a,
+            LatticeApprox::Gw(a) => a,
+            LatticeApprox::Tpp(a) => a,
+            LatticeApprox::Tph(a) => a,
+        }
+    }
+
+    /// `Sigma^HF` of the k point `k` and the spin `spin` at the library
+    /// step `tstp` of the latest evaluation.
+    fn sigma_h(&self, tstp: i64, k: usize, spin: usize) -> &DenseMat {
+        match self {
+            LatticeApprox::HartreeFock(a) => a.sigma_at(tstp, k, spin),
+            LatticeApprox::SecondBorn(a) => a.sigma_at(tstp, k, spin),
+            LatticeApprox::Gw(a) => a.sigma_at(tstp, k, spin),
+            LatticeApprox::Tpp(a) => a.sigma_at(tstp, k, spin),
+            LatticeApprox::Tph(a) => a.sigma_at(tstp, k, spin),
+        }
+    }
+
+    /// The channel of the interaction energy of the latest evaluation.
+    fn channel(&self) -> Option<&[f64]> {
+        match self {
+            LatticeApprox::HartreeFock(a) => a.hubbard_channel(),
+            LatticeApprox::SecondBorn(a) => a.hubbard_channel(),
+            LatticeApprox::Gw(a) => a.hubbard_channel(),
+            LatticeApprox::Tpp(a) => a.hubbard_channel(),
+            LatticeApprox::Tph(a) => a.hubbard_channel(),
+        }
+    }
+}
+
+/// The error of the total double occupancy of the Matsubara slot, the
+/// last entry of the channel, under `name`: the dimer `U = lambda`,
+/// `V = lambda / 2`, `mu = 0.3`, against the exact thermal state.
+fn v20b_weak_coupling(name: &str, lambda: f64) -> f64 {
+    let dimer = |u: f64, v: f64| {
+        Cluster::new(
+            2,
+            1,
+            vec![Coupling::constant(0.0); 2],
+            vec![(0, 1, Coupling::constant(1.0))],
+            vec![Coupling::constant(u); 2],
+            vec![(0, 1, Coupling::constant(v))],
+            Coupling::constant(0.3),
+        )
+        .unwrap()
+    };
+    let run = Run::with_grid(&dimer(lambda, lambda / 2.0), 4, 0.5, 4, 24, 5.0, V20B_HSTEP);
+    let mut approx = ClusterApprox::new(
+        name,
+        &dimer(lambda, lambda / 2.0),
+        run.contour.nt,
+        V20B_HSTEP,
+    );
+    approx.solver().resolve_channels();
+    let _ = run.solve(approx.solver());
+    let channel = approx
+        .channel()
+        .expect("the channel is resolved with a bond");
+    let d_u = channel[channel.len() - 1] / lambda;
+    let model = HubbardModel::new(2, vec![0.0; 2], vec![(0, 1, 1.0)], vec![lambda; 2], 0.3)
+        .with_v(vec![(0, 1, lambda / 2.0)]);
+    let state = ThermalState::new(&model, 5.0);
+    let exact: f64 = (0..2).map(|i| state.double_occupancy(&model, i)).sum();
+    (d_u - exact).abs()
+}
+
+/// Case V20b-2: the first-order coefficient of the total double occupancy
+/// with a bond is exact (`docs/theory/channels.md`, section 6, item 4): on
+/// the Matsubara slot of the dimer `U = lambda`, `V = lambda / 2` the
+/// error of `d_U` against the exact thermal state is of the order
+/// `lambda^2` for `2b`, `gw`, `tpp` and `tph`: bounded over `lambda^2` at
+/// `lambda = 0.4, 0.2, 0.1`, and at most a fifth of its value at `0.4`
+/// when `lambda` is at `0.1`; under Hartree-Fock, which lacks the
+/// first-order correlation term, the ratio stays above a fifth (the order
+/// `lambda` keeps a quarter).
+#[test]
+fn v20b_2_weak_coupling_with_a_bond_against_ed() {
+    let mut worst = 0.0f64;
+    let mut first_order = 0.0f64;
+    for name in ["hf", "2b", "gw", "tpp", "tph"] {
+        let errors: Vec<f64> = [0.4, 0.2, 0.1]
+            .map(|lambda| v20b_weak_coupling(name, lambda))
+            .to_vec();
+        eprintln!(
+            "V20b-2: {name}: |d_U - ED| at lambda 0.4 / 0.2 / 0.1: {:.3e} / {:.3e} / {:.3e}; over lambda^2: {:.3e} / {:.3e} / {:.3e}; e (0.1) / e (0.4) {:.3}",
+            errors[0],
+            errors[1],
+            errors[2],
+            errors[0] / 0.16,
+            errors[1] / 0.04,
+            errors[2] / 0.01,
+            errors[2] / errors[0]
+        );
+        if name == "hf" {
+            first_order = errors[2] / errors[0];
+        } else {
+            worst = worst
+                .max(errors[0] / 0.16)
+                .max(errors[1] / 0.04)
+                .max(errors[2] / 0.01);
+            assert!(
+                errors[2] <= 0.2 * errors[0],
+                "{name}: the error is not of the order lambda^2"
+            );
+        }
+    }
+    assert!(
+        worst <= V20B_WEAK_BOUND,
+        "|d_U - ED| over lambda^2: {worst:.3e}"
+    );
+    assert!(
+        first_order > 0.2,
+        "Hartree-Fock: e (0.1) / e (0.4) {first_order:.3}, not the order lambda"
+    );
+}
+
+/// The intervals of the composite Simpson rule of the cases V20b-3.
+const V20B_INTERVALS: usize = 64;
+
+/// The relative step of the central difference of the cases V20b-3.
+const V20B_DELTA: f64 = 0.01;
+
+/// The bound of the distance of the coupling-constant integral from
+/// `e_h + e_corr / 2` under the second Born: the measured value is
+/// `2.2e-16`, the rounding of the integral.
+const V20B_INTEGRAL_BOUND: f64 = 1e-12;
+
+/// The input `g` with every stored element scaled by `lambda`.
+fn v20b_scaled(g: &GreenSet, lambda: f64, contour: &Contour) -> GreenSet {
+    let mut out = GreenSet::zeros(contour, g.layout(), g.n_points());
+    for (a, b) in out.iter_mut().zip(g.iter()) {
+        for (x, y) in a.mat.raw_mut().iter_mut().zip(b.mat.raw()) {
+            *x = y.scale(lambda);
+        }
+        for (x, y) in a.ret.raw_mut().iter_mut().zip(b.ret.raw()) {
+            *x = y.scale(lambda);
+        }
+        for (x, y) in a.less.raw_mut().iter_mut().zip(b.less.raw()) {
+            *x = y.scale(lambda);
+        }
+        for (x, y) in a.lmix.raw_mut().iter_mut().zip(b.lmix.raw()) {
+            *x = y.scale(lambda);
+        }
+    }
+    out
+}
+
+/// The integral of `f` over `[0, 1]`, `f` given at the `intervals + 1`
+/// points `i / intervals`, by the composite Simpson rule; `intervals` is
+/// even.
+fn v20b_simpson(intervals: usize, f: impl Fn(usize) -> f64) -> f64 {
+    let h = 1.0 / intervals as f64;
+    let mut sum = f(0) + f(intervals);
+    for i in 1..intervals {
+        sum += if i % 2 == 1 { 4.0 } else { 2.0 } * f(i);
+    }
+    sum * h / 3.0
+}
+
+/// The Luttinger-Ward functional of the fixed `g` on the Matsubara slot
+/// under the cluster approximation that `make` builds: the
+/// coupling-constant integral
+/// `Phi [ G ] = int_0^1 d lambda Tr [ Sigma [ lambda G ] G ]`, twice
+/// `E_pot ( Sigma [ lambda G ], G )` with `E_pot` the Hartree-Fock part
+/// and the Galitskii term over the unscaled `G`, by the composite Simpson
+/// rule with `intervals` intervals; the integrand vanishes at
+/// `lambda = 0`, where `Sigma [ 0 ] = 0`.
+fn v20b_functional_cluster(
+    run: &Run,
+    g: &GreenSet,
+    make: &dyn Fn() -> ClusterApprox,
+    intervals: usize,
+) -> f64 {
+    let ctx = run.ctx();
+    let gb = g.get(KPointIdx(0), 0);
+    let rho = density_matrix(gb, MATSUBARA);
+    let (beta, dt) = (run.contour.beta, run.contour.dt());
+    // `(e_h, e_corr)` of `Sigma [ lambda g ]` with `g`
+    let value = |lambda: f64| -> (f64, f64) {
+        let mut approx = make();
+        let scaled = v20b_scaled(g, lambda, &run.contour);
+        let mut sigma = run.greens();
+        let mut h_eff = run.h.clone();
+        approx
+            .solver()
+            .matsubara(&ctx, &scaled, &mut sigma, &mut h_eff)
+            .unwrap();
+        (
+            hf_potential_energy(approx.sigma_h(MATSUBARA), &rho),
+            correlation_energy(
+                MATSUBARA,
+                gb,
+                sigma.get(KPointIdx(0), 0),
+                &run.integ,
+                beta,
+                dt,
+            ),
+        )
+    };
+    v20b_simpson(intervals, |i| {
+        let lambda = i as f64 / intervals as f64;
+        let (e_h, e_corr) = value(lambda);
+        2.0 * (e_h + e_corr)
+    })
+}
+
+/// The Luttinger-Ward functional of the fixed `g` on the Matsubara slot
+/// under the lattice approximation that `make` builds: the
+/// coupling-constant integral of `v20b_functional_cluster` over the sum
+/// of the blocks `(k, spin)`.
+fn v20b_functional_lattice(
+    run: &LatticeRun,
+    g: &GreenSet,
+    make: &dyn Fn() -> LatticeApprox,
+    intervals: usize,
+) -> f64 {
+    let ctx = run.ctx();
+    let (beta, dt) = (run.contour.beta, run.contour.dt());
+    // `(e_h, e_corr)` of `Sigma [ lambda g ]` with `g`
+    let value = |lambda: f64| -> (f64, f64) {
+        let mut approx = make();
+        let scaled = v20b_scaled(g, lambda, &run.contour);
+        let mut sigma = run.greens();
+        let mut h_eff = run.h.clone();
+        approx
+            .solver()
+            .matsubara(&ctx, &scaled, &mut sigma, &mut h_eff)
+            .unwrap();
+        let mut sigma_h = Vec::with_capacity(run.lattice.nk() * SPIN);
+        for k in 0..run.lattice.nk() {
+            for spin in 0..SPIN {
+                sigma_h.push(approx.sigma_h(MATSUBARA, k, spin).clone());
+            }
+        }
+        let e_h = hf_potential_energy_k(MATSUBARA, &run.lattice, g, &sigma_h);
+        let total = potential_energy(
+            MATSUBARA,
+            &run.lattice,
+            g,
+            &sigma,
+            &sigma_h,
+            &run.integ,
+            beta,
+            dt,
+        );
+        (e_h, total - e_h)
+    };
+    v20b_simpson(intervals, |i| {
+        let lambda = i as f64 / intervals as f64;
+        let (e_h, e_corr) = value(lambda);
+        2.0 * (e_h + e_corr)
+    })
+}
+
+/// The dimer with the hopping `1`, the on-site `u`, the bond `v` and the
+/// chemical potential `mu`.
+fn v20b_dimer(u: f64, v: f64, mu: f64) -> Cluster {
+    Cluster::new(
+        2,
+        1,
+        vec![Coupling::constant(0.0); 2],
+        vec![(0, 1, Coupling::constant(1.0))],
+        vec![Coupling::constant(u); 2],
+        vec![(0, 1, Coupling::constant(v))],
+        Coupling::constant(mu),
+    )
+    .unwrap()
+}
+
+/// Case V20b-3 under `name` on the cluster: the dimer `U = 2`, `V = 1`,
+/// `mu = 1`; the distance on the Matsubara slot between `d_U` of the
+/// channel and the central difference at fixed `G` of the Luttinger-Ward
+/// functional, every on-site coupling scaled by `1 +- delta` and the bond
+/// unchanged.
+fn v20b_functional_cluster_distance(name: &str, delta: f64, intervals: usize) -> f64 {
+    let u = 2.0;
+    let cluster = v20b_dimer(u, 1.0, 1.0);
+    let run = Run::with_grid(&cluster, 4, 0.5, 4, 24, 5.0, V20B_HSTEP);
+    let mut approx = ClusterApprox::new(name, &cluster, run.contour.nt, V20B_HSTEP);
+    approx.solver().resolve_channels();
+    let (g, _) = run.solve(approx.solver());
+    let channel = approx
+        .channel()
+        .expect("the channel is resolved with a bond")
+        .to_vec();
+    let functional = |u: f64| {
+        let scaled_cluster = v20b_dimer(u, 1.0, 1.0);
+        let make = || ClusterApprox::new(name, &scaled_cluster, run.contour.nt, V20B_HSTEP);
+        v20b_functional_cluster(&run, &g, &make, intervals)
+    };
+    let difference =
+        (functional((1.0 + delta) * u) - functional((1.0 - delta) * u)) / (2.0 * delta * u);
+    (difference - channel[channel.len() - 1] / u).abs()
+}
+
+/// Case V20b-3 under `name` on the lattice: the ring of four cells with
+/// the hopping `- 1`, `U = 2`, `V = 1`, `mu = 1`; the distance on the
+/// Matsubara slot between `d_U` of the channel and the central difference
+/// at fixed `G` of the Luttinger-Ward functional.
+fn v20b_functional_lattice_distance(name: &str, delta: f64, intervals: usize) -> f64 {
+    let u = 2.0;
+    let ring =
+        |u: f64| ring_with_bonds(4, -1.0, Coupling::constant(u), Coupling::constant(1.0), 1.0);
+    let run = LatticeRun::with_grid(&ring(u), 4, 0.5, 4, 24, 5.0, V20B_HSTEP);
+    let mut approx = LatticeApprox::new(name, &ring(u), run.contour.nt, V20B_HSTEP);
+    approx.solver().resolve_channels();
+    let (g, _) = run.solve(approx.solver());
+    let channel = approx
+        .channel()
+        .expect("the channel is resolved with a bond")
+        .to_vec();
+    let functional = |u: f64| {
+        let scaled_ring = ring(u);
+        let make = || LatticeApprox::new(name, &scaled_ring, run.contour.nt, V20B_HSTEP);
+        v20b_functional_lattice(&run, &g, &make, intervals)
+    };
+    let difference =
+        (functional((1.0 + delta) * u) - functional((1.0 - delta) * u)) / (2.0 * delta * u);
+    (difference - channel[channel.len() - 1] / u).abs()
+}
+
+/// The check of the integral itself under the second Born, whose skeleton
+/// diagrams are of the second order: the functional of the fixed `G` is
+/// `e_h + e_corr / 2` there; the distance of the two on the dimer `U = 2`,
+/// `V = 1`, `mu = 1`.
+fn v20b_born_functional_identity() -> f64 {
+    let cluster = v20b_dimer(2.0, 1.0, 1.0);
+    let run = Run::with_grid(&cluster, 4, 0.5, 4, 24, 5.0, V20B_HSTEP);
+    let mut approx = ClusterApprox::new("2b", &cluster, run.contour.nt, V20B_HSTEP);
+    let (g, _) = run.solve(approx.solver());
+    let make = || ClusterApprox::new("2b", &cluster, run.contour.nt, V20B_HSTEP);
+    let functional = v20b_functional_cluster(&run, &g, &make, V20B_INTERVALS);
+    let mut direct = make();
+    let mut sigma = run.greens();
+    let mut h_eff = run.h.clone();
+    direct
+        .solver()
+        .matsubara(&run.ctx(), &g, &mut sigma, &mut h_eff)
+        .unwrap();
+    let gb = g.get(KPointIdx(0), 0);
+    let rho = density_matrix(gb, MATSUBARA);
+    let expected = hf_potential_energy(direct.sigma_h(MATSUBARA), &rho)
+        + 0.5
+            * correlation_energy(
+                MATSUBARA,
+                gb,
+                sigma.get(KPointIdx(0), 0),
+                &run.integ,
+                run.contour.beta,
+                run.contour.dt(),
+            );
+    eprintln!(
+        "V20b-3: the second Born on the fixed G: the integral {functional:.12}, e_h + e_corr / 2 {expected:.12}"
+    );
+    (functional - expected).abs()
+}
+
+/// Case V20b-3: the Hellmann-Feynman theorem at fixed `G`
+/// (`docs/theory/channels.md`, section 2 and section 6, item 5): the
+/// double occupancy is the derivative at fixed `G` of the Luttinger-Ward
+/// functional towards `U`, and `d_U` of the channel is that derivative on
+/// the Matsubara slot: the central difference of the functional with every
+/// on-site coupling scaled by `1 +- delta`, the bond unchanged, against
+/// `d_U`, for `hf`, `2b`, `gw`, `tpp` and `tph` on the dimer `U = 2`,
+/// `V = 1` and on the ring of four cells. The functional comes from the
+/// coupling-constant integral, checked on the second Born, whose
+/// functional of the fixed `G` is `e_h + e_corr / 2`. The distance of the
+/// rings is the truncation of the central difference (`V20B_RING_BOUND`);
+/// the distance of the ladders is the error of the Matsubara grid for
+/// their VIE2 solve (`V20B_LADDER_BOUND`).
+#[test]
+fn v20b_3_hellmann_feynman_at_fixed_g() {
+    let identity = v20b_born_functional_identity();
+    eprintln!(
+        "V20b-3: the integral under the second Born: |Phi - (e_h + e_corr / 2)| {identity:.3e}"
+    );
+    assert!(identity <= V20B_INTEGRAL_BOUND, "{identity:.3e}");
+    for name in ["hf", "2b", "gw", "tpp", "tph"] {
+        let cluster = v20b_functional_cluster_distance(name, V20B_DELTA, V20B_INTERVALS);
+        let lattice = v20b_functional_lattice_distance(name, V20B_DELTA, V20B_INTERVALS);
+        let bound = if matches!(name, "tpp" | "tph") {
+            V20B_LADDER_BOUND
+        } else {
+            V20B_RING_BOUND
+        };
+        eprintln!(
+            "V20b-3: {name}: |d Phi / d U - d_U| at fixed G on the Matsubara slot: cluster {cluster:.3e}, lattice {lattice:.3e}"
+        );
+        assert!(cluster <= bound, "{name}: cluster {cluster:.3e}");
+        assert!(lattice <= bound, "{name}: lattice {lattice:.3e}");
+    }
 }

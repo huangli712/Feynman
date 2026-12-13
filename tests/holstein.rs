@@ -2138,3 +2138,179 @@ fn h20_cross_self_energy_is_its_formula_without_inversion_symmetry() {
         "the variants are not distinguished: the row {dr:.3e}, the mode q {dm:.3e}"
     );
 }
+
+/// The ring of four cells with the nearest-neighbour bond `V` after the
+/// quench `U: 1 -> 2`, or at the constant `U = 1` without a drive.
+fn bonded_ring(quench: bool) -> Lattice {
+    let u = if quench {
+        Coupling::driven(1.0, 2.0, Drive::step(0.0))
+    } else {
+        Coupling::constant(1.0)
+    };
+    ring_with_bonds(4, -1.0, u, Coupling::constant(0.5), 1.0)
+}
+
+/// The run of `2b+migdal` on `lattice` at `g = 0.4`, with the cross
+/// diagram or without it, on the grid of the profile and `threads`
+/// threads: the run, the approximation and the phonon observables of the
+/// steps with the Green's function.
+fn bonded_solve(
+    lattice: &Lattice,
+    cross: bool,
+    threads: usize,
+) -> (LatticeRun, KPointHubbardHolstein, GreenSet, PhononSeries) {
+    let n = lattice.nk();
+    let model = holstein(lattice, vec![Coupling::constant(0.4); n], vec![1.0; n]);
+    let mut run = LatticeRun::with_grid(
+        lattice,
+        profile_order(),
+        0.5,
+        40,
+        profile_ntau(),
+        5.0,
+        HSTEP,
+    );
+    run.solver.threads = threads;
+    let nt = run.contour.nt;
+    let mut hh = if cross {
+        KPointHubbardHolstein::with_cross(&model, nt, HSTEP)
+    } else {
+        KPointHubbardHolstein::new(&model, nt, HSTEP)
+    };
+    let (g, _) = run.solve(&mut hh);
+    let series = phonon_series(&run, &g, hh.migdal());
+    (run, hh, g, series)
+}
+
+/// The total energy per cell of every step of a bonded run:
+/// `E_0 + E_U + E_ep + E_ph`.
+fn bonded_energy(
+    run: &LatticeRun,
+    hh: &KPointHubbardHolstein,
+    g: &GreenSet,
+    series: &PhononSeries,
+) -> Vec<f64> {
+    (0..=run.contour.nt)
+        .map(|tstp| {
+            let e_u = hh_potential_energy(hh, tstp, run, g);
+            let i = tstp as usize;
+            series.e0[i] + e_u + series.e_ep[i] + series.e_ph[i]
+        })
+        .collect()
+}
+
+/// Case H24 (V21b of the v5 plan): `2b+migdal+cross` takes the non-local
+/// bonds through the whole mixed order (`docs/theory/migdal.md`, section
+/// 4.2). On the ring of `N = 4` with the nearest-neighbour bond `V`, at
+/// `g = 0` the cross self-energy is zero and the run is the second Born
+/// run with the bond (short grid), and after the quench `U: 1 -> 2` at
+/// the constant `g` the particle number and `E_0 + E_U + E_ep + E_ph` per
+/// cell stay at their values at the quench, with the diagram as without
+/// it.
+#[test]
+fn h24_cross_diagram_with_bonds() {
+    let (beta, nt, ntau, hstep) = (5.0, 5, 8, 5.0e-2);
+    let lattice = bonded_ring(true);
+    // g = 0: the second Born run with the bond
+    let model = holstein(&lattice, vec![Coupling::constant(0.0); 4], vec![1.0; 4]);
+    let run = LatticeRun::with_grid(&lattice, 2, 0.5, nt, ntau, beta, hstep);
+    let (gb, sb) = run.solve(&mut KPointSecondBorn::new(&lattice, nt, hstep));
+    let mut hh = KPointHubbardHolstein::with_cross(&model, nt, hstep);
+    let (gh, sh) = run.solve(&mut hh);
+    let dc = set_norm(hh.sigma_cross().expect("the cross diagram is present"));
+    let (dg, ds) = (set_difference(&gh, &gb), set_difference(&sh, &sb));
+    eprintln!("H24: limit g = 0 with the bond: G {dg:.3e} Sigma {ds:.3e} cross {dc:.3e}");
+    assert!(
+        dg <= 1e-14 && ds <= 1e-14 && dc == 0.0,
+        "g = 0: G {dg:.3e}, Sigma {ds:.3e}, cross {dc:.3e}"
+    );
+    // the conservation after the quench, with and without the diagram
+    let mut drifts = Vec::new();
+    for cross in [false, true] {
+        let (run, hh, g, series) = bonded_solve(&lattice, cross, 1);
+        let etot = bonded_energy(&run, &hh, &g, &series);
+        let (dn, de) = (
+            drift(&series.n, 0, series.n[0]),
+            drift(&etot, 0, series.n[0]),
+        );
+        eprintln!("H24: quench with the bond, cross {cross}: |dN|/N {dn:.3e}, |dE|/N {de:.3e}");
+        drifts.push((dn, de));
+    }
+    // measured: quick 8.169e-4 / 2.228e-3 (the solver order 2), release
+    // 8.986e-6 / 5.050e-5 (the order 4) with the diagram, 8.649e-4 / 2.418e-3
+    // and 1.000e-5 / 5.460e-5 without it; the thresholds are three times the
+    // measured values, rounded up
+    let (tol_n, tol_e) = if is_release() {
+        (2.7e-5, 1.6e-4)
+    } else {
+        (2.5e-3, 6.7e-3)
+    };
+    let (dn, de) = drifts[1];
+    assert!(dn <= tol_n, "|dN|/N {dn:.3e}");
+    assert!(de <= tol_e, "|dE|/N {de:.3e}");
+}
+
+/// Case H25 (V21b of the v5 plan): in thermal equilibrium, without a
+/// drive, the bonded cross diagram keeps the state stationary: the
+/// particle number, the phonon number and the total energy per cell stay
+/// at their Matsubara values, with the diagram as without it.
+#[test]
+fn h25_cross_diagram_with_bonds_equilibrium() {
+    let lattice = bonded_ring(false);
+    let mut drifts = Vec::new();
+    for cross in [false, true] {
+        let (run, hh, g, series) = bonded_solve(&lattice, cross, 1);
+        let etot = bonded_energy(&run, &hh, &g, &series);
+        let (dn, dph, de) = (
+            drift(&series.n, 0, series.n[0]),
+            drift(&series.n_ph, 0, series.n_ph[0]),
+            drift(&etot, 0, series.n[0]),
+        );
+        eprintln!(
+            "H25: equilibrium, cross {cross}: |dN|/N {dn:.3e}, |dn_ph| {dph:.3e}, |dE|/N {de:.3e}"
+        );
+        drifts.push((dn, dph, de));
+    }
+    // measured: quick 1.407e-3 / 1.110e-3 / 2.174e-3 (the solver order 2),
+    // release 1.048e-5 / 4.246e-5 / 2.311e-5 (the order 4) with the diagram,
+    // 1.483e-3 / 1.245e-3 / 2.285e-3 and 1.184e-5 / 5.242e-5 / 2.546e-5
+    // without it; the thresholds are three times the measured values, rounded
+    // up
+    let (tol_n, tol_ph, tol_e) = if is_release() {
+        (3.2e-5, 1.3e-4, 7.0e-5)
+    } else {
+        (4.3e-3, 3.4e-3, 6.6e-3)
+    };
+    let (dn, dph, de) = drifts[1];
+    assert!(dn <= tol_n, "|dN|/N {dn:.3e}");
+    assert!(dph <= tol_ph, "|dn_ph| {dph:.3e}");
+    assert!(de <= tol_e, "|dE|/N {de:.3e}");
+}
+
+/// Case H26 (V21b of the v5 plan): the bonded cross diagram on one and on
+/// four threads gives the same `G`, `Sigma` and cross self-energy.
+#[test]
+fn h26_cross_diagram_with_bonds_threads() {
+    let lattice = bonded_ring(true);
+    let model = holstein(&lattice, vec![Coupling::constant(0.4); 4], vec![1.0; 4]);
+    let solve = |threads: usize| {
+        let mut run = LatticeRun::with_grid(&lattice, 2, 0.5, 10, 64, 5.0, HSTEP);
+        run.solver.threads = threads;
+        let nt = run.contour.nt;
+        let mut hh = KPointHubbardHolstein::with_cross(&model, nt, HSTEP);
+        let (g, sigma) = run.solve(&mut hh);
+        (hh, g, sigma)
+    };
+    let (first, g1, s1) = solve(1);
+    let (second, g2, s2) = solve(4);
+    let (dg, ds) = (set_difference(&g1, &g2), set_difference(&s1, &s2));
+    let dc = set_difference(
+        first.sigma_cross().expect("the cross diagram is present"),
+        second.sigma_cross().expect("the cross diagram is present"),
+    );
+    eprintln!("H26: threads: G {dg:.3e} Sigma {ds:.3e} cross {dc:.3e}");
+    assert!(
+        dg <= 1e-13 && ds <= 1e-13 && dc <= 1e-13,
+        "threads: G {dg:.3e}, Sigma {ds:.3e}, cross {dc:.3e}"
+    );
+}
