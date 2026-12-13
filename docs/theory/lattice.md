@@ -332,7 +332,9 @@ j_plain(t) = sum_{k sigma} w_k Re Tr[v_k|_{A = 0} rho_{k sigma}],  j_peierls(t) 
 `tau` in `D` give the intra-cell part for a multi-site basis);
 `j_plain` is the same trace without the field, a diagnostic of the
 occupation. The total double occupancy follows the rule of P3
-(`E_U / U` for a uniform on-site `U` without `V`, unavailable otherwise).
+(`E_U / U` for a uniform on-site `U`: the potential energy without
+`V`, the Hubbard channel of the interaction energy with `V`,
+`docs/theory/channels.md`; unavailable otherwise).
 
 The current tables stay on the first axis; the optical conductivity
 observes any Cartesian component `x` of `D` (`Lattice::velocity` and

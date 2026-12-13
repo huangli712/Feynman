@@ -139,8 +139,12 @@ sum_i d_i(t) = E_U(t) / U(t).
 ```
 
 When `U(t) = 0` at that instant (a quench to zero), when the `U_i` are not
-all equal, or when another interaction is present, the double occupancy
+all equal, or when a Kanamori coupling is present, the double occupancy
 is reported as unavailable (`double_occupancy_total` returns `None`).
+With a `V_ij` bond the Hubbard channel of the potential energy is taken
+separately, the Hartree term of the on-site couplings alone and the
+correlation term with the vertex tagged at the outer time
+(`docs/theory/channels.md`), and the rule above holds with that `E_U`.
 The cluster and the lattice use the same rule.
 
 ## 5. The exact-diagonalization reference

@@ -259,7 +259,10 @@ Kanamori lists and on the phonon tables.
 * `double_occupancy_total` is refused with a bond on `[hubbard-holstein]`
   (`observables.list.<n>`: `not defined with a non-local V term: the
   total double occupancy is the potential energy over the on-site U
-  alone`): with a bond the run would write no file.
+  alone`): with a bond the run would write no file. Superseded by
+  section 5 (V20b) for `2b+migdal`, which takes the bond with the
+  channel of the interaction energy; `2b+migdal+cross` is still refused,
+  with the diagnostic of section 5.
 * An input without the key `v` runs as before, bit for bit. The memory
   estimate of `2b+migdal` counts four bosons `n` more with bonds, the
   screened sets of the second Born.
@@ -277,3 +280,110 @@ Kanamori lists and on the phonon tables.
   `9.171e-4` and `|dE|/N` `2.650e-3` in the quick profile, `9.004e-6`
   and `5.737e-5` in the release profile, the thresholds at three times:
   `3.0e-3`, `8.0e-3`, `3.0e-5`, `1.8e-4`).
+
+## 4. The exchange diagram of the cross term with bonds (V21b)
+
+* `2b+migdal+cross` takes a non-local bond `v` of a site-orbital to
+  itself: the cross term of the mixed order carries its same-spin exchange
+  diagram in the self-energy and the vertex correction (the ring) in the
+  polarization (`docs/theory/migdal.md`, section 4.2). The diagnostic of a
+  bond between two site-orbitals, on the line of `v`:
+  `approximation "2b+migdal+cross" takes a bond of a site-orbital to itself
+  alone: the bond of the site-orbitals 0 and 1 joins two site-orbitals
+  (2b+migdal takes it)`; `2b+migdal` takes every bond, as in section 3.2.
+* The library: `KPointHubbardHolstein::with_cross` takes a lattice with
+  such bonds; `Cross::new` panics on a bond between two site-orbitals.
+  Without bonds the approximation is the one of section 4.1 of the theory,
+  bit for bit: the 22 data files of the five reference cases produced by
+  the binary of `a8ebe61` are identical to those of the final binary (the
+  summaries differ in `output.dir` and `memory.budget` alone); the cases
+  H11 to H13 are unchanged.
+* The ring of the polarization is the sum of two self-convolutions of half
+  rings with real weights (the cosines and the sines of `k . R`): the
+  operands the convolution of the library assumes, each its own
+  hermitian-conjugate partner. An operand carrying the complex phase is
+  not: with it thermal equilibrium is not stationary.
+* The memory estimate counts the step records of the exchange term and of
+  the ring, two half rings per mode, spin and bond, the scratch of their
+  chunks, the vectors of the records and the bonded sets
+  (`run::memory::tests::l1_lattice_objects_match_the_constructors`).
+  Calibrated on the square lattice of `4 x 4` k points with one bond at
+  one thread: `17.82 MB` estimated against `17.20` measured on the base
+  grid, `209.46` against `201.30` on the release preset.
+* The acceptance (`tests/holstein.rs`, the thresholds three times the
+  measured values):
+  * H24, the limit `g = 0` against the second Born run with the bond
+    (`G`, `Sigma` and the cross self-energy at `0.0`) and the conservation
+    after the quench `U: 1 -> 2` on the ring of four cells with the bond:
+    `|dN|/N` `8.169e-4` and `|dE|/N` `2.228e-3` in the quick profile,
+    `8.986e-6` and `5.050e-5` in the release profile (without the diagram
+    `8.649e-4` / `2.418e-3` and `1.000e-5` / `5.460e-5`);
+  * H25, the thermal equilibrium without a drive stationary:
+    `|dN|/N`, `|dn_ph|` and `|dE|/N` `1.407e-3`, `1.110e-3`, `2.174e-3`
+    in the quick profile and `1.048e-5`, `4.246e-5`, `2.311e-5` in the
+    release profile (without the diagram `1.483e-3`, `1.245e-3`,
+    `2.285e-3` and `1.184e-5`, `5.242e-5`, `2.546e-5`);
+  * H26, one against four threads: `G`, `Sigma` and the cross self-energy
+    at `0.0`.
+* The grid refinement of the quench through the binary (the order 4, the
+  release build, one thread), `|dN|/N` and `|dE|/N` on the grids of 40, 80
+  and 160 steps over `t = 2`: with the diagram `8.99e-6` / `5.05e-5`,
+  `2.07e-7` / `1.55e-6`, `1.44e-8` / `9.67e-7`; without it `1.00e-5` /
+  `5.46e-5`, `2.25e-7` / `1.90e-6`, `1.52e-8` / `9.60e-7`.
+* Not taken: a bond between two site-orbitals. The ring of such a bond is
+  an elementwise product of two matrix half rings, and a matrix half ring
+  is not its own hermitian-conjugate partner; it needs a derivation of its
+  own and a lattice of two orbitals for the acceptance.
+
+## 5. The total double occupancy with a bond (V20b)
+
+This amends `docs/acceptance/v4-contracts.md`, section 3 (the model list
+of `double_occupancy_total`), and sections 2.2 and 3.2 above. The theory
+is `docs/theory/channels.md`; the measured values and the gates are in
+`docs/acceptance/v5-index.md`, section 13.
+
+* `double_occupancy_total` takes bonds `v` on the cluster and the lattice
+  tables under `hf`, `2b`, `gw`, `tpp` and `tph`, and on the
+  Hubbard-Holstein table under `2b+migdal`. A row for every step with a
+  uniform, non-zero on-site `U` (`Cluster::uniform_u`, `Lattice::uniform_u`:
+  a bond is admitted, a Kanamori coupling is not); no file when no step
+  has such a `U`; the report prints `run.double_occupancy_total_rows`.
+* Without a bond nothing changes: `d_U = e_pot / U (t)`. With a bond
+  `d_U = E_U / U (t)`, `E_U` the Hubbard channel of the interaction
+  energy: the Hartree-Fock block of the on-site couplings with the density
+  matrix of the step, plus the Galitskii term of the tagged self-energy,
+  the self-energy with the vertex at its first time argument replaced by
+  its on-site part and its hermitian-conjugate partner; under `hf` the
+  Hartree-Fock part alone.
+* `[hubbard-holstein]` `2b+migdal` with a bond gives at `g = 0` the file
+  of the lattice `2b` with the same bond, byte for byte (`n3_5` of
+  `tests/observables.rs`, 411 bytes).
+* `2b+migdal+cross` with a bond and the observable in the list is refused
+  at the configuration layer (`observables.list.<n>`: `not available with
+  a non-local V term for 2b+migdal+cross: the Hubbard channel of the cross
+  diagram is not resolved (docs/theory/channels.md, section 4)`). The
+  channel of the cross diagram is definable and is not implemented;
+  whether it becomes a stage is left to the owner (`v5-index.md`, section
+  13.6).
+* The library: `SelfEnergy::resolve_channels` lets a run ask an
+  approximation for the channel before the solve, and
+  `SelfEnergy::hubbard_channel` returns `E_U` per library step, then the
+  Matsubara slot, `None` unless the channel was asked;
+  `Vertex::onsite`, `Cluster::uniform_u`, `Lattice::uniform_u`. The tagged
+  self-energies are a pair, `Sigma^L` and `Sigma^R`, convolved through
+  `convolution_density_matrix(tstp, Sigma^L, Sigma^R, G, G)`. The run
+  layer asks for the channel when the model has a bond and the list holds
+  the observable; no other run allocates anything.
+* The memory estimate counts the objects of the channel through
+  `run::memory::channel_objects`: nothing under `hf`; on a cluster table
+  two sets with the layout of `G` and two tagged screened interactions of
+  the size of the channel vertex; on a lattice two sets, the buffers of
+  the tagged screened interactions per chunk of k points and their lines
+  or step records per k point and spin (`run::memory::tests::l7`, `l8`).
+  Measured in `v5-index.md`, section 13.4.
+* The acceptance (`tests/observables.rs`, the bounds three times the
+  largest measured value): V20b-1 the run layer; V20b-2 the weak coupling
+  with a bond against the exact diagonalization; V20b-3 Hellmann-Feynman
+  at fixed `G` through the Luttinger-Ward functional; the unit tests
+  `sigma::ladder::tests::tagged_screening_is_linear` and
+  `sigma::born2::tests::the_channel_of_a_zero_bond_is_the_potential_energy`.

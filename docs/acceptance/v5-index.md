@@ -2057,6 +2057,388 @@ nothing committed. The scratch of the stage (`.omo/v23b/`, the baseline
 tree and the reference outputs; `.omo/probe-v23b/`) is deleted at the
 close.
 
+## 12. The exchange diagram of the cross term with bonds (V21b)
+
+Stage inserted on 2026-12-11 by the decision of the owner ("Decisions for
+the owner", point 1: option B), before V24. The rule of the plan: the
+theory first (`docs/theory/migdal.md`, section 4.2), one Oracle round on
+blocking problems (R31, four findings adopted), then the implementation;
+the thresholds frozen after the measurement. On `a8ebe61` plus the
+uncommitted stages V20 to V23b, against KadanoffBaym `9ba596d`, whose tree
+is clean.
+
+### 12.1 What the stage delivers
+
+`[hubbard-holstein]` `2b+migdal+cross` takes a non-local bond `v` of a
+site-orbital to itself (`src/sigma/cross.rs`; the contract in
+`docs/acceptance/v5-contracts.md`, section 4):
+
+* the exchange diagram `X + X'` of the order `V g^2` in the self-energy:
+  one composite bubble per pair `(k1, k3)` of k points and spin for each
+  of the two orderings, convolved with the phonon line, the lines of the
+  steps kept in `StepRecords`, contracted with the line `G_{k2}` through
+  the kernel of the two-bubble term (`bubble2_lines_step`);
+* the ring of the polarization, the vertex correction of the same
+  functional: per mode, spin and bond two half rings (the cosines and the
+  sines of `k . R`), `Pi^{x}_q = - 2 g g sum c [ ( a * a ) + ( b * b ) ]`;
+* the energies of section 4.1 of the theory unchanged in form: the
+  exchange term in the Galitskii term, the ring in the electron-phonon
+  column;
+* the configuration refuses a bond between two site-orbitals for
+  `2b+migdal+cross` with a diagnostic on the line of `v`; `Cross::new`
+  asserts the same.
+
+Without bonds none of it is formed: the 22 data files of the five
+reference cases of the binary of `a8ebe61` (`.omo/v21b/ref`) are identical
+to those of the final binary, the summaries differing in `output.dir` and
+`memory.budget` alone; H11 to H13 unchanged.
+
+### 12.2 The physics check: four defects found by experiment
+
+Most of the stage went here. Every defect was found by a numerical
+experiment before it was understood; the experiments are recorded because
+they are the tool for the next diagram.
+
+1. *The hand-written contraction.* `X + X'` was contracted by hand from
+   the stored retarded blocks, `G^R C^R`. The particle number drifted
+   `8.1e-3` after a quench, whatever the solver order; three grids told it
+   from the discretization (plain `1.0e-5`, `2.2e-7`, `1.5e-8`; with the
+   diagram flat). The kernel of the two-bubble term builds the retarded
+   component as `c [ G^> C^> - G^< C^< ]` and carries the Matsubara factor
+   `i`. The contraction goes through `bubble2_lines_step` and `N` falls
+   with the grid again (`2.5e-5`, `1.95e-5`, `1.90e-5`).
+2. *The ring as a complex operand.* The bond phase was carried by one
+   half ring. With the ring the thermal equilibrium was not stationary
+   (the phonon number `3.4e-2`, whatever the sign of the ring and the
+   scale of the self-energy) and the energy leaked in proportion to the
+   ring. The convolution of the library rebuilds every operand outside
+   its stored triangle from its hermitian-conjugate partner, and the
+   module passes `(a, a)`: right for a bubble with real weights, wrong
+   for one with a phase. The Matsubara axis and the `t = 0` row were
+   clean, which is where the first probes looked. The phase is split
+   into cosines and sines, `2 ( a * v * a + b * v * b )`.
+3. *The start-up block.* The thread case found one against four threads
+   different (`G 1.6e-11`, `Sigma 6.9e-10`); on a fixed `G` the entries
+   agreed on Matsubara and differed right after `start` (`1.7e-6`
+   between one and two threads). The retarded kernel of the library reads
+   the operands at the nodes `0..=k` of every row below the order
+   (KadanoffBaym `src/convolution/ret.rs`, `conv_ret_kernel`), and the
+   composite bubble was built only to the current step: the rows above
+   held the values of the previous pair in the scratch of the chunk. The
+   operands of the exchange term and of the ring are built to the last
+   step of the block before the convolutions; the threads agree exactly.
+4. *The Matsubara component of the ring*, my own mistake inside the fix
+   of 3: the half rings were built over `0..=the last step of the block`,
+   empty on the Matsubara entry. The ring had no Matsubara component;
+   `D^M` was solved without it and the evolution ran with it: the
+   equilibrium drifted (`4.0e-3` in the phonon number at both orders)
+   while `N` kept its old value. Found by putting the file of the
+   checkpoint of before the change in place for one run; the half rings
+   are built from `MATSUBARA`.
+
+After the four the equilibrium is stationary step by step at the order 4
+(the cross correlation `2.61133e-3` to `2.61108e-3` over ten steps, the
+phonon number `-3.0e-6`), and every drift with the diagram lies at or
+below the plain run.
+
+*The scan of the scale* (measured between 2 and 3, the ring and the
+self-energy switched by environment variables since removed): at ring
+scale 1 the drift against the scale of the exchange self-energy is
+V-shaped with the minimum at 1 (the quench of `g`: `5.3e-4`, `2.5e-4`,
+`1.2e-4`, `3.2e-5`, `1.6e-4`, `3.0e-4`, `5.8e-4` for the scales 0 to 2),
+the ring alone and the self-energy alone leaking the same `5.3e-4`: the
+signature of a pair taken from one functional. Kept as the record of the
+method; not repeated after 3 and 4.
+
+### 12.3 The acceptance
+
+`tests/holstein.rs` on the ring of four cells with the nearest-neighbour
+bond `V = 0.5`, `g = 0.4`; the thresholds three times the measured values,
+rounded up.
+
+| Case | Quick profile (the order 2) | Release profile (the order 4) | Without the diagram, release |
+|---|---|---|---|
+| H24, `g = 0`: `G`, `Sigma`, the cross self-energy | `0.0` | `0.0` | |
+| H24, the quench `U: 1 -> 2`: `\|dN\|/N`, `\|dE\|/N` | `8.169e-4`, `2.228e-3` | `8.986e-6`, `5.050e-5` | `1.000e-5`, `5.460e-5` |
+| H25, the equilibrium: `\|dN\|/N`, `\|dn_ph\|`, `\|dE\|/N` | `1.407e-3`, `1.110e-3`, `2.174e-3` | `1.048e-5`, `4.246e-5`, `2.311e-5` | `1.184e-5`, `5.242e-5`, `2.546e-5` |
+| H26, one against four threads: `G`, `Sigma`, the cross self-energy | `0.0` | `0.0` | |
+
+The grid refinement of the quench through the binary (the order 4, the
+release build, one thread), `|dN|/N` and `|dE|/N`:
+
+| Steps over `t = 2` | With the diagram | Without |
+|---|---|---|
+| 40 | `8.99e-6`, `5.05e-5` | `1.00e-5`, `5.46e-5` |
+| 80 | `2.07e-7`, `1.55e-6` | `2.25e-7`, `1.90e-6` |
+| 160 | `1.44e-8`, `9.67e-7` | `1.52e-8`, `9.60e-7` |
+
+### 12.4 The memory
+
+The estimate counts the step records of the exchange term (`2 SPIN nk^2`)
+and of the ring, two half rings per mode, spin and bond, the scratch of
+their chunks, the vectors of the records and the bonded sets. Measured on
+the square lattice of `4 x 4` k points with one bond, `/usr/bin/time -v`:
+
+| Threads | Preset | Estimate | Measured | The on-site cross, the same preset |
+|---|---|---|---|---|
+| 1 | base | `17.82 MB` | `17.20` | `12.15` against `12.34` |
+| 1 | release | `209.46` | `201.30` | `158.88` against `153.89` |
+| 4 | base | `18.24` | `18.33` | `12.32` against `12.80` |
+| 4 | release | `217.47` | `216.25` | `161.95` against `159.14` |
+
+### 12.5 Deviations from the plan and mistakes
+
+* The plan admits `v` for `2b+migdal+cross` after the stage; the stage
+  admits a bond of a site-orbital to itself alone. A bond between two
+  site-orbitals has a ring that is an elementwise product of two matrix
+  half rings, and a matrix half ring is not its own hermitian-conjugate
+  partner (12.6).
+* The acceptance item "the term linear in `V`" is not a separate case:
+  the bracket `V (1) C + V (2) C'` is linear in the vertex by
+  construction, and an end-to-end check would meet the self-consistent
+  feedback on `G`.
+* The case of the equilibrium (H25) is added; it found defect 2 in one
+  run after hours of derivation had not.
+* The ring keeps two half rings, not four: with a bond of a site-orbital
+  to itself the second operand is the same function.
+* Process lapses, all mine: a test run and the todo update issued in one
+  batch after an edit; a probe written into a test file by a script
+  instead of the edit tool; an A/B run made by copying `cross.rs` with
+  `cp` after a checkpoint; a todo update that ran ahead of an edit the
+  tool then rejected (nothing had landed; redone). Two edit batches
+  rolled back for a range that took one line too many or stopped one
+  short, one for a malformed item; nothing had landed in any of them.
+
+### 12.6 Open points for the owner
+
+1. *A bond between two site-orbitals.* The ring of such a bond needs a
+   form whose operands are their own hermitian-conjugate partners and a
+   lattice of two orbitals for the acceptance: a stage of its own if the
+   density form of `U'` is wanted with `2b+migdal+cross`.
+2. *The half rings as the lines of the steps.* Both operands are read in
+   the row of the current step alone; the two contours per mode, spin and
+   bond (`21 MB` on the release profile of the `4 x 4` lattice) could
+   become `StepRecords`, as the sets of V23b. Not in the list of the
+   stage.
+3. *The estimate at four threads on the base grid:* `18.24` against
+   `18.33 MB` here, `12.32` against `12.80` for the on-site cross. The
+   cost of a thread (its stack, the arenas of the allocator) is counted
+   for no approximation; at one thread the estimate is above the peak.
+
+### 12.7 Gates and the state of the tree
+
+On `a8ebe61` plus the uncommitted stages V20 to V23b and V21b, against
+KadanoffBaym `9ba596d`, whose tree is clean. `cargo fmt --check`, `cargo
+clippy --all-targets -- -D warnings`, `cargo doc --no-deps` and the
+scripts workspace (`cargo check --workspace`, `cargo clippy --workspace
+--all-targets -- -D warnings`, `cargo fmt --all --check`) clean; the
+quick profile 895 passed / 0 failed / 35 ignored over 38 test binaries
+(16:57 to 17:03 of 2026-12-13), the release profile 895 / 0 / 35 (17:03
+to 17:14), the names identical to each other: 892 + 3, the cases H24 to
+H26 of the Holstein suite.
+
+Working tree: 11 modified files, nothing committed. `.omo/v21b/` (the
+design note and the reference outputs of `a8ebe61` with their md5 list) is
+kept for the comparison by the owner; the outputs of the probes under it
+and under `/tmp/opencode` are deleted.
+
+## 13. The total double occupancy with a bond: the energy by channel (V20b)
+
+Stage inserted on 2026-12-11 by the decision of the owner ("Decisions for
+the owner", point 3), before V24. The rule of the plan: the theory first
+(`docs/theory/channels.md`, a new file), one Oracle round on blocking
+problems (R32, five findings adopted), then the implementation; the
+thresholds frozen after the measurement. R33 is my own correction after
+the measurement, not a review round. On `a8ebe61` plus the uncommitted
+stages V20 to V23b and V21b, against KadanoffBaym `9ba596d`, whose tree
+is clean.
+
+### 13.1 What the stage delivers
+
+`double_occupancy_total` is defined with a bond `v` (the contract in
+`docs/acceptance/v5-contracts.md`, section 5):
+
+* on the cluster and the lattice tables under `hf`, `2b`, `gw`, `tpp` and
+  `tph`, on the Hubbard-Holstein table under `2b+migdal`; at `g = 0` the
+  file of the latter is that of the lattice `2b` with the same bond, byte
+  for byte (`411` bytes);
+* `d_U = E_U / U (t)` with `E_U` the Hubbard channel of the interaction
+  energy: the Hartree-Fock block of the on-site couplings with the density
+  matrix of the step, plus the Galitskii term of the tagged self-energy,
+  the self-energy with the vertex at its first time argument replaced by
+  its on-site part (`Sigma^L`) and its hermitian-conjugate partner
+  (`Sigma^R`), through `convolution_density_matrix(tstp, Sigma^L,
+  Sigma^R, G, G)`; under `hf` the Hartree-Fock part alone;
+* a row for every step with a uniform, non-zero on-site `U`
+  (`Cluster::uniform_u`, `Lattice::uniform_u`); without a bond the path is
+  not taken and no file changes;
+* `2b+migdal+cross` with a bond and the observable in the list is refused
+  at the configuration layer (13.6).
+
+### 13.2 The Oracle round and the correction after it
+
+R32, five findings, all adopted after a check against the code:
+
+1. The definition stands, the vertex tagged at the outer time; the energy
+   was missing the density projection, and a derivative of the self-energy
+   with respect to a coupling uniform in time is not the tag
+   (`U d Sigma_2 / d U = 2 Sigma_2` against the tag `Sigma_2`).
+2. `correlation_energy` of the library passes the self-energy as its own
+   hermitian-conjugate partner and reads the rows of the partner across
+   the start-up block. A left-tagged self-energy is not its own partner:
+   the channel keeps a pair, `Sigma^L` and `Sigma^R`, and the convolution
+   takes both (two scratch sets, not one).
+3. The stationary functional is the grand potential, not the internal
+   energy: the Hellmann-Feynman case differentiates at fixed `G`.
+4. The weak-coupling error of the double occupancy is of the order
+   `lambda^2`, not `lambda^3`.
+5. The channel of `2b+migdal+cross` is definable; it stays refused as a
+   decision of scope and goes to the owner.
+
+R33, found before the thresholds were frozen: I had written the fixed-`G`
+difference on the potential energy. The potential energy is not the
+stationary functional (`1/2 Tr[ Sigma G ]` is `n Phi^{(n)}` for an
+n-vertex skeleton), and the case would have passed under its first loose
+bound of `1.0` with `hf` at `5e-15` and the four correlated approximations
+between `1e-2` and `3e-1`. The decomposition on the fixed `G` (the dimer,
+`U = 2`, `V = 1`, `2b`, `ntau = 96`) gave `E^{UU} = -0.291339`,
+`E^{UV} + E^{VU} = 0.252657` and the channel `-0.165010`, so
+`E^{UV} = E^{VU} = 0.126328`: the implementation was right and the
+criterion wrong. The case now differentiates the Luttinger-Ward
+functional, evaluated by the coupling-constant integral
+`Phi [ G ] = 2 int_0^1 d lambda E_pot ( Sigma [ lambda G ] , G )`.
+
+### 13.3 The acceptance
+
+`tests/observables.rs`; the bounds three times the largest measured
+value, rounded up.
+
+| Case | Measured | Bound |
+|---|---|---|
+| V20b-1: a bond of amplitude zero against no bond (`2b`), the difference of the two files | `0`, `4.718e-16` | |
+| V20b-1: `hf` with a bond against the determinant rule, dimer and ring | `5.551e-17`, `1.388e-17` | |
+| V20b-1: `energy.txt` and `density.txt` with and without the observable; the file at one and two threads | byte-identical | |
+| V20b-2: the error ratio `e (0.1) / e (0.4)`: `hf`; `2b`, `gw`, `tpp`, `tph` | `0.247`; `0.061`, `0.083`, `0.072`, `0.075` | |
+| V20b-2: the error over `lambda^2`, the largest (`tpp`, `lambda = 0.1`) | `3.783e-2` | `0.114` |
+| V20b-3: the integral checked on `2b`, against `e_h + e_corr / 2` | `2.220e-16` | `1e-12` |
+| V20b-3: Hellmann-Feynman, `hf`, `2b`, `gw`, dimer and ring | `7.5e-6` at most (`gw`) | `2.3e-5` |
+| V20b-3: the same, `tpp` and `tph`, dimer and ring | `1.45e-4` and `2.6e-5`; `1.54e-4` and `2.7e-5` | `4.7e-4` |
+
+The unit tests: `sigma::ladder::tests::tagged_screening_is_linear`
+(`1e-13`), `sigma::born2::tests::the_channel_of_a_zero_bond_is_the_potential_energy`
+(the channel of a bond of amplitude zero is the potential energy at the
+Matsubara slot and at every step; no channel without a bond),
+`run::memory::tests::l7_channel_adds_the_tagged_sets` and
+`l8_channel_objects_on_a_lattice`; `n3_5` of the observables suite carries
+the Hubbard-Holstein contract.
+
+### 13.4 The memory
+
+The estimate counts the objects of the channel for the main approximation
+alone (`run::memory::channel_objects`). Measured with the release binary
+of the final tree, one thread, `/usr/bin/time -v`, on 2026-12-13 in one
+boot with the machine loaded by other jobs (a load average of 10 to 19):
+the dimer on its base grid, the lattice of `4 x 4` k points with the
+nearest-neighbour bond on the release preset (`100 / 100`), in MB:
+
+| Case | Estimate | Measured | Estimate over measured |
+|---|---|---|---|
+| dimer `hf` | `7.557` | `8.049` | `0.939` |
+| dimer `hf`, without the observable | `7.557` | `7.877` | `0.959` |
+| dimer `2b` | `13.363` | `13.849` | `0.965` |
+| dimer `2b`, without the observable | `9.493` | `10.248` | `0.926` |
+| dimer `tpp` | `24.998` | `26.112` | `0.957` |
+| dimer `tpp`, without the observable | `18.708` | `19.976` | `0.937` |
+| dimer `2b`, the release preset | `192.190` | `197.710` | `0.972` |
+| lattice `hf` | `36.167` | `37.556` | `0.963` |
+| lattice `hf`, without the observable | `36.167` | `37.630` | `0.961` |
+| lattice `2b` | `60.523` | `61.624` | `0.982` |
+| lattice `2b`, without the observable | `37.796` | `39.064` | `0.968` |
+| lattice `gw` | `124.368` | `126.616` | `0.982` |
+| lattice `tpp` | `504.214` | `505.475` | `0.998` |
+| lattice `tph` | `1845.059` | `1848.902` | `0.998` |
+| `[hubbard-holstein]` `2b+migdal` | `108.579` | `110.981` | `0.978` |
+
+The increment with the observable:
+
+| Case | Measured | Estimated |
+|---|---|---|
+| lattice `2b` | `22.561` | `22.727` |
+| dimer `tpp` | `6.136` | `6.290` |
+| dimer `2b` | `3.600` | `3.871` |
+| dimer `hf`, lattice `hf` | `0.172` and `-0.074`, the run-to-run noise | `0` |
+
+The estimate lies below every measured peak: by `0.2` to `2.8` percent
+above `50 MB`, by `3.2` to `7.4` percent below, where `0.3` to `1.5 MB` not
+in the estimate weigh most. The direction is that of sections 4 and 11 and
+the opposite of section 12 in the boot of that day; as in section 11 the
+peaks are compared within one boot.
+
+### 13.5 Deviations from the plan and mistakes
+
+* The plan says that the estimate counts two scratch sets of the size of
+  `sigma`. My estimator did so for every run that resolves the channel,
+  and reading the code before the calibration showed it wrong in both
+  directions: `hf` allocates none; on a cluster table the two tagged
+  screened interactions were missing; on a lattice the buffers of the
+  chunks and the lines or step records. Corrected (`channel_objects`,
+  `l7`, `l8`); the gates ran a second time on the corrected tree.
+* The gates ran twice: clippy failed in the first round on six errors of
+  mine (two needless borrows, a type complexity, two `large_enum_variant`
+  on the `tagged` field of the pair ladder, now boxed, a
+  `chunks_exact_mut` in a unit test), all fixed; the second round followed
+  the estimator.
+* The criterion of the Hellmann-Feynman case was wrong at first (13.2).
+* I read the residual of the ladders as a structural term ("the outer tag
+  misses the rungs inside the ladder"); the probe written for it refuted
+  the reading: the residual falls by about eighteen per doubling of
+  `ntau` (`tpp`: `1.45e-4`, `8.0e-6`, `4.5e-7` at `24`, `48`, `96`).
+* Not done: a comparison by name against the V21b gate (its list was
+  never saved). The two passes of this stage are compared instead: one
+  name added, none removed; the lists are kept under `.omo/v20b/`.
+* Not measured: the channel with more than one thread.
+* A table I printed labelled its measured column in MB where it was in
+  kB; the tables here are computed again from the raw files.
+* The scripts workspace was first checked with two of its three commands;
+  the clippy and `cargo fmt --all --check` followed before this record.
+* While this record was written, a todo update of mine ran ahead of a
+  batch the tool then rejected (the anchor of its second item stopped in
+  the middle of a line): nothing had landed, redone with anchors of whole
+  lines.
+
+### 13.6 Open points for the owner
+
+1. *The channel of `2b+migdal+cross` with a bond.* Definable (the theory,
+   section 4), not implemented; with a bond the observable is refused for
+   that approximation alone. A stage of its own, before or after V24?
+2. *The estimate below the peaks in this boot:* by up to `2.8` percent
+   above `50 MB` and up to `7.4` percent on the smallest runs (13.4). The
+   sentence of the README on the accuracy of the estimate carries the
+   numbers; whether it should say more is left open.
+3. *The cost of the observable with a bond:* two sets with the layout of
+   `G` and the tagged objects beside, `22.6 MB` more on the lattice `2b` at
+   `4 x 4`, `100 / 100`, on `39.1 MB` without the observable; the channel
+   with more than one thread was not measured.
+
+### 13.7 Gates and the state of the tree
+
+On `a8ebe61` plus the uncommitted stages V20 to V23b, V21b and V20b,
+against KadanoffBaym `9ba596d`, whose tree is clean. `cargo fmt --check`,
+`cargo clippy --all-targets -- -D warnings`, `cargo doc --no-deps` and the
+scripts workspace (`cargo check --workspace`, `cargo clippy --workspace
+--all-targets -- -D warnings`, `cargo fmt --all --check`) clean; the
+quick profile 902 passed / 0 failed / 35 ignored over 38 test binaries,
+the release profile 902 / 0 / 35 (ending at 21:47 of 2026-12-13), the
+names identical to each other: `895 + 7`, four library tests
+(`tagged_screening_is_linear`,
+`the_channel_of_a_zero_bond_is_the_potential_energy`, `l7`, `l8`) and the
+cases V20b-1 to V20b-3.
+
+Working tree: 37 modified files and 3 new (`docs/theory/channels.md`,
+`src/sigma/channel.rs`, `src/sigma/kpoint_channel.rs`), nothing
+committed. `.omo/v20b/` keeps the logs, the name lists of the two passes
+and the inputs and outputs of the calibration.
+
 ## Decisions for the owner
 
 The five points left to the owner after V23, with the two side items
@@ -2107,7 +2489,13 @@ lands (the plan, section 9, points 11 and 12, and its stage table):
    `chi_opp` of `gw` built after the solve, which needs a hook on
    `SelfEnergy`; (c) one `DysonWorkspace` per thread instead of one per
    block. The rule of V23 applies to each cut (the outputs
-   bit-identical, the thread equivalence, the peak before and after).
+    bit-identical, the thread equivalence, the peak before and after).
+6. *The channel of `2b+migdal+cross` with a bond (V20b, R32 (5)).* The
+   channel of the cross diagram is definable, the source derivative of
+   its mixed skeleton at the electronic vertex
+   (`docs/theory/channels.md`, section 4), and is not implemented: with a
+   bond the observable stays refused for that approximation alone
+   (section 13.6). *Open:* whether it becomes a stage of its own.
 
 The optional measurement of GW on `8 x 8` k points at `400 / 400` (the
 estimate `9.26 GB` after V23) is *not run*: the README keeps the

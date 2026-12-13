@@ -30,12 +30,12 @@ Feynman 是一个独立的 Rust 库，做非平衡多体微扰论计算：在 Ka
 | 相互作用 | 在位 `U`；非局域密度-密度 `V_ij`；标准 Kanamori（`U`、`J`，`U' = U − 2J`）。v4 的 V8d 起，同一 site 的一对轨道可由 `[kanamori]` 的 `up_pair`、`j_pair` 指定专属的 `U'` 与 `J`，未列出的对取两个轨道的平均 |
 | 近似 | Hartree-Fock、二阶 Born、GW、T 矩阵 pp、T 矩阵 ph、Migdal；FLEX 与三阶近似 TOA（v2 起团簇，v3 起晶格与 Kanamori 顶点）；Kanamori 的 `tph-full`（v4 的 V10a）；多轨道的 FLEX 与 TOA，只含轨道内的 `U`（v4 的 V10b） |
 | 求解模式 | 自洽与 one-shot。one-shot 以无相互作用 `G0` 为基点，Matsubara 部分也一次性；v4 的 V7 起基点可以取模型表里另一个近似的自洽解（`[solver] base`） |
-| Holstein | k/q 分辨的晶格自洽 Migdal；Hubbard-Holstein（2B 加 Migdal 相加；v3 起另有 `2b+migdal+cross`，加上 `U g^2` 阶的交叉图）；`g(q)` 与声子色散 `Ω_q`；声子频率可驱动（v4 的 V8a） |
+| Holstein | k/q 分辨的晶格自洽 Migdal；Hubbard-Holstein（2B 加 Migdal 相加；v3 起另有 `2b+migdal+cross`，加上 `U g^2` 阶的交叉图；v5 的 V21b 起交叉图带交换图与极化的顶点修正，接受 site-orbital 到自身的键 `v`）；`g(q)` 与声子色散 `Ω_q`；声子频率可驱动（v4 的 V8a） |
 | 驱动 | `h(t)`、`U(t)`、`g(t)` 的淬火与斜坡；电场（Peierls 代入）；`μ(t)`。v3 起有 `pulse` 与 `periodic` 两种包络，v4 的 V8b 起有按时间表采样的 `table`；v4 的 V8a 起声子频率 `Ω_q(t)` 可驱动；v4 的 V8c 起光场可指定笛卡尔方向与采样表，带键矢量的团簇跃迁同样有 Peierls 相位；v4 的 V9 起 Zeeman 场（键 `zeeman`，可驱动）进入单粒子哈密顿量，各近似自旋分辨 |
 | 电场约定 | `A(t)` 只进色散，相互作用顶角按动量守恒近似 |
 | 初态 | 热平衡（Matsubara 轴） |
 | 时间网格 | 均匀步长，积分阶数 1–5 |
-| 观测量 | 密度、动量分布、双占据数、自旋分辨密度；动能、势能、总能量及守恒诊断；k 空间总电流与实空间键电流；含非对角分量的谱函数；声子数、声子位移、声子能量、声子谱。v2–v4 经 `[observables]` 表另加：局域与时间分辨的谱（`ldos`、`dos`、`dos_t`、`tr_arpes`）、准粒子权重、自能谱、FDT 有效温度、光电子谱强度 `tr_pes`、光学电导：RPA 水平（v4 的 V11 起任意笛卡尔轴、团簇形式与未验证的 Drude 估计）与守恒响应（V14：矢势探测的有限差分，`response = "conserving"`，自洽近似精确到 `U` 的各阶；v5 的 V19 起包括声子表）、Matsubara 分量的 Padé 平衡谱、近似保留的两粒子辅助量（χ 与动态屏蔽部分）、能量项拆分、总双占据数、连续性方程残差与声子涨落；v5 的 V20 起团簇表与 Kanamori 表的 `self_energy` 与 `tr_pes`、等时两粒子关联 `equal_time`、Hubbard-Holstein 表的总双占据数。报告行 `run.drift_sz`（`S^z` 的漂移）自 v5 的 V20 起 |
+| 观测量 | 密度、动量分布、双占据数、自旋分辨密度；动能、势能、总能量及守恒诊断；k 空间总电流与实空间键电流；含非对角分量的谱函数；声子数、声子位移、声子能量、声子谱。v2–v4 经 `[observables]` 表另加：局域与时间分辨的谱（`ldos`、`dos`、`dos_t`、`tr_arpes`）、准粒子权重、自能谱、FDT 有效温度、光电子谱强度 `tr_pes`、光学电导：RPA 水平（v4 的 V11 起任意笛卡尔轴、团簇形式与未验证的 Drude 估计）与守恒响应（V14：矢势探测的有限差分，`response = "conserving"`，自洽近似精确到 `U` 的各阶；v5 的 V19 起包括声子表）、Matsubara 分量的 Padé 平衡谱、近似保留的两粒子辅助量（χ 与动态屏蔽部分）、能量项拆分、总双占据数、连续性方程残差与声子涨落；v5 的 V20 起团簇表与 Kanamori 表的 `self_energy` 与 `tr_pes`、等时两粒子关联 `equal_time`、Hubbard-Holstein 表的总双占据数；带键 `v` 的总双占据数（相互作用能按 Hubbard 道分解，`docs/theory/channels.md`）自 V20b 起。报告行 `run.drift_sz`（`S^z` 的漂移）自 v5 的 V20 起 |
 | 并行 | k 空间按 k 点多线程（`std::thread`）；实空间团簇单线程。v4 的 V5 实测后记为已知限制：每个并行区重新起线程并按块静态分块，4 线程下起线程占运行的 12–14 %、分块不均衡另占 12–19 %，不做常驻线程池；运行的 97.4 % 在 KadanoffBaym 的代码里，不做块内并行 |
 | 示例程序 | 团簇淬火（HF/2B/GW/TPP/TPH；v2 起 FLEX 与 TOA）；k 空间 GW 加激光脉冲；晶格 Holstein Migdal；Hubbard-Holstein（v3 起含交叉图）；多轨道 Kanamori 团簇（v3 起 TOA，v4 起 `tph-full`）；晶格的 FLEX、TOA 与谱观测量示例（v2、v3） |
 
@@ -221,7 +221,7 @@ feynman/
   - `model/lattice.rs`：Bravais 格矢、基矢与轨道、倒格矢、均匀 k 网格与权重（写明网格原点与 `k ± q` 的模运算约定）；由跃迁项（格矢与轨道矩阵元）构造 `h_k(t) = Σ_R t_R exp(i(k − A(t))·R)`。
   - Peierls 相位：高斯包络正弦脉冲 `E(t)`，`A(t) = −∫E dt`，积分用 Gregory 权重。写明 Peierls 替换的电荷符号、单位与规范。
   - `V(q)` 与 `U(q)`。
-  - k 空间的 HF、2B、GW（2B 的两重动量求和按转移动量的泡因子化，公式见理论文档）；观测量 `n_k(t)`（按自旋与轨道）、总电流的 plain 与 peierls_corrected 两种（peierls_corrected 是物理电流，取 `−∂H/∂A`，多格点基组要含格内项；plain 只作诊断量）、能量；双占据数只报总和，规则同 P3（瞬时 `U = 0` 或还有别的相互作用时为“不可用”）；`μ(t)` 的晶格用例。
+  - k 空间的 HF、2B、GW（2B 的两重动量求和按转移动量的泡因子化，公式见理论文档）；观测量 `n_k(t)`（按自旋与轨道）、总电流的 plain 与 peierls_corrected 两种（peierls_corrected 是物理电流，取 `−∂H/∂A`，多格点基组要含格内项；plain 只作诊断量）、能量；双占据数只报总和，规则同 P3（带键 `v` 时自 v5 的 V20b 起取相互作用能的 Hubbard 道，`docs/theory/channels.md`；瞬时 `U = 0` 或还有别的相互作用时为“不可用”）；`μ(t)` 的晶格用例。
   - 与 KadanoffBaym `gw` 示例对照的开发脚本。
   - 双时函数选定分量的输出：按配置里选定的 k 点与轨道指标做投影，用 `kadanoffbaym::io` 写出；验收时用库读回，核对所选索引与数值。
 - **验收**：2、3、4 格点周期小环（k 点数等于格点数）：零相互作用（该用例激活的耦合全部置零）时与精确对角化一致；`U ≠ 0` 时与实空间团簇里同一近似的结果一致到 10⁻¹⁰（建议值，按最大分量范数比较傅里叶变换后的分量；两边同顶角、同近似、键的多重数与傅里叶权重、网格、规范、Matsubara 方法、同一不动点分支），并报告与精确对角化的近似误差曲线；二维格子加基矢的用例（`h_k`、`k ± q` 的模运算与权重）；相位只进色散、不进顶角的定向用例；守恒律；给出与 `gw` 示例的对照报告；记录 16×16、`nt = 400` 测量用例的单线程耗时与峰值内存并更新 6.4（超出预算时按 6.4 的规则降档，并与 P10 用同一个替代配置）；选定分量写出的读回核对；用例表为自旋分辨密度、`n_k(t)`、总电流各列至少一组直接参考值；金标准回归通过。
@@ -629,7 +629,7 @@ k 网格是均匀网格，`k = Σ_i m_i b_i / N_i`（`m_i = 0..N_i − 1`，Γ �
 
 ```toml
 [holstein]
-approximation = "migdal"                       # 可选，唯一取值 migdal；缺省 migdal（P15）；[hubbard-holstein] 表的取值为 2b+migdal | 2b+migdal+cross（交叉图为 v3）；`2b+migdal` 自 v5 的 V21 起接受键 `v`，`2b+migdal+cross` 仍只取在位 U
+approximation = "migdal"                       # 可选，唯一取值 migdal；缺省 migdal（P15）；[hubbard-holstein] 表的取值为 2b+migdal | 2b+migdal+cross（交叉图为 v3）；`2b+migdal` 自 v5 的 V21 起接受键 `v`；`2b+migdal+cross` 自 V21b 起接受 site-orbital 到自身的键，轨道间的键仍拒绝
 nk = [4]                                    # 可选，同 [lattice]
 hopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]
 u = [1.0]                                   # 可选，同 [lattice]；hubbard-holstein 的在位 Hubbard 相互作用

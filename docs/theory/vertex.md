@@ -53,8 +53,10 @@ is eq. (HF) of `hf.md`; the spin-off-diagonal elements vanish with a
 spin-block-diagonal `rho`. Every approximation of this document adds
 `Sigma^HF` to `h_eff` and records it as its instantaneous block, so the
 potential energy `1/2 Re Tr[Sigma^HF rho]` carries the Hartree and the
-exchange energy. The total double occupancy is unavailable when the
-cluster has a `V_ij` bond (`Cluster::uniform_hubbard_u` is `None`).
+exchange energy. With a `V_ij` bond the total double occupancy is the
+Hubbard channel of the interaction energy (`Cluster::uniform_u`,
+`docs/theory/channels.md`); `Cluster::uniform_hubbard_u` stays `None`
+and gives the rule without a bond.
 
 ## 3. Second Born
 

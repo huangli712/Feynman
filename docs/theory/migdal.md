@@ -327,7 +327,7 @@ vertex with the phonon line between their other vertices, is the
 skeleton functional
 
 ```math
-Phi^{cross} = - g^2 / 2 sum_q w_q sum_{s s'} sum_{a b c d} int V^{s s', a d}_q (1) P^{s, d b}_q (1, 2) P^{s', a c}_{-q} (1, 3) S_{-q} (2, 3),
+Phi^{cross, dir} = - 1 / 2 sum_q w_q sum_{s s'} sum_{a b c d} int_C d1 d2 d3 V^{s s', a d}_q (1) P^{s, d b}_q (1, 2) P^{s', a c}_{-q} (1, 3) S_{-q} (2, 3),
     P^{s, a b}_q (1, 2) = - i sum_k w_k G^{a b}_{k s} (1, 2) G^{b a}_{k - q, s} (2, 1),
 ```
 
@@ -459,6 +459,183 @@ the conservation of `N` and `E`, and the scaling at fixed propagators,
 linear in `U` and `V` and quadratic in `g`) or whether the exchange
 diagram is derived and implemented first. `2b+migdal` takes bonds since
 V21.
+
+### 4.2 The exchange diagram of the cross term with bonds (V21b)
+
+The mixed order of section 4.1 is the second order of the effective
+interaction between the densities, `W (1, 2) = V (t) delta_C (1 - 2) + S (1, 2)`,
+`S` the phonon line of section 4.1 with its coupling at its two ends. In
+the real-space form of `vertex.md`, section 3, the second order of two
+interaction factors pairs their four density operators directly (the
+two-bubble diagram of section 4.1) or in exchange (the diagram here).
+With the factor `V` at the first argument of the self-energy the
+exchange pairing gives, with the phonon vertices `q` and `g` and the
+ends `p` and `b` of the bond vertex,
+
+```math
+X_{p q} (1, 2) = - sum_{b g} int_C d3 V_{p b} (t1) G_{p g} (1, 3) G_{b q} (1, 2) G_{g b} (3, 1) S_{q g} (2, 3),
+```
+
+and with the two factors exchanged (`S` at the first argument, `V` at
+the second),
+
+```math
+X'_{p q} (1, 2) = - sum_{b g} int_C d3 S_{p b} (1, 3) G_{p g} (1, 2) G_{g b} (2, 3) G_{b q} (3, 2) V_{q g} (t2).
+```
+
+The factor is `- 1`, no `i` and no `2`: the direct pairing carries
+`i (- i) = 1`, the exchange pairing one odd permutation more, and with
+`S` replaced by a second instantaneous vertex each term is the exchange
+term `- E` of the second Born with bonds (`lattice.md`, section 5). One
+fermion line runs through the two external points, the bond vertex and
+the phonon vertex. The three lines tie the indices `g` and `b` to the
+spin `sigma` of the external line, so the bond couples `p` and `b` of
+the same spin: through a bond alone (the on-site `U` couples opposite
+spins and the diagram vanishes). The order is `V g^2`.
+
+*The functional*: the diagram and the two-bubble term are the two
+skeleton pairings of one functional,
+
+```math
+Phi^{cross} = Phi^{cross, dir} + Phi^{x},
+Phi^{x} = - 1 / 2 sum_sigma < sum_{a b d e} int_C d1 d2 d3 V_{a b} (3) S_{e d} (2, 1) G_{b d, sigma} (3, 1) G_{d a, sigma} (1, 3) G_{a e, sigma} (3, 2) G_{e b, sigma} (2, 3) >_cell,
+```
+
+the direct part the functional of section 4.1 (named `Phi^{cross, dir}`
+there since V21b; its prefactor is `- 1 / 2`, `S` carrying its two
+`g`), `< ... >_cell` the sum over the sites of the real-space lattice
+divided by the number of cells. The self-energy and the polarization of
+the cross term are its two derivatives, and the approximation conserves
+`N` and `E` only with both (below).
+
+*The self-energy*: the inner time is shared by two lines (a phonon
+vertex is a density operator, with two fermion legs), so the diagram is
+not a convolution of the phonon line with one line: the two lines that
+join one argument to the inner time form a composite bubble, and the
+phonon line convolves it. In the cell-periodic gauge, every line of
+the spin `sigma` of the external line `(k sigma)`,
+
+```math
+k3 = k1 + k2 - k,    Q = k1 - k3,    Q' = k1 - k,
+B_X (1, 3) = - i G^{a d}_{k1} (1, 3) G^{d c}_{k3} (3, 1),
+B_X' (3, 2) = - i G^{d c}_{k3} (2, 3) G^{c b}_{k2} (3, 2),
+X^{a b}_{k sigma} (1, 2) = - i sum_{c d} sum_{k1, k2} w_{k1} w_{k2} V^{a c} (k - k1, 1) G^{c b}_{k2} (1, 2) ( B_X * S_{- Q} ) (1, 2),
+X'^{a b}_{k sigma} (1, 2) = - i sum_{c d} sum_{k1, k2} w_{k1} w_{k2} V^{b d} (k2 - k, 2) G^{a d}_{k1} (1, 2) ( S_{Q'} * B_X' ) (1, 2),
+```
+
+with `S_Q (2, 3) = S_{- Q} (3, 2)`. The composite bubble is formed as
+the polarization of section 4.1 is (`bubble1`: the forward line and the
+reverse line paired point by point, the same Matsubara convention),
+
+```math
+B^< (t, t') = - i G_f^< (t, t') G_r^> (t', t),
+B^> (t, t') = - i G_f^> (t, t') G_r^< (t', t),
+B^{lmix} (t, tau) = - i G_f^{lmix} (t, tau) G_r^{rmix} (tau, t),
+B^M (tau) = - G_f^M (tau) G_r^M (beta - tau),
+```
+
+`f` and `r` the forward line and the reverse line of the bubble in its
+own time arguments, and then convolved with the phonon line (`C = A * B`,
+`e` the earlier and `l` the later time),
+
+```math
+C^M (tau, tau') = int_0^beta du A^M (tau, u) B^M (u, tau'),
+C^R (l, e) = int_e^l ds A^R (l, s) B^R (s, e),
+C^< (e, l) = int_0^e ds A^R (e, s) B^< (s, l) + int_0^l ds A^< (e, s) B^A (s, l) - i int_0^beta du A^{lmix} (e, u) B^{rmix} (u, l),
+C^{lmix} (l, tau) = int_0^l ds A^R (l, s) B^{lmix} (s, tau) + int_0^beta du A^{lmix} (l, u) B^M (u, tau).
+```
+
+In `X` the outer contraction runs over `c`, with the vertex `V^{a c}` at
+the first argument and the line `G_{k2}`; in `X'` over `d`, with
+`V^{b d}` at the second argument and the line `G_{k1}`. With the `- i`
+of the composite bubble the outer contraction is the weight `- w^2` of
+`bubble2` on the uniform grid. The two terms are the adjoint of one
+another; one alone is not its own adjoint partner.
+
+*The polarization*: the closed ring of `Phi^{x}` alternates between the
+two ends of the bond and the two phonon vertices, so cutting its phonon
+line gives a vertex correction of the polarization (the two-bubble term
+has none). With the mode conventions of section 4.1 (`n_{-q}` at the
+first argument, `n_q` at the second),
+
+```math
+Pi^{x}_q (1, 2) = g_q (1) g_q (2) sum_{sigma} sum_{k p} w_k w_p sum_{a b d e} int_C d3 V^{a b} (p + q - k, 3) G^{b d}_{k - q, sigma} (3, 1) G^{d a}_{k, sigma} (1, 3) G^{a e}_{p + q, sigma} (3, 2) G^{e b}_{p, sigma} (2, 3),
+Pi^{cross}_q = Pi^{cross, dir}_q + Pi^{x}_q,
+[ 1 - D0_q * ( Pi_q + Pi^{cross, dir}_q + Pi^{x}_q ) ] D_q = D0_q.
+```
+
+The density insertions change the adjacent electron momentum from `k`
+to `k - q` and from `p` to `p + q`; the net momentum at the bond is
+`+/- (p + q - k)`. With bonds the cross polarization of section 4.1 is
+the direct part `Pi^{cross, dir}_q` alone.
+
+*The energies*: the Galitskii relation of section 4.1 holds with the
+exchange term in the self-energy and the vertex correction in the
+phonon energy,
+
+```math
+Sigma^{cross} = Sigma^{cross, dir} + X + X',
+E_ep^{cross} = Re i sum_q w_q ( D_q * ( Pi^{cross, dir}_q + Pi^{x}_q ) )^< (t, t),
+Re Tr[ Sigma^{cross} G ] = 2 E_U^{cross} + E_ep^{cross},
+E_U^{cross} = ( Re Tr[ Sigma^{cross} G ] - E_ep^{cross} ) / 2,
+```
+
+with `D_q` the same self-consistent propagator in every term. The
+code needs no other term: `E_U^{cross}` is the `correlation_energy` of
+the cross self-energy, the exchange term included, minus `1 / 2` of the
+cross phonon energy, and the electron-phonon column is evaluated with
+the total polarization `Pi_q + Pi^{cross, dir}_q + Pi^{x}_q`.
+
+*Conservation*: `N` follows from the phase invariance of the electrons
+and `E`, once the drives have ended, from the time-translation
+invariance of the common time, only when the self-energy and the
+polarization are both taken from the one `Phi^{cross}` and the equations
+are solved self-consistently; the self-energy `X + X'` alone would lose
+the guarantee of `E`. The statement is for the continuous contour; the
+drifts of the discrete propagation are the object of the acceptance.
+
+*Cost*: with bonds the cross part holds the lines of the steps of one
+composite bubble per pair of k points and spin for each of the two
+orderings (the step records of `kernels::StepRecords`), the convolution
+of each with the phonon line at every step, and the ring of the
+polarization with its two inner sums over the k points for every mode:
+two half rings per mode, spin and bond on the contour, and the step
+records of their convolution. Without bonds none of it is formed, and
+the files are those of the approximation with the on-site `U` alone.
+
+*The hermitian halves of the ring*: the convolution of the library
+rebuilds every operand outside its stored triangle from its
+hermitian-conjugate partner, and this module passes each operand as its
+own partner, which holds for a bubble with real weights alone. The
+phase of the bond is therefore not carried by one half ring: with
+`theta_k = k . R` the factor `2 cos (theta_p - theta_k)` of a bond of
+amplitude `c` between a site-orbital and itself splits the ring into
+two self-convolutions,
+
+```math
+a (t, t') = - i sum_k w_k cos (theta_k) G^{z a}_{k - q, sigma} (t, t') G^{a z}_{k, sigma} (t', t),
+b (t, t') = - i sum_k w_k sin (theta_k) G^{z a}_{k - q, sigma} (t, t') G^{a z}_{k, sigma} (t', t),
+Pi^{x}_q = - 2 g_q (1) g_q (2) sum_{sigma} sum_{terms} c (3) [ ( a * a ) + ( b * b ) ] (1, 2),
+```
+
+and `a` and `b` are their own hermitian-conjugate partners, like the
+bubbles of the two-bubble term. Written with the complex phases the
+ring is the same function, but its two operands are then the partners
+of each other, and the convolution builds the start-up rows and the
+near-diagonal columns from the wrong components: thermal equilibrium
+is not stationary and the energy leaks in proportion to the ring. A
+bond between two site-orbitals has no such form yet (its matrix half
+rings are not their own partners either), so the configuration admits
+a bond of a site-orbital to itself alone for `2b+migdal+cross`.
+
+*Status*: the equations are those of the Oracle round of V21b
+(2026-12-12), which replaced the first draft of this section (a
+convolution of the phonon line with one line, and no polarization
+term). Since V21b the code takes the diagram for a bond of a
+site-orbital to itself (`src/sigma/cross.rs`: `contract_exchange` for
+`X + X'` through the kernel `bubble2_lines_step`, `ring_lines` for the
+halves above); the acceptance is `docs/acceptance/v5-index.md`, section
+12 (the cases of `tests/holstein.rs` from H24 on).
 
 ## 5. The energies and the phonon observables
 

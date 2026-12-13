@@ -13,21 +13,24 @@ the acceptance evidence.
 | Kanamori cluster (`[kanamori]`) | dense block, explicit spins and orbitals | `hf`, `2b` (density-density, spin-flip and pair-hopping terms), `gw`, `tpp`, `tph` (`gw` and `tph` screen the density part of the vertex, `tpp` the full vertex), `tph-full` (the particle-hole ladder of the full antisymmetrized vertex alone, one of the two channels of `toa` and `flex`), `toa`, `flex` (the second Born with the two third-order chains of the particle-particle and particle-hole ladders of the full vertex, `docs/theory/kanamori-third-order.md`) |
 | Lattice (`[lattice]`) | momentum space, one block per k point and spin | `hf`, `2b`, `gw`, `tpp`, `tph`, all with the non-local bonds `v` (the ladders in the pair basis, `docs/theory/kpoint_ladder.md`, section 6); `toa` and `flex`, the on-site `U` alone, a basis of several sites and several orbitals per site |
 | Holstein lattice (`[holstein]`) | momentum space plus one bosonic mode per q point | `migdal` |
-| Hubbard-Holstein lattice (`[hubbard-holstein]`) | as above | `2b+migdal` (second Born for `U` and the bonds `v`, Migdal for the phonons), `2b+migdal+cross` (plus the cross diagram of the order `U g^2`, the on-site `U` alone) |
+| Hubbard-Holstein lattice (`[hubbard-holstein]`) | as above | `2b+migdal` (second Born for `U` and the bonds `v`, Migdal for the phonons), `2b+migdal+cross` (plus the cross diagram of the order `U g^2`, with its exchange diagram for a bond `v` of a site-orbital to itself) |
 
 Every approximation is documented in `docs/theory/` (equations, index
 conventions, `i` factors) and validated in `docs/acceptance/` (case tables
 with the measured numbers and the frozen thresholds).
 
-An approximation that takes the on-site `U` alone (`toa`, `flex` and
-`2b+migdal+cross`, whose cross diagram leaves out the exchange term of a
-bond) is rejected by the configuration when the table carries a non-local
-`v` bond (the list of bonds counts, a bond of value zero included, also when
-it comes from a preset): the diagnostic names the line of `v`. On the
+An approximation that takes the on-site `U` alone (`toa` and `flex`) is
+rejected by the configuration when the table carries a non-local `v` bond
+(the list of bonds counts, a bond of value zero included, also when it
+comes from a preset): the diagnostic names the line of `v`. On the
 lattice, `tpp` and `tph` also reject a bond between a site-orbital and
 itself whose cell vector and its reverse join the same two cells (the
 nearest-neighbour bond of a ring of two sites has no pair basis);
-`hf`, `gw`, `2b`, `tpp` and `tph` take the bonds. `migdal` is rejected
+`hf`, `gw`, `2b`, `tpp` and `tph` take the bonds. `2b+migdal` takes every
+bond; `2b+migdal+cross` takes a bond of a site-orbital to itself, with
+the exchange term and the ring of its polarization
+(`docs/theory/migdal.md`, section 4.2), and rejects a bond between two
+site-orbitals. `migdal` is rejected
 with a non-zero `u` or `v` of `[holstein]`. These are configuration
 errors (exit code 1); the constructors keep their own checks for the
 library API.
@@ -127,6 +130,13 @@ memory.estimated_peak = 0.11700528
 memory.budget = 0.1073741824
 warning: the run is estimated to keep 0.11700528 GB at its peak, above the memory budget of 0.1073741824 GB
 ```
+
+A run that resolves the interaction energy by channel
+(`double_occupancy_total` with a bond, `docs/theory/channels.md`) keeps the
+tagged self-energies besides: two sets with the layout of `G` on a lattice
+table, four contours on a cluster table, with the buffers and the lines of the
+tagged screened interactions counted in `memory.payload`; `hf` resolves its
+channel without any (`docs/acceptance/v5-index.md`, section 13).
 
 Exit codes: 0 success, 1 configuration error (diagnostics with the key path
 and the line), 2 usage error, 3 a failed run (the driver did not converge,
@@ -338,7 +348,7 @@ channel = ["gw"]                # the selection keys of two_particle (channel, q
 |---|---|---|---|
 | `spin_density` | `spin_density.txt` | `t site orb spin n` (cluster), `t spin n` (lattice-type) | the spin-resolved density of a site-orbital or of the cell |
 | `double_occupancy` | `double_occupancy.txt` | `t site orb d` (cluster), `t d` (lattice-type) | the determinant of the `2 x 2` spin block of the density matrix: the Wick double occupancy, the Hartree-Fock value and the one of a free trajectory, not the one of a correlated trajectory |
-| `double_occupancy_total` | `double_occupancy_total.txt` | `t d_U` | the total double occupancy of a correlated trajectory, `sum_i < n_iup n_idown > = e_pot / U (t)`: a row for every step with a uniform, non-zero on-site `U` alone (the cluster and lattice tables without bonds `v`, without Kanamori couplings, and the Hubbard-Holstein table), no file when there is none; the report prints `run.double_occupancy_total_rows` |
+| `double_occupancy_total` | `double_occupancy_total.txt` | `t d_U` | the total double occupancy of a correlated trajectory, `sum_i < n_iup n_idown >`: a row for every step with a uniform, non-zero on-site `U` alone, without a Kanamori coupling: on the cluster and lattice tables, bonds `v` included (without a bond `d_U = e_pot / U (t)`, with a bond the Hubbard channel of the interaction energy, `docs/theory/channels.md`; since V20b of the v5 plan), and on the Hubbard-Holstein table under `2b+migdal`; no file when there is none, nor for `2b+migdal+cross` with a bond, which is refused; the report prints `run.double_occupancy_total_rows` |
 | `momentum_density` | `momentum_density.txt` | `t k spin n` | the occupation of every k point |
 | `continuity` | `continuity.txt` | `t site residual` | the residual of the continuity equation (clusters) |
 | `ldos`, `dos` | `ldos.txt`, `dos.txt` | `t omega site orb A` (cluster), `t omega orb A` (lattice-type), `t omega A` | the local spectral function and its trace at every probe step |
@@ -610,6 +620,14 @@ the quick grid; the drifts 6.7e-4 / 2.3e-3 on the quick preset and
 Holstein suite check the diagram against the exact diagonalization and
 the conservation of its energy).
 
+With a bond `v` of a site-orbital to itself (for example
+`v = [{ oi = 0, oj = 0, r = [1, 0], v = 0.5 }]`) the approximation adds the
+exchange diagram of the cross term and its vertex correction in the
+polarization (`docs/theory/migdal.md`, section 4.2): the same lattice with
+that bond and no drive gives the drifts 4.7e-4 / 1.2e-3 on the quick preset
+and 6.2e-5 / 2.3e-4 on the release preset; a bond between two site-orbitals
+is refused for `2b+migdal+cross`.
+
 `lattice-oneshot.toml`: the quench of example 3 in the one-shot mode
 (`[solver] mode = "one-shot"`, `2b`). The self-energy is evaluated once on
 the free propagator, so the run is fast (0.4 s quick, 0.6 s release) and not
@@ -701,8 +719,10 @@ re-measured on 2026-12-11 after V23b of the v5 plan with the estimate of
 the dry run in brackets, `docs/acceptance/v5-index.md`, section 11, where
 the estimate lies within 5 percent of the measured peak; the other rows
 were measured on 2026-12-10 (section 4, a calibration of 41 cases that
-never finds the estimate above the measured peak); `PLAN.md` section 6.4
-has the earlier table):
+never finds the estimate above the measured peak; the runs with the
+channel of the interaction energy, measured on 2026-12-13 (section 13), find
+it below every peak too, by 0.2 to 2.8 percent above `50 MB` and by 3.2 to 7.4
+percent below it); `PLAN.md` section 6.4 has the earlier table):
 
 | approximation | size | `nt`/`ntau` | time | peak memory (estimate) |
 |---|---|---|---|---|
