@@ -755,9 +755,11 @@ fn check_observables(
     let table = root.entry("observables").and_then(|e| e.value.as_table());
     let line_of = |key: &str| table.map_or(0, |t| t.line_of(key));
     // the approximation of an electronic table, for its auxiliary blocks
-    let approximation = cluster
-        .map(|c| c.approximation.as_str())
-        .or_else(|| lattice.map(|l| l.approximation.as_str()));
+    let approximation = cluster.map(|c| c.approximation.as_str()).or_else(|| {
+        lattice
+            .or(holstein.map(|h| &h.lattice))
+            .map(|l| l.approximation.as_str())
+    });
     let report = |path: String, line: usize, msg: String, diags: &mut Vec<Diag>| {
         diags.push(Diag::at(&path, line, msg));
     };
@@ -1105,7 +1107,11 @@ const LATTICE_FLEX: [AuxChannel; 5] = [
 /// The channels of the auxiliary two-time blocks the approximation
 /// keeps on the model (`SelfEnergy::auxiliaries`): `None` when it keeps
 /// none (the Hartree-Fock and the second Born approximations), empty for
-/// the phonon polarization of the phonon tables, which has no channel.
+/// the phonon polarization of the phonon tables, which has no channel
+/// (alone on `[holstein]` and under the second Born names of
+/// `[hubbard-holstein]`); under the names of GW and the ladders of
+/// `[hubbard-holstein]` the channels of the electronic part, with the
+/// phonon polarization besides (V25b of the v5 plan).
 fn auxiliary_channels(model: Model, approximation: Option<&str>) -> Option<&'static [AuxChannel]> {
     match model {
         Model::Cluster | Model::Kanamori => match approximation {
@@ -1125,7 +1131,15 @@ fn auxiliary_channels(model: Model, approximation: Option<&str>) -> Option<&'sta
             Some("toa") => Some(&LADDERS),
             _ => None,
         },
-        Model::Holstein | Model::HubbardHolstein => Some(&[]),
+        Model::Holstein => Some(&[]),
+        Model::HubbardHolstein => match approximation {
+            // the channels of the electronic part, those of `[lattice]`
+            Some("gw+migdal" | "gw+migdal+cross") => Some(&LATTICE_GW),
+            Some("tpp+migdal" | "tpp+migdal+cross") => Some(&PP),
+            Some("tph+migdal" | "tph+migdal+cross") => Some(&PH),
+            // the second Born names: the phonon polarization alone
+            _ => Some(&[]),
+        },
     }
 }
 
@@ -1133,9 +1147,12 @@ fn auxiliary_channels(model: Model, approximation: Option<&str>) -> Option<&'sta
 /// `equal_time` (V20 of the v5 plan: the observable `label`, whose
 /// quantity is `chi` alone): the
 /// approximation `name` must keep the selected channels (`kept`), an
-/// electronic table needs the channel, the phonon polarization has neither
-/// a screened part, a channel nor elements, a cluster has no q points and
-/// the q points are in range.
+/// electronic table needs the channel, the phonon polarization (a selection
+/// without a channel) has neither a screened part, a channel nor elements,
+/// a cluster has no q points and the q points are in range. On
+/// `[hubbard-holstein]` a selection with a channel takes the two-particle
+/// blocks of the electronic part under the rules of `[lattice]` (V25b of
+/// the v5 plan).
 #[allow(clippy::too_many_arguments)]
 fn check_two_particle(
     tp: &TwoParticleSpec,
@@ -1149,8 +1166,11 @@ fn check_two_particle(
     diags: &mut Vec<Diag>,
 ) {
     let phonons = matches!(model, Model::Holstein | Model::HubbardHolstein);
+    // the phonon polarization of a phonon table: the selection without a
+    // channel; with a channel the blocks of the electronic part (V25b)
+    let polarization = phonons && tp.channels.is_empty();
     for (i, quantity) in tp.quantities.iter().enumerate() {
-        if phonons && *quantity != AuxQuantity::Chi {
+        if polarization && *quantity != AuxQuantity::Chi {
             report(
                 format!("observables.{label}.quantity.{i}"),
                 line_of("quantity"),
@@ -1167,15 +1187,7 @@ fn check_two_particle(
             );
         }
     }
-    if phonons {
-        if !tp.channels.is_empty() {
-            report(
-                format!("observables.{label}.channel"),
-                line_of("channel"),
-                "the phonon polarization has no channel".to_string(),
-                diags,
-            );
-        }
+    if polarization {
         if !tp.elements.is_empty() {
             report(
                 format!("observables.{label}.elements"),
@@ -1189,9 +1201,18 @@ fn check_two_particle(
             &format!("observables.{label}.channel"),
             "missing required key",
         ));
+    } else if model == Model::Holstein {
+        // `[holstein]` keeps the phonon polarization alone under its name
+        report(
+            format!("observables.{label}.channel"),
+            line_of("channel"),
+            "the phonon polarization has no channel".to_string(),
+            diags,
+        );
     }
     for (i, channel) in tp.channels.iter().enumerate() {
-        if !kept.contains(channel) {
+        // `[holstein]` is reported above, on the key without its index
+        if model != Model::Holstein && !kept.contains(channel) {
             report(
                 format!("observables.{label}.channel.{i}"),
                 line_of("channel"),
@@ -1210,7 +1231,9 @@ fn check_two_particle(
         .channels
         .iter()
         .any(|c| matches!(c, AuxChannel::Charge | AuxChannel::Spin));
-    if model == Model::Lattice
+    // the rule holds for the electronic part of `[hubbard-holstein]` too (V25b)
+    if matches!(model, Model::Lattice | Model::HubbardHolstein)
+        && kept.contains(&AuxChannel::Gw)
         && tp.quantities.contains(&AuxQuantity::Chi)
         && !density
         && let Some(i) = tp.channels.iter().position(|c| *c == AuxChannel::Gw)
@@ -2630,6 +2653,115 @@ mod tests {
                     .iter()
                     .any(|d| d.path == "solver.base" && d.message.contains("has no pair basis")),
                 "{name}: {diags:?}"
+            );
+        }
+    }
+
+    /// The two-particle selection on the phonon tables (V25b of the v5
+    /// plan): without a channel the phonon polarization under every name,
+    /// on `[holstein]` and on `[hubbard-holstein]`; with a channel the
+    /// blocks of the electronic part under the names of GW and the ladders
+    /// of `[hubbard-holstein]`. The diagnostics otherwise: the polarization
+    /// alone on `[holstein]` and under the second Born names, a channel the
+    /// electronic part does not keep, `chi` with the `gw` channel alone
+    /// under `gw+migdal`; the polarization keeps `chi` alone and takes no
+    /// element.
+    #[test]
+    fn two_particle_selections_of_the_phonon_tables() {
+        let text = |model: &str, approx: &str, u: &str, rest: &str| {
+            format!(
+                "[{model}]\napproximation = \"{approx}\"\nnk = [2]\n{u}g = 0.3\n{SOLVER_TABLE}\
+                 [observables]\nlist = [\"two_particle\"]\n[observables.two_particle]\n\
+                 t = [100]\nwindow = 8\nnfft = 128\n{rest}"
+            )
+        };
+        let hubbard = "u = [1.0]\n";
+        // the phonon polarization: no channel under any name
+        for (model, approx, u) in [
+            (Model::Holstein, "migdal", ""),
+            (Model::HubbardHolstein, "2b+migdal", hubbard),
+            (Model::HubbardHolstein, "2b+migdal+cross", hubbard),
+            (Model::HubbardHolstein, "gw+migdal+cross", hubbard),
+        ] {
+            let config = resolve_as(
+                &text(model.name(), approx, u, "quantity = \"chi\"\n"),
+                model,
+            )
+            .unwrap();
+            let tp = config.observables.list[0].two_particle.as_ref().unwrap();
+            assert!(tp.channels.is_empty(), "{approx}");
+        }
+        // the blocks of the electronic part, by the name
+        for (approx, channels, expected) in [
+            (
+                "gw+migdal",
+                "[\"charge\", \"spin\", \"gw\"]",
+                vec![AuxChannel::Charge, AuxChannel::Spin, AuxChannel::Gw],
+            ),
+            ("tpp+migdal+cross", "\"pp\"", vec![AuxChannel::Pair]),
+            ("tph+migdal", "\"ph\"", vec![AuxChannel::Hole]),
+        ] {
+            let rest = format!("quantity = [\"chi\", \"screened\"]\nchannel = {channels}\n");
+            let config = resolve_as(
+                &text("hubbard-holstein", approx, hubbard, &rest),
+                Model::HubbardHolstein,
+            )
+            .unwrap();
+            let tp = config.observables.list[0].two_particle.as_ref().unwrap();
+            assert_eq!(tp.channels, expected, "{approx}");
+        }
+        // the diagnostics, each on the selection of `two_particle`
+        for (model, approx, u, rest, expected) in [
+            (
+                Model::Holstein,
+                "migdal",
+                "",
+                "channel = \"gw\"\n",
+                "the phonon polarization has no channel",
+            ),
+            (
+                Model::HubbardHolstein,
+                "2b+migdal",
+                hubbard,
+                "channel = \"gw\"\n",
+                "the `2b+migdal` approximation of the hubbard-holstein table keeps no `gw` channel",
+            ),
+            (
+                Model::HubbardHolstein,
+                "tpp+migdal",
+                hubbard,
+                "channel = \"ph\"\n",
+                "the `tpp+migdal` approximation of the hubbard-holstein table keeps no `ph` channel",
+            ),
+            (
+                Model::HubbardHolstein,
+                "gw+migdal",
+                hubbard,
+                "channel = \"gw\"\n",
+                "`chi` of a lattice has the channels `charge` and `spin` alone",
+            ),
+            (
+                Model::Holstein,
+                "migdal",
+                "",
+                "quantity = \"chi\"\nelements = [{ i = 0, j = 0 }]\n",
+                "a phonon mode is a scalar, its element (0, 0) alone",
+            ),
+            (
+                Model::HubbardHolstein,
+                "2b+migdal",
+                hubbard,
+                "quantity = \"screened\"\n",
+                "`screened` is not defined for the phonon polarization",
+            ),
+        ] {
+            let diags = resolve_as(&text(model.name(), approx, u, rest), model).unwrap_err();
+            assert!(
+                diags
+                    .iter()
+                    .any(|d| d.path.starts_with("observables.two_particle")
+                        && d.message.contains(expected)),
+                "{approx}: {rest:?}: {diags:?}"
             );
         }
     }

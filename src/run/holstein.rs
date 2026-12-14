@@ -425,6 +425,19 @@ pub(super) fn run(
     // for `[holstein]`): the potential energy of the energy split
     let e_pot: Vec<f64> = series.iter().map(|s| s[5]).collect();
     let drift_n = drift_from(&n, n_m);
+    // a two-particle observable with a channel selects the blocks of the
+    // electronic part of `[hubbard-holstein]`: the approximation hands them
+    // out with the phonon polarization from here on (V25b of the v5 plan)
+    if let Part::HubbardHolstein(hh) = &mut part
+        && config.observables.list.iter().any(|spec| {
+            [&spec.two_particle, &spec.equal_time]
+                .into_iter()
+                .flatten()
+                .any(|tp| !tp.channels.is_empty())
+        })
+    {
+        hh.expose_electronic_blocks();
+    }
     let (observable_files, double_occupancy_total_rows, fdt_failed, drude_estimates) = write_all(
         &dir,
         &config.observables,

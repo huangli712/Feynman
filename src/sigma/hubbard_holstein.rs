@@ -374,6 +374,7 @@ impl KPointHubbardHolstein {
             migdal,
             sigma_electronic,
             cross,
+            electronic_blocks: _,
         } = self;
         let scratch = sigma_electronic.as_mut().expect("the scratch is allocated");
         let end = *tstps.end();

@@ -344,9 +344,11 @@ fn matsubara_spectrum_file_rows(
 /// of the approximation (`SelfEnergy::auxiliaries`) for the quantities,
 /// the channels and the q points of the selection: `# t quantity channel
 /// i j omega re im` for a cluster, `# t quantity channel q spin i j
-/// omega re im` for the electronic blocks of a lattice-type model and
-/// `# t quantity q omega re im` for the phonon polarization of the
-/// phonon tables. `quantity` and `channel` are the codes of
+/// omega re im` for the electronic blocks of a lattice-type model, those
+/// of the electronic part of `[hubbard-holstein]` included, and `# t
+/// quantity q omega re im` for the phonon polarization of the phonon
+/// tables: a selection without a channel takes the polarization, one with
+/// a channel the electronic blocks (V25b of the v5 plan). `quantity` and `channel` are the codes of
 /// `AuxQuantity::code` and `AuxChannel::code`; `q` and `spin` are `-1`
 /// where the model has no such index or the block does not depend on
 /// it. The elements are the diagonal ones of a block unless `elements`
@@ -361,17 +363,20 @@ fn two_particle_file_rows(
         ));
     };
     let w = parameters(spec)?;
-    let phonons = input.phonons.is_some();
-    let (header, width) = match (input.lattice.is_none(), phonons) {
+    // a selection that names a channel takes the blocks of the electrons in
+    // the columns of the model; one without a channel, the phonon
+    // polarization of a phonon table (V25b of the v5 plan)
+    let electronic = !tp.channels.is_empty();
+    let (header, width) = match (input.lattice.is_none(), electronic) {
         // the electronic blocks of a lattice-type model
-        (false, false) => (
+        (false, true) => (
             vec![
                 "t", "quantity", "channel", "q", "spin", "i", "j", "omega", "re", "im",
             ],
             10,
         ),
         // the phonon polarization
-        (false, true) => (vec!["t", "quantity", "q", "omega", "re", "im"], 6),
+        (false, false) => (vec!["t", "quantity", "q", "omega", "re", "im"], 6),
         // a cluster
         (true, _) => (
             vec!["t", "quantity", "channel", "i", "j", "omega", "re", "im"],
@@ -432,16 +437,20 @@ fn two_particle_file_rows(
                     let value = transform[p].get(i, j);
                     let mut row = Vec::with_capacity(width);
                     row.extend([time, auxiliary.quantity.code()]);
-                    if !phonons {
+                    if electronic {
                         row.push(auxiliary.channel.map_or(-1.0, AuxChannel::code));
                     }
                     if input.lattice.is_some() {
                         row.push(auxiliary.q.map_or(-1.0, |q| q as f64));
                     }
-                    if !phonons && input.lattice.is_some() {
+                    if electronic && input.lattice.is_some() {
                         row.push(auxiliary.spin.map_or(-1.0, |s| s as f64));
                     }
-                    row.extend([i as f64, j as f64, omega, value.re, value.im]);
+                    // a phonon mode is a block of one element: no `i`, `j`
+                    if electronic {
+                        row.extend([i as f64, j as f64]);
+                    }
+                    row.extend([omega, value.re, value.im]);
                     rows.push(row);
                 }
             }
@@ -461,9 +470,12 @@ fn two_particle_file_rows(
 /// on the equal-time diagonal, at every step of the run, for the quantity
 /// `chi` and the channels and the q points of the selection: `# t quantity
 /// channel i j re im` for a cluster, `# t quantity channel q spin i j re
-/// im` for the electronic blocks of a lattice-type model and `# t quantity
-/// q re im` for the phonon polarization of the phonon tables; the columns
-/// are those of `two_particle.txt` without its frequency, in the codes of
+/// im` for the electronic blocks of a lattice-type model, those of the
+/// electronic part of `[hubbard-holstein]` included, and `# t quantity
+/// q re im` for the phonon polarization of the phonon tables (the
+/// selection of `two_particle`: a channel takes the electronic blocks,
+/// none the polarization); the columns are those of `two_particle.txt`
+/// without its frequency, in the codes of
 /// `AuxQuantity::code` and `AuxChannel::code`. The steps come first, then
 /// the blocks in the order the approximation lists them, then the
 /// elements of a block: the diagonal ones unless `elements` selects them.
@@ -476,17 +488,20 @@ fn equal_time_file_rows(
             "`equal_time` needs its selection".to_string(),
         ));
     };
-    let phonons = input.phonons.is_some();
-    let (header, width) = match (input.lattice.is_none(), phonons) {
+    // the selection of `two_particle`: a channel takes the blocks of the
+    // electrons in the columns of the model, none the phonon polarization
+    // of a phonon table (V25b of the v5 plan)
+    let electronic = !tp.channels.is_empty();
+    let (header, width) = match (input.lattice.is_none(), electronic) {
         // the electronic blocks of a lattice-type model
-        (false, false) => (
+        (false, true) => (
             vec![
                 "t", "quantity", "channel", "q", "spin", "i", "j", "re", "im",
             ],
             9,
         ),
         // the phonon polarization
-        (false, true) => (vec!["t", "quantity", "q", "re", "im"], 5),
+        (false, false) => (vec!["t", "quantity", "q", "re", "im"], 5),
         // a cluster
         (true, _) => (vec!["t", "quantity", "channel", "i", "j", "re", "im"], 7),
     };
@@ -534,17 +549,17 @@ fn equal_time_file_rows(
                 let value = block[i * gb.size2 + j];
                 let mut row = Vec::with_capacity(width);
                 row.extend([time, AuxQuantity::Chi.code()]);
-                if !phonons {
+                if electronic {
                     row.push(auxiliary.channel.map_or(-1.0, AuxChannel::code));
                 }
                 if input.lattice.is_some() {
                     row.push(auxiliary.q.map_or(-1.0, |q| q as f64));
                 }
-                if !phonons && input.lattice.is_some() {
+                if electronic && input.lattice.is_some() {
                     row.push(auxiliary.spin.map_or(-1.0, |s| s as f64));
                 }
                 // a phonon mode is a block of one element: no `i`, `j`
-                if !phonons {
+                if electronic {
                     row.extend([i as f64, j as f64]);
                 }
                 row.extend([value.re, value.im]);
