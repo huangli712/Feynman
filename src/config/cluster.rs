@@ -742,7 +742,7 @@ fn bond_array(
 /// `{ a, b, value }` with the value under `value_key`: two site-orbitals
 /// `a < b` of one site of the `n` site-orbitals with `orbitals` per site,
 /// each pair once. `None` when not an array or an entry is invalid.
-fn pair_array(
+pub(crate) fn pair_array(
     entry: &Entry,
     path: &str,
     value_key: &str,
@@ -876,7 +876,8 @@ pub(crate) fn table_index(
 
 /// The table array `[cluster.drive]`; `None` when not a table array or an
 /// element is invalid. The Kanamori targets `up.i`, `j.i` and `jp.i` are accepted
-/// for the `kanamori` table only, the electron-phonon targets `g`, `g.i`,
+/// for the `kanamori` table and for `[lattice]`, the electron-phonon targets
+/// `g`, `g.i`,
 /// `omega` and `omega.i` for the Holstein tables only, and the constant
 /// Zeeman target `zeeman` for the lattice tables only (`[lattice]`,
 /// `[holstein]`, `[hubbard-holstein]`).
@@ -922,7 +923,7 @@ pub(crate) fn drive_array(
                                  | g | g.i | omega | omega.i"
                             }
                             (false, false, true) => {
-                                "onsite.i | hopping.k | u.i | v.k | mu | zeeman | zeeman.i"
+                                "onsite.i | hopping.k | u.i | v.k | mu | zeeman | zeeman.i | up.i | j.i | jp.i"
                             }
                             (false, false, false) => {
                                 "onsite.i | hopping.k | u.i | v.k | zeeman.i | mu"
@@ -930,6 +931,7 @@ pub(crate) fn drive_array(
                         };
                         let accepted = |target: &Target| {
                             (kanamori
+                                || (lattice && !phonons)
                                 || !matches!(target, Target::Up(_) | Target::J(_) | Target::Jp(_)))
                                 && (phonons || !matches!(target, Target::G(_) | Target::Omega(_)))
                                 && (lattice || !matches!(target, Target::Zeeman(None)))

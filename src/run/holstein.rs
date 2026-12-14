@@ -144,16 +144,18 @@ pub(super) enum Part {
     /// The Migdal self-energy alone (`holstein`).
     Migdal(Box<KPointMigdal>),
 
-    /// The second Born part and the Migdal part (`hubbard-holstein`).
+    /// The electronic part and the Migdal part (`hubbard-holstein`).
     HubbardHolstein(Box<KPointHubbardHolstein>),
 }
 
 impl Part {
     /// The part of the approximation `name` of the table: `migdal` of
-    /// `[holstein]`, `2b+migdal` or `2b+migdal+cross` of
-    /// `[hubbard-holstein]` (with `hubbard`). The configuration layer
-    /// admits these names alone, for the approximation of the table and
-    /// for the base point of the one-shot mode alike.
+    /// `[holstein]`, or a name of `[hubbard-holstein]` (with `hubbard`), an
+    /// electronic approximation of the lattice and the Migdal part, with
+    /// the cross diagram for a name ending in `+cross`
+    /// (`KPointHubbardHolstein::parts`). The configuration layer admits
+    /// these names alone, for the approximation of the table and for the
+    /// base point of the one-shot mode alike.
     pub(super) fn new(
         hubbard: bool,
         name: &str,
@@ -163,19 +165,18 @@ impl Part {
     ) -> Result<Part, RunError> {
         let part = match (hubbard, name) {
             (false, "migdal") => Part::Migdal(Box::new(KPointMigdal::new(model, nt, dt))),
-            (true, "2b+migdal") => {
-                Part::HubbardHolstein(Box::new(KPointHubbardHolstein::new(model, nt, dt)))
-            }
-            (true, "2b+migdal+cross") => {
-                Part::HubbardHolstein(Box::new(KPointHubbardHolstein::with_cross(model, nt, dt)))
-            }
+            (true, _) => match KPointHubbardHolstein::from_name(name, model, nt, dt) {
+                Some(hh) => Part::HubbardHolstein(Box::new(hh)),
+                None => {
+                    return Err(RunError::Unsupported {
+                        model: "hubbard-holstein".to_string(),
+                        approximation: name.to_string(),
+                    });
+                }
+            },
             _ => {
                 return Err(RunError::Unsupported {
-                    model: if hubbard {
-                        "hubbard-holstein".to_string()
-                    } else {
-                        "holstein".to_string()
-                    },
+                    model: "holstein".to_string(),
                     approximation: name.to_string(),
                 });
             }
@@ -285,19 +286,19 @@ pub(super) fn run(
     };
     let (n_m, series) = match &mut part {
         Part::HubbardHolstein(hh) => {
-            let (born, migdal) = (hh.born(), hh.migdal());
+            let (electronic, migdal) = (hh.electronic(), hh.migdal());
             let n_m = cell_particle_number(MATSUBARA, &grid.lattice, &g);
             let series: Vec<Step> = (0..=nt)
                 .map(|tstp| {
                     let sigma_h: Vec<_> = (0..nk)
                         .flat_map(|k| (0..2).map(move |spin| (k, spin)))
-                        .map(|(k, spin)| born.sigma_at(tstp, k, spin).clone())
+                        .map(|(k, spin)| electronic.sigma_at(tstp, k, spin).clone())
                         .collect();
                     let e_u = potential_energy(
                         tstp,
                         &grid.lattice,
                         &g,
-                        hh.sigma_born(),
+                        hh.sigma_electronic(),
                         &sigma_h,
                         &grid.grid.integ,
                         beta,

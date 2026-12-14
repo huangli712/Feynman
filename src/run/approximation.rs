@@ -9,7 +9,8 @@
 //! with the access to their instantaneous part for the energy; every
 //! approximation is boxed, so the two enumerations stay small. The
 //! approximations whose constructors reject a model (a lattice with a
-//! non-local `V` in the momentum-space TOA and FLEX; a bond between a
+//! non-local `V` or the Kanamori lists in the momentum-space TOA and
+//! FLEX; a bond between a
 //! site-orbital and itself over `2 r = 0` in the momentum-space TPP and
 //! TPH; a `V_ij` bond or a Kanamori vertex in the cluster `flex` and
 //! `toa`) panic in their constructor, as in the library API; a

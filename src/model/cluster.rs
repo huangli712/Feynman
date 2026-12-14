@@ -914,7 +914,7 @@ impl Cluster {
 
 /// The value of the pair `(a, b)` of a list of listed pairs, `None`
 /// when the pair is not listed.
-fn pair_value(list: &[(usize, usize, f64)], a: usize, b: usize) -> Option<f64> {
+pub(crate) fn pair_value(list: &[(usize, usize, f64)], a: usize, b: usize) -> Option<f64> {
     list.iter()
         .find(|(x, y, _)| (*x, *y) == (a, b))
         .map(|(_, _, value)| *value)

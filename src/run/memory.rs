@@ -78,14 +78,16 @@
 //! | | `toa` | 4 bosons of the basis of `tpp` and 4 of that of `tph-full`, 1 set |
 //! | | `flex` | one ladder of each of those two bases, 1 set |
 //! | `lattice` | `hf` | none |
-//! | `lattice` | `2b` | 2 bosons `n` per chunk of k points (the polarization, V23b) and the lines of its step per k point and spin; 2 bosons and their lines more with `V` bonds (the screened interaction); 1 set for a basis of several positions |
+//! | `lattice` | `2b` | 2 bosons `n` per chunk of k points (the polarization, V23b) and the lines of its step per k point and spin; 2 bosons and their lines more with `V` bonds (the screened interaction); 1 set for a basis of several positions; under the Kanamori lists (V24) that set alone, the tuple contraction keeping no bosonic set |
 //! | | `gw` | 3 bosons `2n` per k point; 3 bosons `n` per chunk of k points (the polarization and the screened interaction, V23b) and the lines of the step records of the latter per `(q, spin)`; 1 set for a basis of several positions |
-//! | | `tpp`, `tph` | 6 bosons `n`, one ladder per spin; 2 bosons `n` per chunk of `(q, spin)` blocks (the bubble and the screened ladder, V23b) and the lines of the step records of the latter per `(q, spin)`; with `V` bonds 3 bosons of the pair basis, 2 per chunk of k points and the lines of its step records per k point; 1 set for a basis of several positions |
+//! | | `tpp`, `tph` | 6 bosons `n`, one ladder per spin; 2 bosons `n` per chunk of `(q, spin)` blocks (the bubble and the screened ladder, V23b) and the lines of the step records of the latter per `(q, spin)`; with `V` bonds or the Kanamori lists (V24) 3 bosons of the pair basis, 2 per chunk of k points and the lines of its step records per k point; 1 set for a basis of several positions |
 //! | | `flex` | the objects of `2b`, `gw`, `tpp` and `tph`, 2 more sets |
 //! | | `toa` | the objects of `2b` and 2 bosons `n` per truncated ladder; 3 bosons `n` per chunk of each (the rung, the truncated ladder and the screened ladder, V23b) and the lines of the step records of the latter; 2 sets, and one per object for a basis of several positions |
-//! | `holstein` | `migdal` | 5 bosons `1` per q point; the screened propagator as 1 boson `1` per chunk of q points and the lines of its step records per q point (V23b); one `Vie2Workspace` `1` per chunk of q points; 1 set, and one more for a basis of several positions |
+//! | `holstein` | `migdal` | 5 bosons `1` per q point; the screened propagator and the scratch of the correlation terms as 2 bosons `1` per chunk of q points and the lines of the step records of the former per q point (V23b); one `Vie2Workspace` `1` per chunk of q points; 1 set, and one more for a basis of several positions |
 //! | `hubbard-holstein` | `2b+migdal` | the objects of `migdal` and of `2b`; 1 more set |
-//! | | `2b+migdal+cross` | 6 bosons `1` and 11 bosons `n`, the buffers and the lines of the second Born and the buffer and the step records of the screened propagator of `migdal` (V23b), the `Vie2Workspace` of `migdal`; 3 sets, and two more for a basis of several positions; with `V` bonds the step records of the exchange term and of the ring, 2 bosons `1` per bond term and spin, the scratch of their chunks and 2 bosons `n` (V21b) |
+//! | | `2b+migdal+cross` | 6 bosons `1` and 11 bosons `n`, the buffers and the lines of the second Born and the two buffers and the step records of the screened propagator of `migdal` (V23b; the second buffer since V25), the `Vie2Workspace` of `migdal`; 3 sets, and two more for a basis of several positions; with `V` bonds the step records of the exchange term and of the ring, 2 bosons `1` per bond term and spin, the scratch of their chunks and 2 bosons `n` (V21b) |
+//! | | `gw+migdal`, `tpp+migdal`, `tph+migdal` | the objects of `migdal` and of the electronic approximation on the `lattice` table; 1 more set (V25) |
+//! | | the same with `+cross` | the objects of `migdal`, 1 boson `1` and 11 bosons `n` of the cross diagram, the objects of the electronic approximation; 2 more sets; with `V` bonds the objects of the exchange term and of the ring (V21b, V25) |
 //!
 //! Since V23 of the v5 plan the cell-periodic copy of the step of `G` (one
 //! set) is allocated for a basis of several positions alone: with
@@ -504,12 +506,13 @@ fn lattice_objects(name: &str, lattice: &Lattice, grid: Grid, solver: &Solver) -
         vie2(stage, nk, 2 * n);
     };
     // one ladder per spin on the on-site interaction, one in the pair
-    // basis of the bonds with bonds; the bubble and the screened ladder
+    // basis of the bonds with bonds or of the Kanamori lists (V24 of the
+    // v5 plan); the bubble and the screened ladder
     // are buffers per chunk, the screened ladder as lines (V23b of the v5
     // plan)
     let ladder = |stage: &mut Stage, channel: KPointChannel| {
         cell(stage);
-        if lattice.has_v() {
+        if lattice.has_v() || lattice.has_kanamori() {
             let m = n_types(lattice, channel);
             boson(stage, 3, m);
             buffers(stage, nk, 2, m);
@@ -522,11 +525,21 @@ fn lattice_objects(name: &str, lattice: &Lattice, grid: Grid, solver: &Solver) -
             vie2(stage, 2 * nk, n);
         }
     };
+    // the channel of the ladders behind a name of the combination of the
+    // phonon table (V25 of the v5 plan)
+    let channel = |name: &str| {
+        if name.starts_with("tpp") {
+            KPointChannel::Pair
+        } else {
+            KPointChannel::Hole
+        }
+    };
     let migdal = |stage: &mut Stage| {
         boson(stage, 5, 1);
-        // the screened propagator, a buffer per chunk and the lines of its
-        // step records (V23b of the v5 plan)
-        buffers(stage, nk, 1, 1);
+        // the screened propagator and the scratch of the correlation terms,
+        // two buffers per chunk and the lines of the step records of the
+        // former (V23b of the v5 plan; the second buffer since V25)
+        buffers(stage, nk, 2, 1);
         records(stage, nk, 1);
         // the scratch of the self-energy
         copy(stage, 1);
@@ -536,9 +549,15 @@ fn lattice_objects(name: &str, lattice: &Lattice, grid: Grid, solver: &Solver) -
     match name {
         "hf" => {}
         "2b" => {
-            born(&mut stage);
-            if lattice.has_v() {
-                screened(&mut stage);
+            if lattice.has_kanamori() {
+                // the tuple contraction on three k points keeps no bosonic
+                // set (V24 of the v5 plan)
+                cell(&mut stage);
+            } else {
+                born(&mut stage);
+                if lattice.has_v() {
+                    screened(&mut stage);
+                }
             }
         }
         "gw" => gw(&mut stage),
@@ -575,8 +594,10 @@ fn lattice_objects(name: &str, lattice: &Lattice, grid: Grid, solver: &Solver) -
         }
         "2b+migdal+cross" => {
             boson(&mut stage, 6, 1);
-            // the screened propagator of `migdal` (V23b of the v5 plan)
-            buffers(&mut stage, nk, 1, 1);
+            // the screened propagator and the scratch of the correlation
+            // terms of `migdal` (V23b of the v5 plan; the second buffer
+            // since V25)
+            buffers(&mut stage, nk, 2, 1);
             records(&mut stage, nk, 1);
             // the cross diagram beside the second Born, whose polarization
             // is counted as for `2b`
@@ -588,6 +609,34 @@ fn lattice_objects(name: &str, lattice: &Lattice, grid: Grid, solver: &Solver) -
             // the scratch of the Migdal self-energy, the second Born part
             // and the cross self-energy; the copies of a split basis
             copy(&mut stage, 3 + 2 * split);
+            if lattice.has_v() {
+                exchange(&mut stage);
+            }
+        }
+        "gw+migdal" => {
+            migdal(&mut stage);
+            gw(&mut stage);
+            copy(&mut stage, 1);
+        }
+        "tpp+migdal" | "tph+migdal" => {
+            migdal(&mut stage);
+            ladder(&mut stage, channel(name));
+            copy(&mut stage, 1);
+        }
+        // the combination with the cross diagram (V25 of the v5 plan): the
+        // objects of `migdal`, the polarization of the cross diagram and its
+        // blocks, the objects of the electronic approximation, the
+        // self-energy of the electronic part and that of the cross diagram
+        "gw+migdal+cross" | "tpp+migdal+cross" | "tph+migdal+cross" => {
+            migdal(&mut stage);
+            boson(&mut stage, 1, 1);
+            boson(&mut stage, 11, n);
+            if name.starts_with("gw") {
+                gw(&mut stage);
+            } else {
+                ladder(&mut stage, channel(name));
+            }
+            copy(&mut stage, 2);
             if lattice.has_v() {
                 exchange(&mut stage);
             }
@@ -634,9 +683,9 @@ fn channel_objects(table: &Table, name: &str, grid: Grid, solver: &Solver, copy:
             // their blocks, and their number per chunk of k points
             let (lines, size, per_chunk) = match name {
                 "2b" | "2b+migdal" => (grid.lines(2 * SPIN * nk, n), n, 2 * SPIN),
-                "gw" => (grid.records(2 * SPIN * nk, n, k), n, 2 * SPIN),
-                "tpp" | "tph" => {
-                    let channel = if name == "tpp" {
+                "gw" | "gw+migdal" => (grid.records(2 * SPIN * nk, n, k), n, 2 * SPIN),
+                "tpp" | "tph" | "tpp+migdal" | "tph+migdal" => {
+                    let channel = if name.starts_with("tpp") {
                         KPointChannel::Pair
                     } else {
                         KPointChannel::Hole
@@ -665,7 +714,7 @@ fn channel(config: &Config, table: &Table) -> bool {
     };
     bonded
         && asks_total_double_occupancy(&config.observables.list)
-        && config.approximation() != "2b+migdal+cross"
+        && !config.approximation().ends_with("+cross")
 }
 
 /// The peak memory of the run of `config`: `None` for a configuration
@@ -906,11 +955,42 @@ mod tests {
                 with(stage(26.25, 2, VIE2 * 6.0), lines8 + 3.0 * records8),
             ),
             ("toa", with(stage(6.0, 2, 0.0), lines8 + 2.0 * records8)),
-            ("migdal", with(stage(5.25, 1, VIE2), records4)),
-            ("2b+migdal", with(stage(5.75, 2, VIE2), lines8 + records4)),
+            // since V25 of the v5 plan the chunk of `migdal` holds two
+            // buffers, the screened propagator and the scratch of the
+            // correlation terms
+            ("migdal", with(stage(5.5, 1, VIE2), records4)),
+            ("2b+migdal", with(stage(6.0, 2, VIE2), lines8 + records4)),
             (
                 "2b+migdal+cross",
-                with(stage(17.75, 3, VIE2), lines8 + records4),
+                with(stage(18.0, 3, VIE2), lines8 + records4),
+            ),
+            // the combinations of V25 of the v5 plan: `migdal` and the
+            // electronic approximation, one set more; with the cross diagram
+            // its polarization (1 boson `1`) and its 11 bosons `n`, one set
+            // more
+            (
+                "gw+migdal",
+                with(stage(18.25, 2, VIE2 * 5.0), records8 + records4),
+            ),
+            (
+                "tpp+migdal",
+                with(stage(12.0, 2, VIE2 * 2.0), records8 + records4),
+            ),
+            (
+                "tph+migdal",
+                with(stage(12.0, 2, VIE2 * 2.0), records8 + records4),
+            ),
+            (
+                "gw+migdal+cross",
+                with(stage(30.25, 3, VIE2 * 5.0), records8 + records4),
+            ),
+            (
+                "tpp+migdal+cross",
+                with(stage(24.0, 3, VIE2 * 2.0), records8 + records4),
+            ),
+            (
+                "tph+migdal+cross",
+                with(stage(24.0, 3, VIE2 * 2.0), records8 + records4),
             ),
         ] {
             assert_eq!(
@@ -945,7 +1025,7 @@ mod tests {
         // second Born part alone (V21 of the v5 plan)
         assert_eq!(
             objects("2b+migdal"),
-            with(stage(6.25, 2, VIE2), 2.0 * lines8 + records4)
+            with(stage(6.5, 2, VIE2), 2.0 * lines8 + records4)
         );
         // `2b+migdal+cross` adds the exchange term and the ring of the
         // cross diagram (V21b of the v5 plan): the step records of the
@@ -957,7 +1037,7 @@ mod tests {
             objects("2b+migdal+cross"),
             with(
                 with(
-                    stage(17.75, 3, VIE2),
+                    stage(18.0, 3, VIE2),
                     GRID.records(72, 1, solver.order) + 29.0 * SCALAR + 96_768.0,
                 ),
                 lines8 + records4,
@@ -1005,17 +1085,14 @@ mod tests {
             objects("toa"),
             with(split_stage(24.0, 5, 0.0), lines16 + 2.0 * records16)
         );
-        assert_eq!(
-            objects("migdal"),
-            with(split_stage(5.25, 2, VIE2), records4)
-        );
+        assert_eq!(objects("migdal"), with(split_stage(5.5, 2, VIE2), records4));
         assert_eq!(
             objects("2b+migdal"),
-            with(split_stage(7.25, 4, VIE2), lines16 + records4)
+            with(split_stage(7.5, 4, VIE2), lines16 + records4)
         );
         assert_eq!(
             objects("2b+migdal+cross"),
-            with(split_stage(52.25, 5, VIE2), lines16 + records4)
+            with(split_stage(52.5, 5, VIE2), lines16 + records4)
         );
     }
 
@@ -1472,14 +1549,15 @@ mod tests {
         let table = "[holstein]\napproximation = \"migdal\"\nnk = [4]\nhopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\nu = [0.0]\nmu = 0.5\ng = 0.0\nomega = 1.0\n";
         // the last probe step with its window is the last step of the
         // run: the probe stage keeps one set more than the solve, the five
-        // bosons of Migdal, the buffer of its screened propagator and the
-        // lines of its step records (V23b), its scratch and its phonon
-        // solver included
+        // bosons of Migdal, its two buffers (the screened propagator and
+        // the scratch of the correlation terms, the second since V25 of the
+        // v5 plan), the lines of its step records (V23b), its scratch and
+        // its phonon solver included
         let mut config = config(Model::Holstein, table, "");
         config.solver = solver();
         config.observables = observables(18);
         let (copy, workspaces) = (8.0 * SCALAR, DYSON * 16.0 + VIE2 * 16.0);
-        let payload = 4.0 * copy + 29.0 * SCALAR + GRID.records(4, 1, solver().order);
+        let payload = 4.0 * copy + 30.0 * SCALAR + GRID.records(4, 1, solver().order);
         assert_eq!(
             estimate(&config),
             Some(MemoryEstimate {
@@ -1501,7 +1579,7 @@ mod tests {
         let (copy, scalar) = (grid.contours(8, 1), grid.contours(1, 1));
         let workspaces = grid.vie2(4, 1) + grid.dyson(4, 1);
         assert_eq!(probe_steps(0.65 / 13.0, 12), 13);
-        let payload = 4.0 * copy + 29.0 * scalar + grid.records(4, 1, 4);
+        let payload = 4.0 * copy + 30.0 * scalar + grid.records(4, 1, 4);
         assert_eq!(
             estimate(&config),
             Some(MemoryEstimate {

@@ -43,7 +43,8 @@ enum Equations {
     /// The on-site `U` alone.
     Onsite(Ladder),
 
-    /// The pair basis of the on-site `U` and the bonds.
+    /// The pair basis of the on-site `U` and the bonds, or of the
+    /// Kanamori lists.
     Pairs(PairLadder),
 }
 
@@ -61,7 +62,7 @@ impl KPointTPH {
     /// 6).
     pub fn new(lattice: &Lattice, nt: i64, hstep: f64) -> KPointTPH {
         let name = "KPointTPH";
-        let ladder = if lattice.has_v() {
+        let ladder = if lattice.has_v() || lattice.has_kanamori() {
             Equations::Pairs(PairLadder::new(lattice, nt, hstep, Channel::Hole, name))
         } else {
             Equations::Onsite(Ladder::new(lattice, nt, hstep, Channel::Hole, name))

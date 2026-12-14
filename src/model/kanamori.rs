@@ -39,6 +39,8 @@ use kadanoffbaym::complex::Complex;
 use kadanoffbaym::linalg::DenseMat;
 
 use crate::model::Cluster;
+use crate::model::cluster::ClusterError;
+use crate::model::lattice::Lattice;
 
 use crate::greens::SPIN;
 
@@ -197,6 +199,14 @@ impl BareVertex {
         }
         out
     }
+}
+
+/// The vertex of one cell of `lattice` on a grid with `nt` real-time
+/// steps of `hstep`: the bare vertex of the cluster of the cell
+/// (`Lattice::cell`), the same at every k point in the cell-periodic
+/// gauge (`docs/theory/kpoint-kanamori.md`, section 1).
+pub fn lattice_vertex(lattice: &Lattice, nt: i64, hstep: f64) -> Result<BareVertex, ClusterError> {
+    Ok(BareVertex::new(&lattice.cell()?, nt, hstep))
 }
 
 /// The tuples of the vertex of `cluster` and the couplings they multiply:

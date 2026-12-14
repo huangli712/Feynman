@@ -31,6 +31,7 @@ pub use vertex::Vertex;
 pub use cluster::MAX_SPIN_ORBITALS;
 
 pub use cluster::check_spin_orbital_count;
+pub use kanamori::lattice_vertex;
 pub use lattice::gregory_integral;
 pub use probe::potential_at;
 pub use vertex::{from_interaction, hartree_fock, index};

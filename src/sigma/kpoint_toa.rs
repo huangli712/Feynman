@@ -248,7 +248,7 @@ struct Truncated {
 impl Truncated {
     /// The truncated ladder of `channel` for `lattice` on a grid with
     /// `nt` steps of `hstep`; panics when the lattice has a non-local `V`
-    /// term, whose ladder channel is not delivered.
+    /// term or the Kanamori lists, whose ladder channel is not delivered.
     fn new(
         lattice: &Lattice,
         nt: i64,
@@ -258,8 +258,8 @@ impl Truncated {
     ) -> Truncated {
         assert!(nt >= 1, "{name}: at least one real-time step");
         assert!(
-            !lattice.has_v(),
-            "{name}: the lattice has a non-local V term, whose ladder channel is not delivered (docs/theory/kpoint_ladder.md)"
+            !lattice.has_v() && !lattice.has_kanamori(),
+            "{name}: the lattice has a non-local V term or the Kanamori lists, whose ladder channel is not delivered (docs/theory/kpoint_ladder.md)"
         );
         let (s, nk) = (lattice.n_site_orbitals(), lattice.nk());
         let vertex = vertex(lattice, nt, hstep);
@@ -390,7 +390,7 @@ impl Truncated {
                 &ws.screened,
             );
             core.restore_step(tstp, threads, sigma);
-            instantaneous(core, ctx, tstp, g, h_eff, sigma_h);
+            instantaneous(core, None, ctx, tstp, g, h_eff, sigma_h);
         }
     }
 }
@@ -477,7 +477,7 @@ impl SelfEnergy for Truncated {
 impl KPointToa {
     /// The approximation for `lattice` on a grid with `nt` real-time
     /// steps of `hstep`; panics when the lattice has a non-local `V`
-    /// term.
+    /// term or the Kanamori lists.
     pub fn new(lattice: &Lattice, nt: i64, hstep: f64) -> KPointToa {
         KPointToa {
             born: KPointSecondBorn::new(lattice, nt, hstep),
@@ -622,5 +622,32 @@ mod tests {
         )
         .unwrap();
         assert_eq!(KPointToa::new(&lattice, 1, 0.05).name(), "toa (k)");
+    }
+
+    /// V24 of the v5 plan: a lattice with the Kanamori lists is rejected
+    /// (the configuration reports it first; the lists would be ignored).
+    #[test]
+    #[should_panic(
+        expected = "KPointToa: the lattice has a non-local V term or the Kanamori lists"
+    )]
+    fn rejects_a_lattice_with_the_kanamori_lists() {
+        let lattice = Lattice::new(
+            vec![2],
+            vec![vec![1.0]],
+            vec![vec![0.0]],
+            2,
+            vec![Coupling::constant(0.0); 2],
+            vec![],
+            vec![Coupling::constant(1.0); 2],
+            vec![],
+            Coupling::constant(0.5),
+        )
+        .unwrap()
+        .with_kanamori(
+            vec![Coupling::constant(0.3); 2],
+            vec![Coupling::constant(1.2); 2],
+        )
+        .unwrap();
+        let _ = KPointToa::new(&lattice, 1, 0.05);
     }
 }

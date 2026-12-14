@@ -72,11 +72,11 @@ pub struct KPointFlex {
 impl KPointFlex {
     /// The approximation for `lattice` on a grid with `nt` real-time
     /// steps of `hstep`; panics when the lattice has a non-local `V`
-    /// term, whose ladder channels are not delivered.
+    /// term or the Kanamori lists, whose ladder channels are not delivered.
     pub fn new(lattice: &Lattice, nt: i64, hstep: f64) -> KPointFlex {
         assert!(
-            !lattice.has_v(),
-            "KPointFlex: the lattice has a non-local V term, whose ladder channels are not delivered (docs/theory/flex.md)"
+            !lattice.has_v() && !lattice.has_kanamori(),
+            "KPointFlex: the lattice has a non-local V term or the Kanamori lists, whose ladder channels are not delivered (docs/theory/flex.md)"
         );
         KPointFlex {
             born: KPointSecondBorn::new(lattice, nt, hstep),
@@ -406,6 +406,33 @@ mod tests {
     #[should_panic(expected = "KPointFlex: the lattice has a non-local V term")]
     fn rejects_a_lattice_with_v() {
         let lattice = ring(2, 1.0, Some(0.5));
+        let _ = KPointFlex::new(&lattice, 1, 0.05);
+    }
+
+    /// V24 of the v5 plan: a lattice with the Kanamori lists is rejected
+    /// (the configuration reports it first; the lists would be ignored).
+    #[test]
+    #[should_panic(
+        expected = "KPointFlex: the lattice has a non-local V term or the Kanamori lists"
+    )]
+    fn rejects_a_lattice_with_the_kanamori_lists() {
+        let lattice = Lattice::new(
+            vec![2],
+            vec![vec![1.0]],
+            vec![vec![0.0]],
+            2,
+            vec![Coupling::constant(0.0); 2],
+            vec![],
+            vec![Coupling::constant(1.0); 2],
+            vec![],
+            Coupling::constant(0.5),
+        )
+        .unwrap()
+        .with_kanamori(
+            vec![Coupling::constant(0.3); 2],
+            vec![Coupling::constant(1.2); 2],
+        )
+        .unwrap();
         let _ = KPointFlex::new(&lattice, 1, 0.05);
     }
 

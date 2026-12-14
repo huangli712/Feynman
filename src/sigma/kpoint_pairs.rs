@@ -66,9 +66,10 @@ use kadanoffbaym::types::MATSUBARA;
 use crate::driver::SolverContext;
 use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
 use crate::kernels::{Operand, Pair, StepRecords};
-use crate::model::{Coupling, Lattice};
+use crate::model::{BareVertex, Coupling, Lattice};
 use crate::sigma::kpoint_hf::Core;
 use crate::sigma::kpoint_ladder::{Channel, Solve};
+use crate::sigma::pairs::{Channel as PairChannel, PairBasis};
 use crate::sigma::{AuxBasis, AuxChannel, Auxiliary, SolveError};
 
 use crate::greens::SPIN;
@@ -76,12 +77,13 @@ use crate::greens::SPIN;
 use crate::driver::{for_chunks, n_chunks, try_for_chunks_with};
 use crate::kernels::{bubble1_step, bubble2_lines_step, clear_step};
 use crate::model::index;
-use crate::sigma::kpoint_hf::{check_layout, instantaneous};
+use crate::sigma::kpoint_hf::{check_layout, instantaneous, kanamori_vertex};
 use crate::sigma::kpoint_ladder::solve;
 
 use crate::sigma::channel_pair;
 use crate::sigma::kpoint_channel::Tagged;
 use crate::sigma::ladder::{kernels, screen, screen_with};
+use crate::sigma::pairs::{density_vertex, rung_pp};
 
 /// The phase `exp(i k . e)` of the vector `k` along the exponent `e`.
 fn phase(k: &[f64], e: &[f64]) -> Complex {
@@ -193,7 +195,35 @@ struct Types {
 /// block size of the ladder in that basis: the count of the memory
 /// estimate (`run::memory`).
 pub(crate) fn n_types(lattice: &Lattice, channel: Channel) -> usize {
-    Types::new(lattice, channel).len()
+    types_of(lattice, channel).len()
+}
+
+/// The types of `channel` of `lattice`: those of its on-site pairs and its
+/// bonds and, under the Kanamori lists, the pairs of the site-orbitals of
+/// one site besides (`docs/theory/kpoint-kanamori.md`, sections 3 and
+/// 11). The one rule of the constructors and of the count of the memory
+/// estimate (R34 of the v5 plan).
+fn types_of(lattice: &Lattice, channel: Channel) -> Types {
+    let extra = kanamori_pairs(lattice);
+    Types::with_pairs(
+        lattice,
+        channel,
+        if lattice.has_kanamori() {
+            extra.as_slice()
+        } else {
+            &[]
+        },
+    )
+}
+
+/// The pairs `(a, b)`, `a < b`, of the site-orbitals of one site of
+/// `lattice`.
+fn kanamori_pairs(lattice: &Lattice) -> Vec<(usize, usize)> {
+    let (n, orb) = (lattice.n_site_orbitals(), lattice.n_orb());
+    (0..n)
+        .flat_map(|a| (a + 1..n).map(move |b| (a, b)))
+        .filter(|(a, b)| a / orb == b / orb)
+        .collect()
 }
 impl Types {
     /// The types of `channel` of `lattice`: the on-site pairs `(a, a, 0;
@@ -209,7 +239,11 @@ impl Types {
     /// site-orbital the same pairs (once), unless `2 r = 0` (twice). Each
     /// unordered pair is one oriented type, the canonical orientation of
     /// `(a, b, r)` and its reverse `(b, a, -r)`.
-    fn new(lattice: &Lattice, channel: Channel) -> Types {
+    ///
+    /// The pairs `extra` of two site-orbitals of one site, of cell vector
+    /// zero, join the bonds as types without a bond term: the types of
+    /// the Kanamori vertex, whose rung is built apart (`rungs_of`).
+    fn with_pairs(lattice: &Lattice, channel: Channel, extra: &[(usize, usize)]) -> Types {
         let both = channel == Channel::Hole;
         let grid = lattice.grid();
         let zero = vec![0.0; lattice.dim()];
@@ -236,7 +270,7 @@ impl Types {
         }
         let fold = |r: &[i64]| grid.multi(grid.index(r));
         let mut bonds: Vec<Bond> = Vec::new();
-        let mut join = |a: usize, b: usize, vector: &[i64], term: usize| {
+        let mut join = |a: usize, b: usize, vector: &[i64], term: Option<usize>| {
             let back: Vec<i64> = vector.iter().map(|x| -x).collect();
             let (cell, back_cell) = (fold(vector), fold(&back));
             // the canonical orientation of the pair and its reverse
@@ -249,22 +283,25 @@ impl Types {
                 .iter_mut()
                 .find(|bond| bond.a == x && bond.b == y && bond.cell == folded);
             match found {
-                Some(bond) => bond.terms.push((term, 1.0)),
+                Some(bond) => bond.terms.extend(term.map(|term| (term, 1.0))),
                 None => bonds.push(Bond {
                     a: x,
                     b: y,
                     r: listed,
                     cell: folded,
-                    terms: vec![(term, 1.0)],
+                    terms: term.iter().map(|term| (*term, 1.0)).collect(),
                 }),
             }
         };
         for (term, listed) in lattice.bonds().iter().enumerate() {
-            join(listed.a, listed.b, &listed.r, term);
+            join(listed.a, listed.b, &listed.r, Some(term));
             let back: Vec<i64> = listed.r.iter().map(|x| -x).collect();
             if listed.a != listed.b || fold(&listed.r) == fold(&back) {
-                join(listed.a, listed.b, &back, term);
+                join(listed.a, listed.b, &back, Some(term));
             }
+        }
+        for &(a, b) in extra {
+            join(a, b, &vec![0; lattice.dim()], None);
         }
         for (bond, kind) in bonds.iter().enumerate() {
             let d = lattice.cartesian(&kind.r);
@@ -367,6 +404,54 @@ impl Types {
                 r
             })
             .collect()
+    }
+
+    /// The rung per step record under the Kanamori lists, from the vertex
+    /// of the cell (`docs/theory/kpoint-kanamori.md`): in the particle-hole
+    /// channel the density part of the vertex on the diagonal,
+    /// `\bar v_{(a s)(b t), (a s)(b t)}` of the type `(a, b; s, t)`
+    /// (section 3: `U' - J` between equal spins, `U'` between opposite
+    /// spins, the on-site `U`); in the particle-particle channel the whole
+    /// vertex between the pairs of the types, `v_{[a s][b t]}`, the spin
+    /// flip and the pair hopping included (section 11).
+    fn rungs_of(&self, vertex: &BareVertex) -> Vec<DenseMat> {
+        match self.channel {
+            Channel::Hole => density_vertex(vertex)
+                .into_iter()
+                .map(|d| {
+                    let mut r = DenseMat::zeros(self.len());
+                    for (k, ty) in self.types.iter().enumerate() {
+                        r.set(k, k, d.get(SPIN * ty.a + ty.s, SPIN * ty.b + ty.t));
+                    }
+                    r
+                })
+                .collect(),
+            Channel::Pair => {
+                let basis = PairBasis::connected(vertex, PairChannel::ParticleParticle);
+                // the pair of a type on the spin-orbitals `2 a + s` of the
+                // cell, in the order of the cluster
+                let position = |ty: &Type| {
+                    let (x, y) = (SPIN * ty.a + ty.s, SPIN * ty.b + ty.t);
+                    basis
+                        .position(x.min(y), x.max(y))
+                        .map(|(k, _)| k)
+                        .expect("the pair of a type is in the basis of the vertex")
+                };
+                let positions: Vec<usize> = self.types.iter().map(position).collect();
+                rung_pp(vertex, &basis)
+                    .into_iter()
+                    .map(|v| {
+                        let mut r = DenseMat::zeros(self.len());
+                        for (i, p) in positions.iter().enumerate() {
+                            for (j, q) in positions.iter().enumerate() {
+                                r.set(i, j, v.get(*p, *q));
+                            }
+                        }
+                        r
+                    })
+                    .collect()
+            }
+        }
     }
 }
 
@@ -919,7 +1004,7 @@ fn channel_of(
 
 /// The T-matrix approximation of a channel in the pair basis in momentum
 /// space; `kpoint_tpp.rs` and `kpoint_tph.rs` wrap it for a lattice with
-/// non-local bonds.
+/// non-local bonds or the Kanamori lists (`docs/theory/kpoint-kanamori.md`).
 pub(crate) struct PairLadder {
     /// The shared core.
     core: Core,
@@ -936,6 +1021,12 @@ pub(crate) struct PairLadder {
     /// The rung per step record (the library steps `0..=nt`, then the
     /// initial values).
     rung: Vec<DenseMat>,
+
+    /// The vertex of the cell under the Kanamori lists of the lattice
+    /// (`docs/theory/kpoint-kanamori.md`), whose rung and Hartree-Fock
+    /// block the ladder takes; `None` for a density-density lattice,
+    /// boxed to keep the ladder small.
+    kanamori: Option<Box<BareVertex>>,
 
     /// The groups of the bubble.
     bubbles: Vec<Group>,
@@ -1024,8 +1115,12 @@ impl PairLadder {
             "{name}: a bond between a site-orbital and itself whose cell vector and its reverse join the same two cells has no pair basis (docs/theory/kpoint_ladder.md, section 6)"
         );
         let core = Core::new(lattice);
-        let types = Types::new(lattice, channel);
-        let rung = types.rungs(&core, nt, hstep);
+        let types = types_of(lattice, channel);
+        let kanamori = kanamori_vertex(lattice, nt, hstep, name).map(Box::new);
+        let rung = match &kanamori {
+            Some(vertex) => types.rungs_of(vertex),
+            None => types.rungs(&core, nt, hstep),
+        };
         let onsite = types.onsite_rung(&rung);
         PairLadder {
             core,
@@ -1033,6 +1128,7 @@ impl PairLadder {
             name,
             m: types.len(),
             rung,
+            kanamori,
             bubbles: bubbles(&types),
             closings: closings(&types),
             types,
@@ -1095,6 +1191,7 @@ impl PairLadder {
             channel,
             m: _,
             rung,
+            kanamori,
             onsite,
             bubbles,
             closings,
@@ -1121,7 +1218,7 @@ impl PairLadder {
                 &ws.screened,
             );
             core.restore_step(tstp, threads, sigma);
-            instantaneous(core, ctx, tstp, g, h_eff, sigma_h);
+            instantaneous(core, kanamori.as_deref(), ctx, tstp, g, h_eff, sigma_h);
         }
         channel_of(tagged, *channel, closings, ctx, core, ws, tstps, cell, g);
         Ok(())
@@ -1174,6 +1271,7 @@ mod tests {
     use super::*;
 
     use crate::model::Term;
+    use crate::sigma::kpoint_hf::cell_vertex;
 
     /// The ring of `n` sites with a nearest-neighbour bond of amplitude
     /// `v`: one site per cell, the hopping `t`, the on-site `u`.
@@ -1212,7 +1310,7 @@ mod tests {
         let lattice = ring(4, -1.0, u, v);
         let core = Core::new(&lattice);
         for (channel, m) in [(Channel::Pair, 5), (Channel::Hole, 10)] {
-            let types = Types::new(&lattice, channel);
+            let types = types_of(&lattice, channel);
             assert_eq!(types.len(), m);
             let rung = types.rungs(&core, 1, 0.05);
             assert_eq!(rung.len(), 3);
@@ -1247,7 +1345,7 @@ mod tests {
     #[test]
     fn groups_of_the_ring() {
         let lattice = ring(4, -1.0, Coupling::constant(1.0), Coupling::constant(0.5));
-        let types = Types::new(&lattice, Channel::Pair);
+        let types = types_of(&lattice, Channel::Pair);
         assert_eq!(bubbles(&types).len(), 12);
         let closing = closings(&types);
         assert_eq!(closing[0].len(), 10);
@@ -1262,5 +1360,111 @@ mod tests {
     fn rejects_the_bond_of_a_ring_of_two_sites() {
         let lattice = ring(2, -1.0, Coupling::constant(1.0), Coupling::constant(0.5));
         let _ = PairLadder::new(&lattice, 1, 0.05, Channel::Pair, "test");
+    }
+
+    /// V24 (`docs/theory/kpoint-kanamori.md`, sections 3 and 11): the rung
+    /// of a cell with two orbitals under the Kanamori lists is the vertex
+    /// between the pairs. In the particle-particle channel the two-electron
+    /// levels `U' - J` (the parallel spins of the two orbitals), `U'` and
+    /// `U` (the double occupancies), the spin flip `- J` and the pair
+    /// hopping `+ J'` between them, `J'` apart from `J`; in the
+    /// particle-hole channel the density part alone, on the diagonal.
+    #[test]
+    fn kanamori_rung_is_the_two_electron_vertex() {
+        let c = Coupling::constant;
+        let lattice = Lattice::new(
+            vec![1],
+            vec![vec![1.0]],
+            vec![vec![0.0]],
+            2,
+            vec![c(0.0); 2],
+            Vec::new(),
+            vec![c(2.0); 2],
+            Vec::new(),
+            c(0.0),
+        )
+        .unwrap()
+        .with_kanamori(vec![c(0.3); 2], vec![c(1.2); 2])
+        .unwrap()
+        .with_pair_hopping(vec![c(0.1); 2], Vec::new())
+        .unwrap();
+        let vertex = cell_vertex(&lattice, 1, 0.05, "test");
+        let types = types_of(&lattice, Channel::Pair);
+        // the position of the type `(a, b; s, t)`
+        let at = |a: usize, b: usize, s: usize, t: usize| {
+            types
+                .types
+                .iter()
+                .position(|ty| ty.a == a && ty.b == b && ty.s == s && ty.t == t)
+                .expect("the type of the cell")
+        };
+        let rung = &types.rungs_of(&vertex)[0];
+        assert_eq!(types.len(), 6);
+        // the diagonal: `U` on the double occupancies, `U' - J` between
+        // the parallel spins of the two orbitals, `U'` between the
+        // opposite ones
+        let diagonal = |ty: &Type| {
+            if ty.a == ty.b {
+                2.0
+            } else if ty.s == ty.t {
+                1.2 - 0.3
+            } else {
+                1.2
+            }
+        };
+        for k in 0..types.len() {
+            let want = diagonal(&types.types[k]);
+            assert!(
+                (rung.get(k, k) - want).abs() < 1e-14,
+                "{k}: {}",
+                rung.get(k, k)
+            );
+        }
+        // the spin flip `- J` between `(0, 1; up, down)` and
+        // `(0, 1; down, up)`, the pair hopping `+ J'` between `(0, 0)` and
+        // `(1, 1)`; every other element off the diagonal vanishes
+        let (flip, hop) = (
+            [at(0, 1, 0, 1), at(0, 1, 1, 0)],
+            [at(0, 0, 0, 1), at(1, 1, 0, 1)],
+        );
+        for i in 0..types.len() {
+            for j in 0..types.len() {
+                let want = if flip == [i, j] || flip == [j, i] {
+                    -0.3
+                } else if hop == [i, j] || hop == [j, i] {
+                    0.1
+                } else if i == j {
+                    continue;
+                } else {
+                    0.0
+                };
+                assert!(
+                    (rung.get(i, j) - want).abs() < 1e-14,
+                    "({i}, {j}): {}",
+                    rung.get(i, j)
+                );
+            }
+        }
+        // the particle-hole channel: the density part alone
+        let hole = types_of(&lattice, Channel::Hole);
+        let rung = &hole.rungs_of(&vertex)[0];
+        for k in 0..hole.len() {
+            let ty = &hole.types[k];
+            let want = if ty.a == ty.b {
+                2.0
+            } else if ty.s == ty.t {
+                1.2 - 0.3
+            } else {
+                1.2
+            };
+            assert!(
+                (rung.get(k, k) - want).abs() < 1e-14,
+                "{k}: {}",
+                rung.get(k, k)
+            );
+            for j in 0..hole.len() {
+                assert!(j == k || rung.get(k, j).abs() < 1e-14, "({k}, {j})");
+            }
+        }
     }
 }

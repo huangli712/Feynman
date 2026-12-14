@@ -33,7 +33,7 @@ use kadanoffbaym::observables::density_matrix;
 
 use crate::driver::SolverContext;
 use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, QPointIdx, SpinLayout};
-use crate::model::{Coupling, Lattice};
+use crate::model::{BareVertex, Coupling, Lattice};
 use crate::sigma::kpoint_channel::hartree_onsite;
 use crate::sigma::{SelfEnergy, SolveError};
 
@@ -41,6 +41,7 @@ use crate::greens::SPIN;
 
 use crate::driver::for_chunks;
 use crate::model::index;
+use crate::model::lattice_vertex;
 use crate::sigma::ladder::{block, block_mut, step_blocks};
 
 /// The shared pieces of the momentum-space approximations.
@@ -383,6 +384,79 @@ impl Core {
         let n = self.densities(&rho);
         (self.hartree_fock(tstp, ctx.hstep(), threads, &rho, &n), rho)
     }
+
+    /// The Hartree-Fock blocks of every `(k, spin)` of the step `tstp` of
+    /// `g` and the density matrices they were built from: those of the
+    /// whole Kanamori vertex under a `vertex` of the lists
+    /// (`kanamori_hartree_fock`), otherwise those of the on-site `U` and
+    /// the bonds.
+    pub(crate) fn blocks_of_step(
+        &self,
+        vertex: Option<&BareVertex>,
+        ctx: &SolverContext,
+        g: &GreenSet,
+        tstp: i64,
+    ) -> (Vec<DenseMat>, Vec<DenseMat>) {
+        let threads = ctx.solver.threads;
+        let rho = self.rho_all(threads, g, tstp);
+        let blocks = match vertex {
+            Some(vertex) => self.kanamori_hartree_fock(vertex, tstp, threads, &rho),
+            None => {
+                let n = self.densities(&rho);
+                self.hartree_fock(tstp, ctx.hstep(), threads, &rho, &n)
+            }
+        };
+        (blocks, rho)
+    }
+
+    /// The Hartree-Fock blocks of the whole Kanamori vertex of every
+    /// `(k, spin)` of the step `tstp` (`docs/theory/kpoint-kanamori.md`,
+    /// section 10) from the density matrices `rho[k * 2 + spin]`: the cell
+    /// density matrices in the cell-periodic gauge,
+    /// `rho~_ab = e^{i k . (tau_a - tau_b)} rho_ab`, summed over the k
+    /// points; the contraction `BareVertex::hartree_fock` on the
+    /// spin-orbitals `2 m + sigma` of the cell, the same block at every k
+    /// point; back to the gauge of the solver by the conjugate phases, as
+    /// the Fock term of `hartree_fock` does.
+    pub(crate) fn kanamori_hartree_fock(
+        &self,
+        vertex: &BareVertex,
+        tstp: i64,
+        threads: usize,
+        rho: &[DenseMat],
+    ) -> Vec<DenseMat> {
+        let (s, nk) = (self.lattice.n_site_orbitals(), self.nk());
+        let phases: Vec<DenseMat> = (0..nk).map(|k| self.cell_phase(k)).collect();
+        let w = self.weight();
+        let mut cell = DenseMat::zeros(SPIN * s);
+        for k in 0..nk {
+            for spin in 0..SPIN {
+                let (r, p) = (&rho[k * SPIN + spin], &phases[k]);
+                for a in 0..s {
+                    for b in 0..s {
+                        let x = p.get(a, b) * r.get(a, b).scale(w);
+                        let (i, j) = (SPIN * a + spin, SPIN * b + spin);
+                        cell.set(i, j, cell.get(i, j) + x);
+                    }
+                }
+            }
+        }
+        let sigma = vertex.hartree_fock(tstp, &cell);
+        let mut out = vec![DenseMat::zeros(s); SPIN * nk];
+        for_chunks(threads, out.as_mut_slice(), |start, chunk| {
+            for (i, block) in chunk.iter_mut().enumerate() {
+                let (k, spin) = ((start + i) / SPIN, (start + i) % SPIN);
+                for a in 0..s {
+                    for b in 0..s {
+                        let x = phases[k].get(a, b).conj()
+                            * sigma.get(SPIN * a + spin, SPIN * b + spin);
+                        block.set(a, b, x);
+                    }
+                }
+            }
+        });
+        out
+    }
 }
 
 /// The Hartree-Fock approximation of the lattice in momentum space.
@@ -399,6 +473,11 @@ pub struct KPointHartreeFock {
     /// run that resolves the channel (`docs/theory/channels.md`);
     /// `None` otherwise.
     energy: Option<Vec<f64>>,
+
+    /// The vertex of the cell under the Kanamori lists of the lattice
+    /// (`docs/theory/kpoint-kanamori.md`), built at the first entry;
+    /// `None` for a density-density lattice.
+    kanamori: Option<BareVertex>,
 }
 
 impl KPointHartreeFock {
@@ -411,6 +490,7 @@ impl KPointHartreeFock {
             core: Core::new(lattice),
             sigma: vec![vec![DenseMat::zeros(s); SPIN * lattice.nk()]; nt as usize + 2],
             energy: None,
+            kanamori: None,
         }
     }
 
@@ -432,7 +512,20 @@ impl KPointHartreeFock {
         tstp: i64,
     ) -> Result<(), SolveError> {
         check_layout(&self.core, g, "KPointHartreeFock");
-        let (blocks, rho) = self.core.hartree_fock_of_step(ctx, g, tstp);
+        // the vertex of the Kanamori lists is built at the first entry,
+        // where the step of the grid is known
+        if self.kanamori.is_none() && self.core.lattice().has_kanamori() {
+            let lattice = self.core.lattice();
+            self.kanamori = Some(cell_vertex(
+                lattice,
+                ctx.contour.nt,
+                ctx.hstep(),
+                "KPointHartreeFock",
+            ));
+        }
+        let (blocks, rho) = self
+            .core
+            .blocks_of_step(self.kanamori.as_ref(), ctx, g, tstp);
         add_blocks(h_eff, &blocks, tstp);
         // the channel of the interaction energy: the Hartree-Fock part
         // alone
@@ -503,6 +596,28 @@ impl SelfEnergy for KPointHartreeFock {
     fn reset(&mut self) {}
 }
 
+/// The vertex of the cell of `lattice` under its Kanamori lists
+/// (`docs/theory/kpoint-kanamori.md`, section 1), `None` for a
+/// density-density lattice.
+pub(crate) fn kanamori_vertex(
+    lattice: &Lattice,
+    nt: i64,
+    hstep: f64,
+    name: &str,
+) -> Option<BareVertex> {
+    lattice
+        .has_kanamori()
+        .then(|| cell_vertex(lattice, nt, hstep, name))
+}
+
+/// The vertex of the cell of `lattice` (`Lattice::cell`), with or
+/// without the Kanamori lists. The cell must fit a cluster: a larger one
+/// panics (library API, the configuration refuses it).
+pub(crate) fn cell_vertex(lattice: &Lattice, nt: i64, hstep: f64, name: &str) -> BareVertex {
+    lattice_vertex(lattice, nt, hstep)
+        .unwrap_or_else(|error| panic!("{name}: the cell of the lattice is not a cluster: {error}"))
+}
+
 /// Adds the blocks of every `(k, spin)` to `h_eff[tstp]`.
 pub(crate) fn add_blocks(h_eff: &mut HamiltonianSet, blocks: &[DenseMat], tstp: i64) {
     for (hb, s) in h_eff.iter_mut().zip(blocks) {
@@ -515,16 +630,18 @@ pub(crate) fn add_blocks(h_eff: &mut HamiltonianSet, blocks: &[DenseMat], tstp: 
 /// The instantaneous part of a step of an approximation with the
 /// Hartree-Fock block only (GW, the ladders): the blocks of every
 /// `(k, spin)` into `h_eff[tstp]` and the record `sigma_h` (the library
-/// steps `0..=nt`, then the Matsubara slot).
+/// steps `0..=nt`, then the Matsubara slot); under the Kanamori lists the
+/// blocks of the whole vertex (`kanamori_vertex`).
 pub(crate) fn instantaneous(
     core: &Core,
+    kanamori: Option<&BareVertex>,
     ctx: &SolverContext,
     tstp: i64,
     g: &GreenSet,
     h_eff: &mut HamiltonianSet,
     sigma_h: &mut [Vec<DenseMat>],
 ) {
-    let (blocks, _) = core.hartree_fock_of_step(ctx, g, tstp);
+    let (blocks, _) = core.blocks_of_step(kanamori, ctx, g, tstp);
     add_blocks(h_eff, &blocks, tstp);
     let i = index(tstp, sigma_h.len());
     sigma_h[i] = blocks;
@@ -548,6 +665,89 @@ mod tests {
     use super::*;
 
     use crate::model::Term;
+
+    /// The Hartree-Fock block of the Kanamori vertex on a cell of two
+    /// orbitals with a density matrix of complex elements is the formula
+    /// of `docs/theory/kanamori.md`, section 3: the Fock term takes the
+    /// density in the orientation of the self-energy, the spin flip
+    /// `J rho_{(m down)(m' down)}` and the pair hopping
+    /// `J' rho_{(m' down)(m down)}` theirs
+    /// (`docs/theory/kpoint-kanamori.md`, section 10, R34 of the v5 plan).
+    #[test]
+    fn kanamori_hartree_fock_is_the_formula_of_the_cluster() {
+        let lattice = Lattice::new(
+            vec![1],
+            vec![vec![1.0]],
+            vec![vec![0.0]],
+            2,
+            vec![Coupling::constant(0.0); 2],
+            vec![],
+            vec![Coupling::constant(2.0); 2],
+            vec![],
+            Coupling::constant(0.0),
+        )
+        .unwrap()
+        .with_kanamori(
+            vec![Coupling::constant(0.3); 2],
+            vec![Coupling::constant(1.2); 2],
+        )
+        .unwrap()
+        .with_pair_hopping(vec![Coupling::constant(0.2); 2], vec![])
+        .unwrap();
+        let vertex = cell_vertex(&lattice, 1, 0.1, "test");
+        let core = Core::new(&lattice);
+        // hermitian density matrices `rho_ab = < c^dag_b c_a >` of complex
+        // elements, per spin
+        let rho = [
+            DenseMat::from_slice(
+                2,
+                2,
+                &[
+                    Complex::new(0.7, 0.0),
+                    Complex::new(0.0, 0.37),
+                    Complex::new(0.0, -0.37),
+                    Complex::new(0.4, 0.0),
+                ],
+            ),
+            DenseMat::from_slice(
+                2,
+                2,
+                &[
+                    Complex::new(0.6, 0.0),
+                    Complex::new(0.0, -0.74),
+                    Complex::new(0.0, 0.74),
+                    Complex::new(0.5, 0.0),
+                ],
+            ),
+        ];
+        let blocks = core.kanamori_hartree_fock(&vertex, MATSUBARA, 1, &rho);
+        let (ru, rd) = (&rho[0], &rho[1]);
+        let (u, up, j, jp) = (2.0, 1.2, 0.3, 0.2);
+        // `(up 0, up 0)`: the Hartree field of the three densities
+        let diagonal = Complex::new(
+            u * rd.get(0, 0).re + up * rd.get(1, 1).re + (up - j) * ru.get(1, 1).re,
+            0.0,
+        );
+        // `(up 0, up 1)`: the Fock term, the pair hopping, the spin flip
+        let off = ru.get(0, 1).scale(j - up) + rd.get(1, 0).scale(jp) + rd.get(0, 1).scale(j);
+        for (got, expected) in [(blocks[0].get(0, 0), diagonal), (blocks[0].get(0, 1), off)] {
+            assert!(
+                (got.re - expected.re).abs() < 1e-13 && (got.im - expected.im).abs() < 1e-13,
+                "{} + {} i against {} + {} i",
+                got.re,
+                got.im,
+                expected.re,
+                expected.im
+            );
+        }
+        // the transposed density of the Fock term would give another element
+        let transposed =
+            ru.get(1, 0).scale(j - up) + rd.get(1, 0).scale(jp) + rd.get(0, 1).scale(j);
+        assert!((transposed.im - off.im).abs() > 1e-2);
+        // so would the spin flip and the pair hopping exchanged
+        let exchanged = ru.get(0, 1).scale(j - up) + rd.get(1, 0).scale(j) + rd.get(0, 1).scale(jp);
+        assert!((exchanged.im - off.im).abs() > 1e-2);
+    }
 
     /// A lattice with the k grid `dims`, one site with one orbital and
     /// the nearest-neighbour hopping `-1` along every axis.

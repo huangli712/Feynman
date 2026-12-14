@@ -26,7 +26,7 @@ use crate::config::observables::{
 use crate::config::value::{Diag, Entry, Table, Value};
 use crate::greens::{MomentumGrid, QPointIdx};
 use crate::model::{DriveShape, HolsteinError, MAX_SPIN_ORBITALS};
-use crate::sigma::{AuxChannel, AuxQuantity};
+use crate::sigma::{AuxChannel, AuxQuantity, KPointHubbardHolstein};
 
 use crate::config::cluster::{CLUSTER_APPROXIMATIONS, KANAMORI_APPROXIMATIONS};
 
@@ -598,11 +598,17 @@ pub fn resolve(
         &solver,
         model,
         cluster.as_ref(),
-        lattice.as_ref(),
+        lattice.as_ref().or(holstein.as_ref().map(|h| &h.lattice)),
         &merged,
         &mut diags,
     );
-    check_size(cluster.as_ref(), model, &merged, &mut diags);
+    check_size(
+        cluster.as_ref(),
+        lattice.as_ref(),
+        model,
+        &merged,
+        &mut diags,
+    );
     check_field(cluster.as_ref(), &mut diags);
     check_drives(
         &solver,
@@ -767,21 +773,40 @@ fn check_observables(
             continue;
         }
         // the total double occupancy of the Hubbard-Holstein table with a
-        // bond: the potential energy of its second Born part carries the
+        // bond: the potential energy of its electronic part carries the
         // channel of the interaction energy (`docs/theory/channels.md`,
         // section 4); the cross diagram adds a phonon-line term without
         // an electronic vertex at the outer time, and its channel is not
         // resolved
         if model == Model::HubbardHolstein
             && spec.kind == crate::config::observables::ObservableKind::DoubleOccupancyTotal
-            && lattice
-                .or(holstein.map(|h| &h.lattice))
-                .is_some_and(|l| !l.v.is_empty() && l.approximation == "2b+migdal+cross")
+            && let Some(l) = lattice.or(holstein.map(|h| &h.lattice))
+            && !l.v.is_empty()
+            && KPointHubbardHolstein::parts(&l.approximation).is_some_and(|(_, cross)| cross)
         {
             report(
                 format!("observables.list.{n}"),
                 line_of("list"),
-                "not available with a non-local V term for 2b+migdal+cross: the Hubbard channel of the cross diagram is not resolved (docs/theory/channels.md, section 4)".to_string(),
+                format!(
+                    "not available with a non-local V term for {}: the Hubbard channel of the cross diagram is not resolved (docs/theory/channels.md, section 4)",
+                    l.approximation
+                ),
+                diags,
+            );
+            continue;
+        }
+        // the total double occupancy of a lattice under the Kanamori
+        // lists: its uniform Hubbard `U` is not defined and the channel of
+        // the interaction energy is not resolved under the lists
+        // (`docs/theory/channels.md`, section 4; V24 of the v5 plan)
+        if model == Model::Lattice
+            && spec.kind == ObservableKind::DoubleOccupancyTotal
+            && lattice.is_some_and(LatticeSpec::has_kanamori)
+        {
+            report(
+                format!("observables.list.{n}"),
+                line_of("list"),
+                "not available with the Kanamori lists of the lattice: the channel of the interaction energy is not resolved under them (docs/theory/channels.md, section 4)".to_string(),
                 diags,
             );
             continue;
@@ -1234,6 +1259,31 @@ fn check_electronic(
         spec.lattice()
             .map_or(!spec.v.is_empty(), |lattice| lattice.has_v())
     };
+    // the Kanamori lists of a lattice table after the merge, a non-zero
+    // list or a listed pair (`Lattice::has_kanamori`)
+    let has_kanamori = |spec: &LatticeSpec| spec.has_kanamori();
+    if let Some(spec) = lattice
+        && ["toa", "flex"].contains(&name)
+        && has_kanamori(spec)
+    {
+        report(
+            "up",
+            format!(
+                "approximation \"{name}\" takes the on-site U alone: the lattice has Kanamori lists (hf, gw, 2b, tpp and tph take them)"
+            ),
+        );
+    }
+    // the lists take no non-local bond: the vertex of the cell is the
+    // on-site Kanamori vertex (`docs/theory/kpoint-kanamori.md`, section 1)
+    if let Some(spec) = lattice
+        && !spec.v.is_empty()
+        && has_kanamori(spec)
+    {
+        report(
+            "v",
+            "the Kanamori lists of the lattice take no non-local V bond: the vertex of the cell is the on-site Kanamori vertex".to_string(),
+        );
+    }
     if let Some(spec) = lattice
         && ["toa", "flex"].contains(&name)
         && has_v(spec)
@@ -1304,6 +1354,18 @@ fn check_approximation(
         .map(|spec| spec.approximation.as_str())
         .or(lattice.map(|spec| spec.approximation.as_str()))
         .or(holstein.map(|spec| spec.lattice.approximation.as_str()));
+    // a name of the combination of the phonon table stands for its
+    // electronic approximation on the lattice of the table: the checks of
+    // the electronic approximation run on that lattice (V25 of the v5 plan)
+    let (name, lattice) = match (name, holstein) {
+        (Some(name), Some(spec))
+            if lattice.is_none() && KPointHubbardHolstein::parts(name).is_some() =>
+        {
+            let electronic = KPointHubbardHolstein::parts(name).map_or(name, |(x, _)| x);
+            (Some(electronic), Some(&spec.lattice))
+        }
+        _ => (name, lattice),
+    };
     if let Some(name) = name {
         check_electronic(name, cluster, lattice, &mut |key, msg| {
             report(key, msg, diags)
@@ -1312,6 +1374,15 @@ fn check_approximation(
     let Some(spec) = holstein else {
         return;
     };
+    // the phonon tables take a density-density lattice: the vertex of a
+    // cell with the Kanamori lists is not built there (V24 of the v5 plan)
+    if spec.lattice.has_kanamori() {
+        report(
+            "up",
+            "the phonon tables take no Kanamori lists: the lattice table takes them (hf, 2b, gw, tpp and tph)".to_string(),
+            diags,
+        );
+    }
     // a coupling is non-zero when its base value or the value after its drive is
     let driven = |base: f64, target: Target| {
         base != 0.0
@@ -1348,15 +1419,17 @@ fn check_approximation(
         }
     }
     // the exchange term and the ring of the cross diagram take a bond of a
-    // site-orbital to itself alone (V21b of the v5 plan)
+    // site-orbital to itself alone (V21b of the v5 plan): every name of the
+    // table with the cross diagram (V25 of the v5 plan)
     if model == Model::HubbardHolstein
-        && spec.lattice.approximation == "2b+migdal+cross"
+        && let Some((electronic, true)) = KPointHubbardHolstein::parts(&spec.lattice.approximation)
         && let Some(term) = spec.lattice.v.iter().find(|term| term.a != term.b)
     {
+        let name = &spec.lattice.approximation;
         report(
             "v",
             format!(
-                "approximation \"2b+migdal+cross\" takes a bond of a site-orbital to itself alone: the bond of the site-orbitals {} and {} joins two site-orbitals (2b+migdal takes it)",
+                "approximation \"{name}\" takes a bond of a site-orbital to itself alone: the bond of the site-orbitals {} and {} joins two site-orbitals ({electronic}+migdal takes it)",
                 term.a, term.b
             ),
             diags,
@@ -1434,7 +1507,11 @@ fn check_base(
         );
         return;
     }
-    check_electronic(&solver.base, cluster, lattice, &mut |_, msg| {
+    // a name of the combination of the phonon table stands for its
+    // electronic approximation (V25 of the v5 plan)
+    let electronic =
+        KPointHubbardHolstein::parts(&solver.base).map_or(solver.base.as_str(), |(x, _)| x);
+    check_electronic(electronic, cluster, lattice, &mut |_, msg| {
         report(msg, diags)
     });
 }
@@ -2022,24 +2099,51 @@ fn check_grid(solver: &Solver, merged: &Table, diags: &mut Vec<Diag>) {
 /// number of spin-orbitals of the model layer (V15 of the v5 plan): the
 /// run would fail on the constructor of the cluster, so the count is
 /// reported on the merged instance, at the line of `sites` (of `orbitals`
-/// when the table has one site).
-fn check_size(cluster: Option<&ClusterSpec>, model: Model, merged: &Table, diags: &mut Vec<Diag>) {
-    let Some(spec) = cluster else {
-        return;
+/// when the table has one site). The cell of a lattice under the Kanamori
+/// lists is a cluster too (`Lattice::cell`, V24 of the v5 plan): its count
+/// is reported at the line of `basis` (of `orbitals` for one site).
+fn check_size(
+    cluster: Option<&ClusterSpec>,
+    lattice: Option<&LatticeSpec>,
+    model: Model,
+    merged: &Table,
+    diags: &mut Vec<Diag>,
+) {
+    // the count, the key it is reported at, and whether it is a cell
+    let (n, key, cell) = match (cluster, lattice) {
+        (Some(spec), _) => (
+            2 * spec.n_site_orbitals(),
+            (if spec.sites == 1 { "orbitals" } else { "sites" }),
+            false,
+        ),
+        (None, Some(spec)) if spec.has_kanamori() => (
+            2 * spec.n_site_orbitals(),
+            (if spec.n_sites() == 1 {
+                "orbitals"
+            } else {
+                "basis"
+            }),
+            true,
+        ),
+        _ => return,
     };
-    let n = 2 * spec.n_site_orbitals();
     if n <= MAX_SPIN_ORBITALS {
         return;
     }
-    let key = if spec.sites == 1 { "orbitals" } else { "sites" };
     let line = merged
         .entry(model.name())
         .and_then(|e| e.value.as_table())
         .map_or(0, |t| t.line_of(key));
     let path = join_path(model.name(), key);
-    let message = format!(
-        "expected at most {MAX_SPIN_ORBITALS} spin-orbitals (2 x sites x orbitals), found {n}"
-    );
+    let message = if cell {
+        format!(
+            "expected at most {MAX_SPIN_ORBITALS} spin-orbitals in a cell under the Kanamori lists (2 x sites x orbitals), found {n}"
+        )
+    } else {
+        format!(
+            "expected at most {MAX_SPIN_ORBITALS} spin-orbitals (2 x sites x orbitals), found {n}"
+        )
+    };
     if line == 0 {
         diags.push(Diag::nowhere(&path, message));
     } else {
@@ -2407,6 +2511,129 @@ mod tests {
     /// preset; the approximations that take the bonds (HF, GW, the second
     /// Born, TPP and TPH) are accepted; TPP and TPH on the nearest-neighbour
     /// bond of a ring of two sites, which has no pair basis, are reported;
+    /// The combinations of V25 of the v5 plan on `[hubbard-holstein]`
+    /// (`docs/theory/migdal.md`, section 9): the six names are admitted
+    /// with a bond of a site-orbital to itself; the ladders refuse the
+    /// nearest-neighbour bond of a ring of two sites, for the approximation
+    /// of the table and for the base point of the one-shot mode alike;
+    /// every name with the cross diagram refuses a bond between two
+    /// site-orbitals and, with a bond, the total double occupancy.
+    #[test]
+    fn hubbard_holstein_combinations_are_reported() {
+        let bond = "v = [{ oi = 0, oj = 0, r = [1], v = 0.5 }]\n";
+        let names = [
+            "gw+migdal",
+            "gw+migdal+cross",
+            "tpp+migdal",
+            "tpp+migdal+cross",
+            "tph+migdal",
+            "tph+migdal+cross",
+        ];
+        let text = |approx: &str, nk: &str, bonds: &str| {
+            format!(
+                "[hubbard-holstein]\napproximation = \"{approx}\"\nnk = {nk}\nu = [1.0]\n{bonds}g = 0.3\n{SOLVER_TABLE}"
+            )
+        };
+        for approx in names {
+            let config = resolve_as(&text(approx, "[4]", bond), Model::HubbardHolstein).unwrap();
+            assert_eq!(config.approximation(), approx);
+        }
+        // the nearest-neighbour bond of a ring of two sites has no pair
+        // basis: the ladders are reported on the line of the bond, GW and the
+        // second Born take it
+        for approx in [
+            "tpp+migdal",
+            "tph+migdal",
+            "tpp+migdal+cross",
+            "tph+migdal+cross",
+        ] {
+            let diags = resolve_as(&text(approx, "[2]", bond), Model::HubbardHolstein).unwrap_err();
+            assert!(
+                diags
+                    .iter()
+                    .any(|d| d.path == "hubbard-holstein.v"
+                        && d.message.contains("has no pair basis")),
+                "{approx}: {diags:?}"
+            );
+        }
+        for approx in ["gw+migdal", "gw+migdal+cross", "2b+migdal"] {
+            resolve_as(&text(approx, "[2]", bond), Model::HubbardHolstein).unwrap();
+        }
+        // a bond between two site-orbitals: every name with the cross
+        // diagram is reported, the others take it
+        let between = "v = [{ oi = 0, oj = 1, r = [0], v = 0.5 }]\n";
+        let two_orbitals = |approx: &str| {
+            format!(
+                "[hubbard-holstein]\napproximation = \"{approx}\"\nnk = [2]\norbitals = 2\nu = [1.0, 1.0]\n{between}g = 0.3\n{SOLVER_TABLE}"
+            )
+        };
+        for (approx, electronic) in [
+            ("gw+migdal+cross", "gw"),
+            ("tpp+migdal+cross", "tpp"),
+            ("tph+migdal+cross", "tph"),
+        ] {
+            let diags = resolve_as(&two_orbitals(approx), Model::HubbardHolstein).unwrap_err();
+            assert!(
+                diags.iter().any(|d| d.path == "hubbard-holstein.v"
+                    && d.message.contains(&format!(
+                        "approximation \"{approx}\" takes a bond of a site-orbital to itself alone"
+                    ))
+                    && d.message
+                        .contains(&format!("({electronic}+migdal takes it)"))),
+                "{approx}: {diags:?}"
+            );
+        }
+        for approx in ["gw+migdal", "tpp+migdal", "tph+migdal"] {
+            resolve_as(&two_orbitals(approx), Model::HubbardHolstein).unwrap();
+        }
+        // with a bond the total double occupancy comes from the channel of
+        // the electronic part: admitted without the cross diagram, refused
+        // with it
+        let observed = |approx: &str| {
+            format!(
+                "[hubbard-holstein]\napproximation = \"{approx}\"\nnk = [4]\nu = [1.0]\n{bond}g = 0.3\n[observables]\nlist = [\"double_occupancy_total\"]\n{SOLVER_TABLE}"
+            )
+        };
+        for approx in ["gw+migdal", "tpp+migdal", "tph+migdal"] {
+            resolve_as(&observed(approx), Model::HubbardHolstein).unwrap();
+        }
+        for approx in ["gw+migdal+cross", "tpp+migdal+cross", "tph+migdal+cross"] {
+            let diags = resolve_as(&observed(approx), Model::HubbardHolstein).unwrap_err();
+            assert!(
+                diags.iter().any(|d| d.path == "observables.list.0"
+                    && d.message.contains(&format!(
+                        "not available with a non-local V term for {approx}"
+                    ))),
+                "{approx}: {diags:?}"
+            );
+        }
+        // the base point of the one-shot mode: the ladders are reported on
+        // `solver.base` for the ring of two sites, every name is admitted
+        // on four sites
+        let base_text = |base: &str, nk: &str| {
+            format!(
+                "[hubbard-holstein]\nnk = {nk}\nu = [1.0]\n{bond}g = 0.3\n[solver]\nmode = \"one-shot\"\nbase = \"{base}\"\nnt = 200\nntau = 200\ntmax = 5.0\nbeta = 10.0\norder = 5\n"
+            )
+        };
+        for name in names {
+            resolve_as(&base_text(name, "[4]"), Model::HubbardHolstein).unwrap();
+        }
+        for name in [
+            "tpp+migdal",
+            "tph+migdal",
+            "tpp+migdal+cross",
+            "tph+migdal+cross",
+        ] {
+            let diags = resolve_as(&base_text(name, "[2]"), Model::HubbardHolstein).unwrap_err();
+            assert!(
+                diags
+                    .iter()
+                    .any(|d| d.path == "solver.base" && d.message.contains("has no pair basis")),
+                "{name}: {diags:?}"
+            );
+        }
+    }
+
     /// Migdal with a non-zero `u` or `v` is reported on the line of the
     /// key, and the cross diagram of the Hubbard-Holstein table likewise,
     /// on the line of `approximation`.
@@ -3968,5 +4195,113 @@ mod tests {
             drive("u.1", 2.0)
         );
         assert!(diag_texts(&ok, Model::Cluster).is_empty());
+    }
+
+    /// V24: the Kanamori lists of a lattice table: the approximations that
+    /// take the on-site `U` alone, a bond `v`, the phonon tables and the
+    /// total double occupancy are refused under them, and the cell must
+    /// fit a cluster; lists at zero are inert, as in the model.
+    #[test]
+    fn lattice_kanamori_combinations_are_reported() {
+        let lists =
+            "[lattice]\nnk = [2]\norbitals = 2\nu = [2.0, 2.0]\nup = [1.2, 1.2]\nj = [0.3, 0.3]\n";
+        // the approximations that take the on-site `U` alone
+        for name in ["toa", "flex"] {
+            let diags = resolve_as(
+                &format!("{lists}approximation = \"{name}\"\n{SOLVER_TABLE}"),
+                Model::Lattice,
+            )
+            .unwrap_err();
+            assert_eq!(
+                (diags.len(), diags[0].path.as_str(), diags[0].line),
+                (1, "lattice.up", Some(line_of(lists, "up = "))),
+                "{diags:?}"
+            );
+            assert!(
+                diags[0].message.contains(&format!(
+                    "approximation \"{name}\" takes the on-site U alone: the lattice has Kanamori lists"
+                )),
+                "{diags:?}"
+            );
+        }
+        // the five approximations of the lists resolve
+        for name in ["hf", "2b", "gw", "tpp", "tph"] {
+            let config = resolve_as(
+                &format!("{lists}approximation = \"{name}\"\n{SOLVER_TABLE}"),
+                Model::Lattice,
+            )
+            .unwrap();
+            assert_eq!(config.approximation(), name);
+            assert!(
+                config
+                    .lattice
+                    .as_ref()
+                    .unwrap()
+                    .lattice()
+                    .unwrap()
+                    .has_kanamori()
+            );
+        }
+        // lists at zero are inert: `toa` takes the lattice
+        let zeros = "[lattice]\nnk = [2]\norbitals = 2\nu = [2.0, 2.0]\nup = [0.0, 0.0]\nj = [0.0, 0.0]\napproximation = \"toa\"\n";
+        resolve_as(&format!("{zeros}{SOLVER_TABLE}"), Model::Lattice).unwrap();
+        // a non-local bond
+        let text = format!("{lists}v = [{{ oi = 0, oj = 0, r = [1], v = 0.5 }}]\n{SOLVER_TABLE}");
+        let diags = resolve_as(&text, Model::Lattice).unwrap_err();
+        assert!(
+            diags.len() == 1
+                && diags[0].path == "lattice.v"
+                && diags[0]
+                    .message
+                    .contains("the Kanamori lists of the lattice take no non-local V bond"),
+            "{diags:?}"
+        );
+        // the total double occupancy
+        let text =
+            format!("{lists}[observables]\nlist = [\"double_occupancy_total\"]\n{SOLVER_TABLE}");
+        let diags = resolve_as(&text, Model::Lattice).unwrap_err();
+        assert!(
+            diags.len() == 1
+                && diags[0].path == "observables.list.0"
+                && diags[0]
+                    .message
+                    .contains("not available with the Kanamori lists of the lattice"),
+            "{diags:?}"
+        );
+        // a phonon table
+        let text = "[hubbard-holstein]\nnk = [2]\norbitals = 2\nu = [2.0, 2.0]\nup = [1.2, 1.2]\nj = [0.3, 0.3]\ng = 0.3\n";
+        let diags =
+            resolve_as(&format!("{text}{SOLVER_TABLE}"), Model::HubbardHolstein).unwrap_err();
+        assert!(
+            diags.len() == 1
+                && diags[0].path == "hubbard-holstein.up"
+                && diags[0]
+                    .message
+                    .contains("the phonon tables take no Kanamori lists"),
+            "{diags:?}"
+        );
+        // the cell must fit a cluster: 13 orbitals under the lists
+        let thirteen = |value: &str| [value; 13].join(", ");
+        let big = format!(
+            "[lattice]\nnk = [2]\norbitals = 13\nu = [{}]\nup = [{}]\nj = [{}]\n",
+            thirteen("2.0"),
+            thirteen("1.2"),
+            thirteen("0.3")
+        );
+        let diags = resolve_as(&format!("{big}{SOLVER_TABLE}"), Model::Lattice).unwrap_err();
+        assert!(
+            diags.len() == 1
+                && diags[0].path == "lattice.orbitals"
+                && diags[0].message.contains(
+                    "expected at most 24 spin-orbitals in a cell under the Kanamori lists (2 x sites x orbitals), found 26"
+                ),
+            "{diags:?}"
+        );
+        // the same cell without the lists needs no cluster
+        let plain = format!(
+            "[lattice]\nnk = [2]\norbitals = 13\nu = [{}]\n",
+            thirteen("2.0")
+        );
+        resolve_as(&format!("{plain}{SOLVER_TABLE}"), Model::Lattice).unwrap();
     }
 }

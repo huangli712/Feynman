@@ -8,7 +8,9 @@
 //! The typed `[lattice]` table (`docs/theory/lattice.md`, section 1): the
 //! k grid `nk`, the lattice vectors, the basis, the orbitals, the on-site
 //! energies, the hopping terms with their lattice vectors, the on-site
-//! interaction, the non-local bonds, the chemical potential, the Peierls
+//! interaction, the non-local bonds, the Kanamori lists of a site with
+//! several orbitals and their listed pairs
+//! (`docs/theory/kpoint-kanamori.md`, section 1), the chemical potential, the Peierls
 //! pulse `[lattice.field]` and the drives `[[lattice.drive]]`. The
 //! structural checks of the model (`Lattice::new`) are reported here as
 //! diagnostics with their key paths, so a file is rejected before a
@@ -20,7 +22,7 @@ use crate::config::cluster::{DriveSpec, Target};
 use crate::config::value::{Diag, Entry, Table, Value};
 use crate::model::{Coupling, Lattice, LatticeError, Pulse, Term};
 
-use crate::config::cluster::{check_targets, drive_array, float_array, float_value};
+use crate::config::cluster::{check_targets, drive_array, float_array, float_value, pair_array};
 use crate::config::cluster::{integer_at_least, name_value, table_index};
 use crate::config::value::join_path;
 
@@ -122,6 +124,28 @@ pub struct LatticeSpec {
     /// without the key.
     pub zeeman: Vec<f64>,
 
+    /// The Kanamori `U'` per site-orbital (`docs/theory/kpoint-kanamori.md`,
+    /// section 1); zeros without the key.
+    pub up: Vec<f64>,
+
+    /// The Kanamori `J` per site-orbital; zeros without the key.
+    pub j: Vec<f64>,
+
+    /// The Kanamori `U'` of listed pairs of site-orbitals, `(a, b, U')`
+    /// with `a < b` of one site of a cell: the pair takes it instead of
+    /// the average of the two orbitals.
+    pub up_pair: Vec<(usize, usize, f64)>,
+
+    /// The Kanamori `J` of listed pairs of site-orbitals.
+    pub j_pair: Vec<(usize, usize, f64)>,
+
+    /// The Kanamori pair-hopping `J'` per site-orbital; equal to `j` by
+    /// default.
+    pub jp: Vec<f64>,
+
+    /// The Kanamori `J'` of listed pairs of site-orbitals.
+    pub jp_pair: Vec<(usize, usize, f64)>,
+
     /// The non-local bonds, in file order.
     pub v: Vec<LatticeTerm>,
 
@@ -154,8 +178,34 @@ impl LatticeSpec {
         self.basis.len() * self.orbitals
     }
 
+    /// Whether the table carries a Kanamori coupling: the criterion of
+    /// `Lattice::has_kanamori` without building the lattice, as the checks
+    /// of the configuration run before the structural ones of the model.
+    /// At least two orbitals per site and a non-zero `U'`, `J` or `J'` at
+    /// some time (the value after a drive counts), or a listed pair of
+    /// orbitals.
+    pub fn has_kanamori(&self) -> bool {
+        let driven = |list: &[f64], target: fn(usize) -> Target| {
+            list.iter().enumerate().any(|(i, &x)| {
+                x != 0.0
+                    || self
+                        .drives
+                        .iter()
+                        .any(|d| d.target == target(i) && d.v1 != 0.0)
+            })
+        };
+        self.orbitals > 1
+            && (driven(&self.up, Target::Up)
+                || driven(&self.j, Target::J)
+                || driven(&self.jp, Target::Jp)
+                || !self.up_pair.is_empty()
+                || !self.j_pair.is_empty()
+                || !self.jp_pair.is_empty())
+    }
+
     /// Builds the lattice with every drive applied to its coupling (a
-    /// coupling without a drive is constant) and the pulse attached.
+    /// coupling without a drive is constant), the pulse and the Kanamori
+    /// lists attached (`docs/theory/kpoint-kanamori.md`, section 1).
     pub fn lattice(&self) -> Result<Lattice, LatticeError> {
         let driven =
             |base: f64, target: Target| match self.drives.iter().find(|d| d.target == target) {
@@ -180,6 +230,9 @@ impl LatticeSpec {
             .map(|i| driven(self.u[i], Target::U(i)))
             .collect();
         let n = self.n_site_orbitals();
+        let up = (0..n).map(|i| driven(self.up[i], Target::Up(i))).collect();
+        let j = (0..n).map(|i| driven(self.j[i], Target::J(i))).collect();
+        let jp = (0..n).map(|i| driven(self.jp[i], Target::Jp(i))).collect();
         let zeeman = if self.zeeman.len() == 1 {
             vec![driven(self.zeeman[0], Target::Zeeman(None)); n]
         } else {
@@ -209,7 +262,16 @@ impl LatticeSpec {
             v,
             driven(self.mu, Target::Mu),
         )?
-        .with_zeeman(zeeman)?;
+        .with_zeeman(zeeman)?
+        // the Kanamori lists: a lattice without a non-zero list keeps its
+        // density-density form (`Lattice::has_kanamori`)
+        .with_kanamori(j, up)?
+        .with_pair_hopping(jp, self.jp_pair.clone())?;
+        let lattice = if self.up_pair.is_empty() && self.j_pair.is_empty() {
+            lattice
+        } else {
+            lattice.with_kanamori_pairs(self.up_pair.clone(), self.j_pair.clone())?
+        };
         Ok(match &self.field {
             Some(p) => lattice.with_pulse(p.pulse()),
             None => lattice,
@@ -231,7 +293,10 @@ impl LatticeSpec {
 /// q point) reads the indexed target `zeeman.0` (`g.0`, `omega.0`) as the
 /// constant target, the form its single entry has (V15 of the v5 plan).
 /// The key `approximation` takes one of `approximations`, whose first
-/// name is the default.
+/// name is the default. The Kanamori lists `up`, `j` and `jp`, one value
+/// per site-orbital (`jp` equal to `j` by default), and their listed
+/// pairs `up_pair`, `j_pair` and `jp_pair` are read on every lattice
+/// table; the phonon tables report them (`typed.rs`).
 pub fn read_lattice(
     table: &Table,
     path: &str,
@@ -247,6 +312,13 @@ pub fn read_lattice(
     let mut onsite = None;
     let mut u = None;
     let mut zeeman = None;
+    let mut up = None;
+    let mut j = None;
+    let mut jp = None;
+    // the listed pairs are read once the sizes are known
+    let mut up_pair_entry = None;
+    let mut j_pair_entry = None;
+    let mut jp_pair_entry = None;
     let mut mu = None;
     let mut field = None;
     let mut drives = None;
@@ -266,6 +338,12 @@ pub fn read_lattice(
             "orbitals" => orbitals = integer_at_least(entry, &key_path, 1, diags),
             "onsite" => onsite = float_array(entry, &key_path, diags),
             "u" => u = float_array(entry, &key_path, diags),
+            "up" => up = float_array(entry, &key_path, diags),
+            "j" => j = float_array(entry, &key_path, diags),
+            "jp" => jp = float_array(entry, &key_path, diags),
+            "up_pair" => up_pair_entry = Some(entry),
+            "j_pair" => j_pair_entry = Some(entry),
+            "jp_pair" => jp_pair_entry = Some(entry),
             "zeeman" => zeeman = scalar_or_array(entry, &key_path, diags),
             "hopping" => hopping_entry = Some(entry),
             "v" => v_entry = Some(entry),
@@ -328,7 +406,28 @@ pub fn read_lattice(
     let hopping =
         hopping_entry.and_then(|e| term_array(e, &join_path(path, "hopping"), "t", n, dim, diags));
     let v = v_entry.and_then(|e| term_array(e, &join_path(path, "v"), "v", n, dim, diags));
-    for (key, list) in [("onsite", onsite.as_ref()), ("u", u.as_ref())] {
+    let mut pair = |entry: Option<&Entry>, key: &str, value_key: &str| {
+        entry.and_then(|e| {
+            pair_array(
+                e,
+                &join_path(path, key),
+                value_key,
+                n,
+                orbitals.unwrap_or(1),
+                diags,
+            )
+        })
+    };
+    let up_pair = pair(up_pair_entry, "up_pair", "up");
+    let j_pair = pair(j_pair_entry, "j_pair", "j");
+    let jp_pair = pair(jp_pair_entry, "jp_pair", "jp");
+    for (key, list) in [
+        ("onsite", onsite.as_ref()),
+        ("u", u.as_ref()),
+        ("up", up.as_ref()),
+        ("j", j.as_ref()),
+        ("jp", jp.as_ref()),
+    ] {
         if let (Some(n), Some(list)) = (n, list)
             && list.len() != n
         {
@@ -367,10 +466,10 @@ pub fn read_lattice(
             n.unwrap_or(1),
             onsite.as_deref(),
             u.as_deref(),
-            None,
-            None,
-            None,
+            up.as_deref(),
+            j.as_deref(),
             zeeman.as_deref(),
+            jp.as_deref(),
             h.as_deref(),
             v.as_deref(),
             diags,
@@ -487,6 +586,8 @@ pub fn read_lattice(
     let zeros = || vec![0.0; n];
     let u = u.filter(|x| x.len() == n).unwrap_or_else(zeros);
     let onsite = onsite.filter(|x| x.len() == n).unwrap_or_else(zeros);
+    let j = j.filter(|x| x.len() == n).unwrap_or_else(zeros);
+    let jp = jp.filter(|x| x.len() == n).unwrap_or_else(|| j.clone());
     let valid = |t: &LatticeTerm| t.a < n && t.b < n && t.r.len() == dim;
     Some(LatticeSpec {
         nk,
@@ -499,6 +600,12 @@ pub fn read_lattice(
             .map(|t| t.into_iter().filter(valid).collect())
             .unwrap_or_default(),
         u,
+        up: up.filter(|x| x.len() == n).unwrap_or_else(zeros),
+        j,
+        up_pair: up_pair.unwrap_or_default(),
+        j_pair: j_pair.unwrap_or_default(),
+        jp,
+        jp_pair: jp_pair.unwrap_or_default(),
         zeeman: zeeman
             .filter(|x| x.len() == 1 || x.len() == n)
             .unwrap_or_else(|| vec![0.0]),
@@ -920,6 +1027,7 @@ mod tests {
     use crate::config::value::Origin;
     use crate::model::DriveShape;
 
+    use crate::config::holstein::HOLSTEIN_APPROXIMATIONS;
     use crate::config::toml::parse;
 
     /// The spec of the `[lattice]` table of `text`, read in full.
@@ -1159,11 +1267,39 @@ mod tests {
                 .any(|d| d.path == "lattice.drive.0" && d.message.contains("beyond")),
             "{diags:?}"
         );
+        // the Kanamori targets belong to `[lattice]` (V24 of the v5 plan)
+        // and to no phonon table; a target of the electron-phonon tables is
+        // reported
         let (_, diags) = read_spec(
-            "[lattice]\nnk = [2]\n[[lattice.drive]]\ntarget = \"j.0\"\nv1 = 0.0\nt0 = 0.0\n",
+            "[lattice]\nnk = [2]\n[[lattice.drive]]\ntarget = \"g.0\"\nv1 = 0.0\nt0 = 0.0\n",
         );
         assert!(
             diags.iter().any(|d| d.path == "lattice.drive.0.target"),
+            "{diags:?}"
+        );
+        let (spec, diags) = read_spec(
+            "[lattice]\nnk = [2]\norbitals = 2\nu = [1.0, 1.0]\nup = [0.6, 0.6]\nj = [0.3, 0.3]\n\
+             [[lattice.drive]]\ntarget = \"j.0\"\nv1 = 0.0\nt0 = 0.5\n",
+        );
+        assert!(diags.is_empty(), "{diags:?}");
+        assert_eq!(spec.unwrap().drives[0].target, Target::J(0));
+        let root = parse(
+            "[holstein]\nnk = [2]\ng = [1.0]\nomega = [1.0]\n\
+             [[holstein.drive]]\ntarget = \"j.0\"\nv1 = 0.0\nt0 = 0.0\n",
+        )
+        .unwrap();
+        let table = root.entry("holstein").unwrap().value.as_table().unwrap();
+        let mut diags = Vec::new();
+        read_lattice(
+            table,
+            "holstein",
+            true,
+            true,
+            HOLSTEIN_APPROXIMATIONS,
+            &mut diags,
+        );
+        assert!(
+            diags.iter().any(|d| d.path == "holstein.drive.0.target"),
             "{diags:?}"
         );
         let (spec, diags) = read_spec(
@@ -1268,5 +1404,77 @@ mod tests {
         );
         assert_eq!(diags[0].path, "lattice.bogus");
         assert_eq!(diags[0].line, Some(3));
+    }
+
+    /// V24: the Kanamori lists of the table, their listed pairs and their
+    /// drives; `jp` equals `j` by default and `has_kanamori` is the
+    /// criterion of the model without building the lattice.
+    #[test]
+    fn kanamori_lists_are_read() {
+        let (spec, diags) = read_spec(
+            "[lattice]\nnk = [2]\norbitals = 2\nu = [2.0, 2.0]\nup = [1.2, 1.2]\nj = [0.3, 0.3]\n\
+             jp_pair = [{ a = 0, b = 1, jp = 0.1 }]\nup_pair = [{ a = 0, b = 1, up = 1.5 }]\n\
+             [[lattice.drive]]\ntarget = \"jp.0\"\nv1 = 0.2\nt0 = 0.5\n",
+        );
+        assert!(diags.is_empty(), "{diags:?}");
+        let spec = spec.unwrap();
+        assert_eq!(spec.jp, spec.j);
+        assert_eq!(spec.jp_pair, vec![(0, 1, 0.1)]);
+        assert_eq!(spec.up_pair, vec![(0, 1, 1.5)]);
+        assert_eq!(spec.drives[0].target, Target::Jp(0));
+        assert!(spec.has_kanamori());
+        let lattice = spec.lattice().unwrap();
+        assert!(lattice.has_kanamori());
+        assert_eq!(lattice.jp_pair(0, 1), Some(0.1));
+        assert_eq!(lattice.up_pair(0, 1), Some(1.5));
+        // lists at zero are inert; a drive alone carries them
+        let (spec, diags) = read_spec(
+            "[lattice]\nnk = [2]\norbitals = 2\nu = [2.0, 2.0]\nup = [0.0, 0.0]\nj = [0.0, 0.0]\n",
+        );
+        assert!(
+            diags.is_empty() && !spec.unwrap().has_kanamori(),
+            "{diags:?}"
+        );
+        let (spec, diags) = read_spec(
+            "[lattice]\nnk = [2]\norbitals = 2\nu = [2.0, 2.0]\nj = [0.0, 0.0]\n\
+             [[lattice.drive]]\ntarget = \"j.1\"\nv1 = 0.4\nt0 = 0.5\n",
+        );
+        assert!(
+            diags.is_empty() && spec.unwrap().has_kanamori(),
+            "{diags:?}"
+        );
+        // one orbital per site: the lists are inert, as in the model
+        let (spec, diags) = read_spec("[lattice]\nnk = [2]\nu = [2.0]\nup = [1.2]\nj = [0.3]\n");
+        assert!(
+            diags.is_empty() && !spec.unwrap().has_kanamori(),
+            "{diags:?}"
+        );
+        // the lengths, a pair of two sites, a drive beyond the entries
+        let (_, diags) = read_spec(
+            "[lattice]\nnk = [2]\norbitals = 2\nu = [2.0, 2.0]\nup = [1.2]\nj = [0.3]\njp = [0.1, 0.1]\n",
+        );
+        let paths: Vec<&str> = diags.iter().map(|d| d.path.as_str()).collect();
+        assert_eq!(paths, ["lattice.up", "lattice.j"], "{diags:?}");
+        let (_, diags) = read_spec(
+            "[lattice]\nnk = [2]\nbasis = [[0.0], [1.0]]\norbitals = 2\nu = [2.0, 2.0, 2.0, 2.0]\n\
+             up = [1.2, 1.2, 1.2, 1.2]\nj = [0.3, 0.3, 0.3, 0.3]\n\
+             jp_pair = [{ a = 0, b = 2, jp = 0.1 }]\n",
+        );
+        assert!(
+            diags.iter().any(|d| d.path == "lattice.jp_pair.0"
+                && d.message
+                    .contains("expected two site-orbitals a < b of one site, found 0, 2")),
+            "{diags:?}"
+        );
+        let (_, diags) = read_spec(
+            "[lattice]\nnk = [2]\norbitals = 2\nu = [2.0, 2.0]\nj = [0.3, 0.3]\n\
+             [[lattice.drive]]\ntarget = \"up.2\"\nv1 = 0.4\nt0 = 0.5\n",
+        );
+        assert!(
+            diags.iter().any(|d| d.path == "lattice.drive.0"
+                && d.message
+                    .contains("drive of up.2 beyond the entries of the table")),
+            "{diags:?}"
+        );
     }
 }

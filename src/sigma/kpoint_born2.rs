@@ -55,6 +55,7 @@ use crate::greens::{GreenSet, HamiltonianSet, KPointIdx};
 use crate::kernels::{Pair, StepLines};
 use crate::model::Lattice;
 use crate::sigma::kpoint_hf::Core;
+use crate::sigma::kpoint_kanamori::KanamoriBorn;
 use crate::sigma::{SelfEnergy, SolveError};
 
 use crate::greens::SPIN;
@@ -117,6 +118,11 @@ pub struct KPointSecondBorn {
     /// The lines of the step of the tagged screened interactions, the
     /// left and the right, per `(q, spin)`; with the channel alone.
     tagged_lines: Option<[Vec<StepLines>; 2]>,
+
+    /// The tuple contraction of the Kanamori lists
+    /// (`docs/theory/kpoint-kanamori.md`, section 4), to which the entries
+    /// delegate; `Some` under the lists.
+    kanamori: Option<Box<KanamoriBorn>>,
 }
 
 /// The tools of one chunk of k points (V23b of the v5 plan): the
@@ -219,6 +225,9 @@ impl KPointSecondBorn {
             resolved: false,
             tagged: None,
             tagged_lines: None,
+            kanamori: lattice
+                .has_kanamori()
+                .then(|| Box::new(KanamoriBorn::new(lattice, nt, hstep))),
             sigma_h: vec![vec![DenseMat::zeros(s); SPIN * lattice.nk()]; nt as usize + 2],
         }
     }
@@ -227,6 +236,9 @@ impl KPointSecondBorn {
     /// written for the library step `tstp` (`MATSUBARA` for the
     /// Matsubara slot) by the latest entry.
     pub fn sigma_at(&self, tstp: i64, k: usize, spin: usize) -> &DenseMat {
+        if let Some(kanamori) = &self.kanamori {
+            return kanamori.sigma_at(tstp, k, spin);
+        }
         &self.sigma_h[index(tstp, self.sigma_h.len())][k * SPIN + spin]
     }
 
@@ -290,6 +302,7 @@ impl KPointSecondBorn {
             resolved: _,
             sigma_h,
             bonds,
+            kanamori: _,
         } = self;
         let threads = ctx.solver.threads;
         let lines = lines.as_mut().expect("the lines are allocated");
@@ -371,6 +384,9 @@ impl SelfEnergy for KPointSecondBorn {
         sigma: &mut GreenSet,
         h_eff: &mut HamiltonianSet,
     ) -> Result<(), SolveError> {
+        if let Some(kanamori) = &mut self.kanamori {
+            return kanamori.matsubara(ctx, g, sigma, h_eff);
+        }
         self.write_one(ctx, MATSUBARA, g, sigma, h_eff)
     }
 
@@ -382,6 +398,9 @@ impl SelfEnergy for KPointSecondBorn {
         h_eff: &mut HamiltonianSet,
     ) -> Result<(), SolveError> {
         check_layout(&self.core, g, "KPointSecondBorn");
+        if let Some(kanamori) = &mut self.kanamori {
+            return kanamori.start(ctx, g, sigma, h_eff);
+        }
         self.allocate(ctx, g);
         for tstp in 0..=ctx.order() {
             self.evaluate(ctx, tstp, g, sigma, h_eff)?;
@@ -398,6 +417,9 @@ impl SelfEnergy for KPointSecondBorn {
         sigma: &mut GreenSet,
         h_eff: &mut HamiltonianSet,
     ) -> Result<(), SolveError> {
+        if let Some(kanamori) = &mut self.kanamori {
+            return kanamori.step(ctx, tstp, g, sigma, h_eff);
+        }
         self.write_one(ctx, tstp, g, sigma, h_eff)
     }
 

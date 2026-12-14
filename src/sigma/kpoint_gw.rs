@@ -84,7 +84,7 @@ use crate::driver::SolverContext;
 use crate::driver::Vie2Failure;
 use crate::greens::{GreenSet, HamiltonianSet, KPointIdx, SpinLayout};
 use crate::kernels::{Pair, StepRecords};
-use crate::model::{Coupling, Lattice};
+use crate::model::{BareVertex, Coupling, Lattice};
 use crate::sigma::kpoint_channel::Tagged;
 use crate::sigma::kpoint_hf::Core;
 use crate::sigma::{AuxBasis, AuxChannel, AuxQuantity, Auxiliary, SelfEnergy, SolveError};
@@ -96,8 +96,9 @@ use crate::driver::{for_chunks, n_chunks, try_for_chunks_with};
 use crate::driver::solve_vie2_mat;
 use crate::kernels::{bubble1_step, bubble2_lines_of, clear_step};
 use crate::model::index;
-use crate::sigma::kpoint_hf::{check_layout, instantaneous};
+use crate::sigma::kpoint_hf::{check_layout, instantaneous, kanamori_vertex};
 use crate::sigma::ladder::{block, block_mut, kernels, step_blocks};
+use crate::sigma::pairs::density_vertex;
 
 /// The stage of the VIE2 solve.
 #[derive(Clone, Copy)]
@@ -463,6 +464,12 @@ pub struct KPointGW {
     /// values), a `2 n x 2 n` block on the spin, then the site-orbital.
     vertex: Vec<Vec<DenseMat>>,
 
+    /// The vertex of the cell under the Kanamori lists of the lattice
+    /// (`docs/theory/kpoint-kanamori.md`, section 5), whose density part
+    /// gives `vertex` and whose whole the Hartree-Fock block; `None` for a
+    /// density-density lattice; boxed to keep the approximation small.
+    kanamori: Option<Box<BareVertex>>,
+
     /// The shared blocks; allocated at the first entry.
     workspace: Option<Workspace>,
 
@@ -499,11 +506,24 @@ impl KPointGW {
         let core = Core::new(lattice);
         let s = lattice.n_site_orbitals();
         let steps = (0..=nt).chain([MATSUBARA]);
+        let kanamori = kanamori_vertex(lattice, nt, hstep, "KPointGW").map(Box::new);
+        // the density part of the vertex of the cell, the same at every k
+        // point, in the spin structure
+        let stacked = kanamori.as_deref().map(|vertex| {
+            density_vertex(vertex)
+                .into_iter()
+                .map(|d| stacked_density(&d, s))
+                .collect::<Vec<_>>()
+        });
         let mut vertex = Vec::with_capacity(lattice.nk());
         for q in 0..lattice.nk() {
             let kvec = core.kvec(q).to_vec();
             let mut vq = Vec::with_capacity(nt as usize + 2);
             for tstp in steps.clone() {
+                if let Some(stacked) = &stacked {
+                    vq.push(stacked[index(tstp, stacked.len())].clone());
+                    continue;
+                }
                 let at = |c: &Coupling| {
                     if tstp == MATSUBARA {
                         c.initial()
@@ -573,6 +593,7 @@ impl KPointGW {
         KPointGW {
             core,
             vertex,
+            kanamori,
             workspace: None,
             polarization,
             contraction,
@@ -618,6 +639,7 @@ impl KPointGW {
         let KPointGW {
             core,
             vertex,
+            kanamori,
             onsite,
             workspace,
             polarization,
@@ -642,7 +664,7 @@ impl KPointGW {
         let cell = core.cell_view(g, &ws.cell);
         contract(MATSUBARA, core, threads, contraction, cell, sigma, &ws.w);
         core.restore_step(MATSUBARA, threads, sigma);
-        instantaneous(core, ctx, MATSUBARA, g, h_eff, sigma_h);
+        instantaneous(core, kanamori.as_deref(), ctx, MATSUBARA, g, h_eff, sigma_h);
         channel_of(
             channel,
             contraction,
@@ -669,6 +691,7 @@ impl KPointGW {
         let KPointGW {
             core,
             vertex,
+            kanamori,
             onsite,
             workspace,
             polarization,
@@ -694,7 +717,7 @@ impl KPointGW {
         for tstp in 0..=k {
             contract(tstp, core, threads, contraction, cell, sigma, &ws.w);
             core.restore_step(tstp, threads, sigma);
-            instantaneous(core, ctx, tstp, g, h_eff, sigma_h);
+            instantaneous(core, kanamori.as_deref(), ctx, tstp, g, h_eff, sigma_h);
         }
         channel_of(channel, contraction, ctx, core, ws, 0..=k, cell, g);
         Ok(())
@@ -713,6 +736,7 @@ impl KPointGW {
         let KPointGW {
             core,
             vertex,
+            kanamori,
             onsite,
             workspace,
             polarization,
@@ -737,7 +761,7 @@ impl KPointGW {
         let cell = core.cell_view(g, &ws.cell);
         contract(tstp, core, threads, contraction, cell, sigma, &ws.w);
         core.restore_step(tstp, threads, sigma);
-        instantaneous(core, ctx, tstp, g, h_eff, sigma_h);
+        instantaneous(core, kanamori.as_deref(), ctx, tstp, g, h_eff, sigma_h);
         channel_of(channel, contraction, ctx, core, ws, tstp..=tstp, cell, g);
         Ok(())
     }
@@ -967,6 +991,28 @@ fn stacked_vertex(v: &DenseMat, u: impl Fn(usize) -> f64, n: usize) -> DenseMat 
                         x += Complex::new(u(a), 0.0);
                     }
                     out.set(s * n + a, t * n + b, x);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The vertex `cal{V}` of the spin structure from the density part of
+/// the vertex of the cell (`docs/theory/kpoint-kanamori.md`, section 5):
+/// the block on the spin-orbitals `2 m + sigma` of the cluster,
+/// `D_{(m sigma)(m' sigma')}`, on the spin first,
+/// `cal{V}[(sigma, m), (sigma', m')] = D_{(m sigma)(m' sigma')}`: `U' - J`
+/// and `U'` between two site-orbitals of a site, the on-site `U`
+/// between opposite spins, nothing else. The same block serves every k
+/// point.
+fn stacked_density(d: &DenseMat, n: usize) -> DenseMat {
+    let mut out = DenseMat::zeros(SPIN * n);
+    for s in 0..SPIN {
+        for t in 0..SPIN {
+            for a in 0..n {
+                for b in 0..n {
+                    out.set(s * n + a, t * n + b, d.get(SPIN * a + s, SPIN * b + t));
                 }
             }
         }

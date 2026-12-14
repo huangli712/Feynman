@@ -36,8 +36,12 @@ use kadanoffbaym::weights::Integrator;
 use kadanoffbaym::types::MATSUBARA;
 
 use crate::greens::{KPointIdx, MomentumGrid};
-use crate::model::potential_at;
+
+use crate::model::cluster::{Cluster, ClusterError};
 use crate::model::{Coupling, Potential, Probe};
+
+use crate::model::cluster::pair_value;
+use crate::model::potential_at;
 
 /// One hopping term or one non-local density-density bond: the
 /// site-orbital `a` of the cell `0`, the site-orbital `b` of the cell
@@ -273,6 +277,22 @@ pub enum LatticeError {
         /// The term.
         i: usize,
     },
+
+    /// A listed pair of a Kanamori coupling is not two site-orbitals of
+    /// one site in the order `a < b`, or is listed twice.
+    Pair {
+        /// The name of the list.
+        name: &'static str,
+
+        /// The first site-orbital of the pair.
+        a: usize,
+
+        /// The second site-orbital of the pair.
+        b: usize,
+
+        /// Whether the pair is listed twice.
+        twice: bool,
+    },
 }
 
 impl Display for LatticeError {
@@ -311,11 +331,47 @@ impl Display for LatticeError {
                     "term {i} joins a site-orbital to itself in the same cell"
                 )
             }
+            LatticeError::Pair {
+                name,
+                a,
+                b,
+                twice: false,
+            } => {
+                write!(
+                    f,
+                    "{name} needs two site-orbitals a < b of one site, found {a}, {b}"
+                )
+            }
+            LatticeError::Pair {
+                name,
+                a,
+                b,
+                twice: true,
+            } => {
+                write!(f, "{name} lists the pair {a}, {b} twice")
+            }
         }
     }
 }
 
 impl Error for LatticeError {}
+
+/// Checks the listed pairs of a Kanamori coupling: two site-orbitals of
+/// one site in the order `a < b`, each pair once.
+fn check_pairs(
+    name: &'static str,
+    list: &[(usize, usize, f64)],
+    n: usize,
+    orb: usize,
+) -> Result<(), LatticeError> {
+    for (k, &(a, b, _)) in list.iter().enumerate() {
+        let twice = list[..k].iter().any(|(x, y, _)| (*x, *y) == (a, b));
+        if a >= b || b >= n || a / orb != b / orb || twice {
+            return Err(LatticeError::Pair { name, a, b, twice });
+        }
+    }
+    Ok(())
+}
 
 /// The translation-invariant lattice.
 #[derive(Clone, Debug, PartialEq)]
@@ -360,6 +416,26 @@ pub struct Lattice {
 
     /// The Peierls pulse.
     pulse: Option<Pulse>,
+
+    /// The spin-flip coupling `J_i(t)` of the Kanamori interaction, per
+    /// site-orbital; zero unless `with_kanamori` sets it.
+    j: Vec<Coupling>,
+
+    /// The inter-orbital Coulomb coupling `U'_i(t)`, per site-orbital.
+    up: Vec<Coupling>,
+
+    /// The pair-hopping coupling `J'_i(t)`, per site-orbital: equal to
+    /// `j` under `with_kanamori`, apart under `with_pair_hopping`.
+    jp: Vec<Coupling>,
+
+    /// The listed pairs `(a, b, U')` of the orbitals of a site.
+    up_pair: Vec<(usize, usize, f64)>,
+
+    /// The listed pairs `(a, b, J)`.
+    j_pair: Vec<(usize, usize, f64)>,
+
+    /// The listed pairs `(a, b, J')`.
+    jp_pair: Vec<(usize, usize, f64)>,
 }
 
 impl Lattice {
@@ -450,6 +526,12 @@ impl Lattice {
             mu,
             zeeman: vec![Coupling::constant(0.0); n],
             pulse: None,
+            j: vec![Coupling::constant(0.0); n],
+            up: vec![Coupling::constant(0.0); n],
+            jp: vec![Coupling::constant(0.0); n],
+            up_pair: Vec::new(),
+            j_pair: Vec::new(),
+            jp_pair: Vec::new(),
         })
     }
 
@@ -478,6 +560,71 @@ impl Lattice {
             });
         }
         self.zeeman = zeeman;
+        Ok(self)
+    }
+
+    /// The lattice with the Kanamori couplings `j` and `up`, one entry
+    /// per site-orbital (`docs/theory/kpoint-kanamori.md`, section 1),
+    /// the pair hopping `J'` equal to `J` (`with_pair_hopping` sets it
+    /// apart); a density-density lattice carries both lists at zero.
+    pub fn with_kanamori(
+        mut self,
+        j: Vec<Coupling>,
+        up: Vec<Coupling>,
+    ) -> Result<Lattice, LatticeError> {
+        let n = self.n_site_orbitals();
+        for (name, len) in [("j", j.len()), ("up", up.len())] {
+            if len != n {
+                return Err(LatticeError::LengthMismatch { name, len, n });
+            }
+        }
+        self.jp = j.clone();
+        self.j = j;
+        self.up = up;
+        Ok(self)
+    }
+
+    /// The lattice with the pair-hopping coupling `J'` apart from the
+    /// spin-flip `J`: `jp` holds one entry per site-orbital and
+    /// `jp_pair` the listed pairs `(a, b, J')` with the rule of
+    /// `with_kanamori_pairs`; a pair listed in `j_pair` alone takes that
+    /// `J` as its `J'`. Call it after `with_kanamori`, which sets `J'`
+    /// equal to `J`.
+    pub fn with_pair_hopping(
+        mut self,
+        jp: Vec<Coupling>,
+        jp_pair: Vec<(usize, usize, f64)>,
+    ) -> Result<Lattice, LatticeError> {
+        let (n, orb) = (self.n_site_orbitals(), self.n_orb);
+        if jp.len() != n {
+            return Err(LatticeError::LengthMismatch {
+                name: "jp",
+                len: jp.len(),
+                n,
+            });
+        }
+        check_pairs("jp_pair", &jp_pair, n, orb)?;
+        self.jp = jp;
+        self.jp_pair = jp_pair;
+        Ok(self)
+    }
+
+    /// The lattice with the Kanamori couplings of listed pairs of
+    /// orbitals of a site (`docs/theory/kpoint-kanamori.md`, section 1):
+    /// `up` and `j` hold `(a, b, U')` and `(a, b, J)` with `a < b` two
+    /// site-orbitals of one site, each pair once. A listed pair takes its
+    /// values instead of the averages of the two orbitals, at every
+    /// time: the pair couplings are not driven.
+    pub fn with_kanamori_pairs(
+        mut self,
+        up: Vec<(usize, usize, f64)>,
+        j: Vec<(usize, usize, f64)>,
+    ) -> Result<Lattice, LatticeError> {
+        let (n, orb) = (self.n_site_orbitals(), self.n_orb);
+        check_pairs("up_pair", &up, n, orb)?;
+        check_pairs("j_pair", &j, n, orb)?;
+        self.up_pair = up;
+        self.j_pair = j;
         Ok(self)
     }
 
@@ -621,7 +768,7 @@ impl Lattice {
     pub fn uniform_hubbard_u(&self, t: f64) -> Option<f64> {
         let u0 = self.u.first()?.value(t);
         let uniform = self.u.iter().all(|c| c.value(t) == u0);
-        (uniform && u0 != 0.0 && !self.has_v()).then_some(u0)
+        (uniform && u0 != 0.0 && !self.has_v() && !self.has_kanamori()).then_some(u0)
     }
 
     /// The instantaneous on-site interaction when it is a uniform,
@@ -630,7 +777,64 @@ impl Lattice {
     pub fn uniform_u(&self, t: f64) -> Option<f64> {
         let u0 = self.u.first()?.value(t);
         let uniform = self.u.iter().all(|c| c.value(t) == u0);
-        (uniform && u0 != 0.0).then_some(u0)
+        (uniform && u0 != 0.0 && !self.has_kanamori()).then_some(u0)
+    }
+
+    /// The listed `U'` of the pair of site-orbitals `a < b` of a site;
+    /// `None` when the pair takes the average of the two orbitals.
+    pub fn up_pair(&self, a: usize, b: usize) -> Option<f64> {
+        pair_value(&self.up_pair, a, b)
+    }
+
+    /// The listed `J` of the pair of site-orbitals `a < b` of a site;
+    /// `None` when the pair takes the average of the two orbitals.
+    pub fn j_pair(&self, a: usize, b: usize) -> Option<f64> {
+        pair_value(&self.j_pair, a, b)
+    }
+
+    /// The `J'` of the pair of site-orbitals `a < b` of a site: the
+    /// listed `J'`, else the listed `J` of the pair; `None` when the
+    /// pair takes the averages of the two orbitals.
+    pub fn jp_pair(&self, a: usize, b: usize) -> Option<f64> {
+        pair_value(&self.jp_pair, a, b).or_else(|| pair_value(&self.j_pair, a, b))
+    }
+
+    /// Whether the lattice carries a Kanamori coupling: at least two
+    /// orbitals per site and a non-zero `U'_i`, `J_i` or `J'_i` at some
+    /// time, or a listed pair of orbitals; with one orbital per site the
+    /// lists are inert (`Cluster::has_kanamori`).
+    pub fn has_kanamori(&self) -> bool {
+        self.n_orb > 1
+            && (!self.up_pair.is_empty()
+                || !self.j_pair.is_empty()
+                || !self.jp_pair.is_empty()
+                || self
+                    .j
+                    .iter()
+                    .chain(self.up.iter())
+                    .chain(self.jp.iter())
+                    .any(|c| c.v0 != 0.0 || c.v1 != 0.0))
+    }
+
+    /// The interaction of one cell as a cluster: the sites of the basis
+    /// with their orbitals, the on-site `U` and the Kanamori lists of the
+    /// lattice, no hopping and no bond. Its bare vertex is the vertex of
+    /// the lattice at every k point in the cell-periodic gauge
+    /// (`docs/theory/kpoint-kanamori.md`, section 1).
+    pub fn cell(&self) -> Result<Cluster, ClusterError> {
+        let n = self.n_site_orbitals();
+        Cluster::new(
+            self.n_sites(),
+            self.n_orb(),
+            vec![Coupling::constant(0.0); n],
+            Vec::new(),
+            self.u.clone(),
+            Vec::new(),
+            Coupling::constant(0.0),
+        )?
+        .with_kanamori(self.j.clone(), self.up.clone())?
+        .with_kanamori_pairs(self.up_pair.clone(), self.j_pair.clone())?
+        .with_pair_hopping(self.jp.clone(), self.jp_pair.clone())
     }
 
     /// The Peierls pulse.
@@ -1038,6 +1242,122 @@ mod tests {
             Coupling::constant(mu),
         )
         .unwrap()
+    }
+
+    /// The lattice of one site of two orbitals: `U = 2` on each and a
+    /// hopping `t` between the orbitals.
+    fn two_orbital_site(t: f64) -> Lattice {
+        Lattice::new(
+            vec![1],
+            vec![vec![1.0]],
+            vec![vec![0.0]],
+            2,
+            vec![Coupling::constant(0.0); 2],
+            vec![Term {
+                a: 0,
+                b: 1,
+                r: vec![0],
+                c: Coupling::constant(t),
+            }],
+            vec![Coupling::constant(2.0); 2],
+            vec![],
+            Coupling::constant(1.0),
+        )
+        .unwrap()
+    }
+
+    /// The Kanamori lists of the lattice follow those of the cluster
+    /// (`docs/theory/kpoint-kanamori.md`, section 1): `J' = J` unless it
+    /// is set apart, a listed pair once and in the order of its
+    /// site-orbitals, the lists inert with one orbital per site, no
+    /// uniform `U` for the total double occupancy with a Kanamori
+    /// coupling; and the cell of the lattice is the cluster of its
+    /// interaction.
+    #[test]
+    fn kanamori_lists_and_the_cell() {
+        let free = two_orbital_site(0.4);
+        assert!(!free.has_kanamori());
+        assert_eq!(free.uniform_u(0.0), Some(2.0));
+        let lists = vec![Coupling::constant(0.3); 2];
+        let up = vec![Coupling::constant(1.2); 2];
+        let jp = vec![Coupling::constant(0.1); 2];
+        let lattice = free
+            .clone()
+            .with_kanamori(lists.clone(), up.clone())
+            .unwrap()
+            .with_kanamori_pairs(vec![(0, 1, 1.5)], vec![])
+            .unwrap()
+            .with_pair_hopping(jp.clone(), vec![(0, 1, 0.5)])
+            .unwrap();
+        assert!(lattice.has_kanamori());
+        assert_eq!(lattice.uniform_u(0.0), None);
+        let cell = lattice.cell().unwrap();
+        assert_eq!(cell.jp_pair(0, 1), Some(0.5));
+        assert_eq!(cell.up_pair(0, 1), Some(1.5));
+        assert_eq!(cell.j_pair(0, 1), None);
+        assert_eq!(cell.jp_initial(0), 0.1);
+        let expected = Cluster::new(
+            1,
+            2,
+            vec![Coupling::constant(0.0); 2],
+            vec![],
+            vec![Coupling::constant(2.0); 2],
+            vec![],
+            Coupling::constant(0.0),
+        )
+        .unwrap()
+        .with_kanamori(lists, up)
+        .unwrap()
+        .with_kanamori_pairs(vec![(0, 1, 1.5)], vec![])
+        .unwrap()
+        .with_pair_hopping(jp, vec![(0, 1, 0.5)])
+        .unwrap();
+        assert_eq!(cell, expected);
+        // `J' = J` without `with_pair_hopping`
+        let default = free
+            .clone()
+            .with_kanamori(
+                vec![Coupling::constant(0.3); 2],
+                vec![Coupling::constant(0.0); 2],
+            )
+            .unwrap();
+        assert_eq!(default.cell().unwrap().jp_initial(1), 0.3);
+        // the lists are inert with one orbital per site
+        let single = ring(4, -1.0, 2.0, 1.0)
+            .with_kanamori(vec![Coupling::constant(1.0)], vec![Coupling::constant(1.0)])
+            .unwrap();
+        assert!(!single.has_kanamori());
+        // the lengths and the listed pairs are checked
+        assert_eq!(
+            free.clone().with_kanamori(
+                vec![Coupling::constant(0.0); 3],
+                vec![Coupling::constant(0.0); 2],
+            ),
+            Err(LatticeError::LengthMismatch {
+                name: "j",
+                len: 3,
+                n: 2
+            })
+        );
+        assert_eq!(
+            free.clone().with_kanamori_pairs(vec![(1, 0, 1.0)], vec![]),
+            Err(LatticeError::Pair {
+                name: "up_pair",
+                a: 1,
+                b: 0,
+                twice: false
+            })
+        );
+        assert_eq!(
+            free.clone()
+                .with_kanamori_pairs(vec![(0, 1, 1.0), (0, 1, 2.0)], vec![]),
+            Err(LatticeError::Pair {
+                name: "up_pair",
+                a: 0,
+                b: 1,
+                twice: true
+            })
+        );
     }
 
     /// Case L1: the curvature block is the second derivative of the

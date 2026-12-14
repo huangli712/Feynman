@@ -51,7 +51,7 @@ use crate::model::index;
 
 /// The prefactor of the second-order self-energy, eq. (4) of the theory
 /// document.
-const SECOND_ORDER: f64 = 0.5;
+pub(crate) const SECOND_ORDER: f64 = 0.5;
 
 /// The Hartree-Fock approximation of the antisymmetrized bare vertex: the
 /// instantaneous block `Sigma^HF` of every Kanamori term.

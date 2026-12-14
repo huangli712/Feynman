@@ -35,4 +35,4 @@ pub use bubble::{bubble2_lines_step, bubble2_pairs, bubble2_pairs_chunk, bubble2
 pub use exchange::{exchange_step, exchange_with};
 pub use hadamard::{clear_step, hadamard_step};
 pub use sum::{sum_point_step, sum_step, sum_step_chunk, sum_step_parallel};
-pub use sunset::sunset_step;
+pub use sunset::{sunset_k_step, sunset_pairs, sunset_step};

@@ -445,7 +445,7 @@ impl Ladder {
                 &ws.screened,
             );
             core.restore_step(tstp, threads, sigma);
-            instantaneous(core, ctx, tstp, g, h_eff, sigma_h);
+            instantaneous(core, None, ctx, tstp, g, h_eff, sigma_h);
         }
         Ok(())
     }
