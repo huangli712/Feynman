@@ -11,9 +11,9 @@ the acceptance evidence.
 |---|---|---|
 | Hubbard cluster (`[cluster]`) | dense real-space block, explicit spins | `hf`, `2b`, `gw`, `tpp`, `tph`, all with the non-local bonds `v` (the ladders in the pair basis); `flex` and `toa`, the on-site `U` alone, since V10b also with several orbitals per site (`docs/theory/flex.md`, section 12) |
 | Kanamori cluster (`[kanamori]`) | dense block, explicit spins and orbitals | `hf`, `2b` (density-density, spin-flip and pair-hopping terms), `gw`, `tpp`, `tph` (`gw` and `tph` screen the density part of the vertex, `tpp` the full vertex), `tph-full` (the particle-hole ladder of the full antisymmetrized vertex alone, one of the two channels of `toa` and `flex`), `toa`, `flex` (the second Born with the two third-order chains of the particle-particle and particle-hole ladders of the full vertex, `docs/theory/kanamori-third-order.md`) |
-| Lattice (`[lattice]`) | momentum space, one block per k point and spin | `hf`, `2b`, `gw`, `tpp`, `tph`, all with the non-local bonds `v` (the ladders in the pair basis, `docs/theory/kpoint_ladder.md`, section 6); `toa` and `flex`, the on-site `U` alone, a basis of several sites and several orbitals per site |
+| Lattice (`[lattice]`) | momentum space, one block per k point and spin | `hf`, `2b`, `gw`, `tpp`, `tph`, all with the non-local bonds `v` (the ladders in the pair basis, `docs/theory/kpoint_ladder.md`, section 6) and with the Kanamori lists `up`, `j`, `jp` of a site with several orbitals (the on-site Kanamori vertex of the cell at every k point, `tpp` screening the whole vertex; `docs/theory/kpoint-kanamori.md`, since V24 of the v5 plan); `toa` and `flex`, the on-site `U` alone, a basis of several sites and several orbitals per site |
 | Holstein lattice (`[holstein]`) | momentum space plus one bosonic mode per q point | `migdal` |
-| Hubbard-Holstein lattice (`[hubbard-holstein]`) | as above | `2b+migdal` (second Born for `U` and the bonds `v`, Migdal for the phonons), `2b+migdal+cross` (plus the cross diagram of the order `U g^2`, with its exchange diagram for a bond `v` of a site-orbital to itself) |
+| Hubbard-Holstein lattice (`[hubbard-holstein]`) | as above | `2b+migdal` (second Born for `U` and the bonds `v`, Migdal for the phonons), `2b+migdal+cross` (plus the cross diagram of the order `U g^2`, with its exchange diagram for a bond `v` of a site-orbital to itself); since V25 of the v5 plan the same two combinations with GW, the particle-particle ladder or the particle-hole ladder in place of the second Born: `gw+migdal`, `tpp+migdal`, `tph+migdal` and each with `+cross` (`docs/theory/migdal.md`, section 9) |
 
 Every approximation is documented in `docs/theory/` (equations, index
 conventions, `i` factors) and validated in `docs/acceptance/` (case tables
@@ -26,12 +26,19 @@ comes from a preset): the diagnostic names the line of `v`. On the
 lattice, `tpp` and `tph` also reject a bond between a site-orbital and
 itself whose cell vector and its reverse join the same two cells (the
 nearest-neighbour bond of a ring of two sites has no pair basis);
-`hf`, `gw`, `2b`, `tpp` and `tph` take the bonds. `2b+migdal` takes every
-bond; `2b+migdal+cross` takes a bond of a site-orbital to itself, with
-the exchange term and the ring of its polarization
-(`docs/theory/migdal.md`, section 4.2), and rejects a bond between two
-site-orbitals. `migdal` is rejected
-with a non-zero `u` or `v` of `[holstein]`. These are configuration
+`hf`, `gw`, `2b`, `tpp` and `tph` take the bonds. `2b+migdal`, `gw+migdal`,
+`tpp+migdal` and `tph+migdal` take every bond their electronic
+approximation takes (the two ladders refuse the bond of the ring of two
+sites, as `tpp` and `tph` do); every name with `+cross` takes a bond of a
+site-orbital to itself, with the exchange term and the ring of its
+polarization (`docs/theory/migdal.md`, section 4.2), and rejects a bond
+between two site-orbitals. `migdal` is rejected
+with a non-zero `u` or `v` of `[holstein]`. The Kanamori lists of
+`[lattice]` are refused for `toa` and `flex` (the diagnostic names the
+line of `up`), together with a bond `v`, on the phonon tables, and with
+`double_occupancy_total`; a cell with the lists must fit a cluster (`24`
+spin-orbitals). Lists at zero are inert: the lattice is then
+density-density. These are configuration
 errors (exit code 1); the constructors keep their own checks for the
 library API.
 
@@ -251,6 +258,18 @@ coupling `J'`: the list `jp` per site-orbital (default `j`), the drive
 target `jp.i`, and `jp_pair = [{ a, b, jp }]` for a listed pair (default
 the `J` of the pair).
 
+`[lattice]` takes the same lists when a site carries several orbitals
+(since V24 of the v5 plan): `up`, `j` and `jp`, one value per
+site-orbital of the cell (`jp` defaulting to `j`), the listed pairs
+`up_pair`, `j_pair` and `jp_pair` of two orbitals of one site, and the
+drive targets `up.i`, `j.i` and `jp.i`. The interaction of one cell is
+the on-site Kanamori vertex at every k point (`docs/theory/kpoint-kanamori.md`):
+`hf`, `2b`, `gw`, `tpp` and `tph` take it, each equal to its Kanamori
+cluster approximation on the real-space lattice of the same geometry
+(`docs/acceptance/v5-index.md`, section 14). At `J = J' = 0` the lists
+are the inter-orbital bond `v = U' / 2`; the lists and the bonds `v` are
+not used together.
+
 Every model table takes a Zeeman field: `zeeman = [h_0, …]` on `[cluster]`
 and `[kanamori]` (one entry per site-orbital), a constant `zeeman = h` or
 the list on `[lattice]`, `[holstein]` and `[hubbard-holstein]` (one entry
@@ -348,7 +367,7 @@ channel = ["gw"]                # the selection keys of two_particle (channel, q
 |---|---|---|---|
 | `spin_density` | `spin_density.txt` | `t site orb spin n` (cluster), `t spin n` (lattice-type) | the spin-resolved density of a site-orbital or of the cell |
 | `double_occupancy` | `double_occupancy.txt` | `t site orb d` (cluster), `t d` (lattice-type) | the determinant of the `2 x 2` spin block of the density matrix: the Wick double occupancy, the Hartree-Fock value and the one of a free trajectory, not the one of a correlated trajectory |
-| `double_occupancy_total` | `double_occupancy_total.txt` | `t d_U` | the total double occupancy of a correlated trajectory, `sum_i < n_iup n_idown >`: a row for every step with a uniform, non-zero on-site `U` alone, without a Kanamori coupling: on the cluster and lattice tables, bonds `v` included (without a bond `d_U = e_pot / U (t)`, with a bond the Hubbard channel of the interaction energy, `docs/theory/channels.md`; since V20b of the v5 plan), and on the Hubbard-Holstein table under `2b+migdal`; no file when there is none, nor for `2b+migdal+cross` with a bond, which is refused; the report prints `run.double_occupancy_total_rows` |
+| `double_occupancy_total` | `double_occupancy_total.txt` | `t d_U` | the total double occupancy of a correlated trajectory, `sum_i < n_iup n_idown >`: a row for every step with a uniform, non-zero on-site `U` alone, without a Kanamori coupling (the lists of `[lattice]` included since V24 of the v5 plan): on the cluster and lattice tables, bonds `v` included (without a bond `d_U = e_pot / U (t)`, with a bond the Hubbard channel of the interaction energy, `docs/theory/channels.md`; since V20b of the v5 plan), and on the Hubbard-Holstein table under `2b+migdal`; no file when there is none, nor for `2b+migdal+cross` with a bond, which is refused; the report prints `run.double_occupancy_total_rows` |
 | `momentum_density` | `momentum_density.txt` | `t k spin n` | the occupation of every k point |
 | `continuity` | `continuity.txt` | `t site residual` | the residual of the continuity equation (clusters) |
 | `ldos`, `dos` | `ldos.txt`, `dos.txt` | `t omega site orb A` (cluster), `t omega orb A` (lattice-type), `t omega A` | the local spectral function and its trace at every probe step |
@@ -620,6 +639,23 @@ the quick grid; the drifts 6.7e-4 / 2.3e-3 on the quick preset and
 Holstein suite check the diagram against the exact diagonalization and
 the conservation of its energy).
 
+Since V25 of the v5 plan `[hubbard-holstein]` takes the same combination
+with GW or a ladder in place of the second Born: `gw+migdal`, `tpp+migdal`,
+`tph+migdal`, and each with `+cross` (`docs/theory/migdal.md`, section 9).
+The phonon side stays at the Migdal level, the screened interaction of GW
+and the ladders enter no polarization. With the on-site `U` alone every
+combination is exact to the second order in `U` and in `g` and leaves out
+the mixed order `U g^2`, which `+cross` adds; with a bond `gw+migdal` and
+`tph+migdal` lack the exchange term of the order `V^2` that `2b+migdal`
+and `tpp+migdal` carry, so the exactness to the second order holds for the
+latter two alone. With a bond the total double occupancy is admitted for
+the names without `+cross` and refused for the others; the two-particle
+blocks of the electronic part are not exposed on the phonon tables
+(`two_particle` gives the phonon polarization). The cost is that of the
+electronic approximation plus five scalar sets per q point for the Migdal
+part (the table of measured configurations below); the combinations were
+not measured on a lattice of several orbitals.
+
 With a bond `v` of a site-orbital to itself (for example
 `v = [{ oi = 0, oj = 0, r = [1, 0], v = 0.5 }]`) the approximation adds the
 exchange diagram of the cross term and its vertex correction in the
@@ -722,7 +758,9 @@ were measured on 2026-12-10 (section 4, a calibration of 41 cases that
 never finds the estimate above the measured peak; the runs with the
 channel of the interaction energy, measured on 2026-12-13 (section 13), find
 it below every peak too, by 0.2 to 2.8 percent above `50 MB` and by 3.2 to 7.4
-percent below it); `PLAN.md` section 6.4 has the earlier table):
+percent below it; the Kanamori lists of the lattice, measured on
+2026-12-14 (section 14), find it above every peak too, by 1.7 to 7.1
+percent); `PLAN.md` section 6.4 has the earlier table):
 
 | approximation | size | `nt`/`ntau` | time | peak memory (estimate) |
 |---|---|---|---|---|
@@ -741,6 +779,10 @@ percent below it); `PLAN.md` section 6.4 has the earlier table):
 | GW | 8 x 8 k points | 400/400 | 17.8 min (7.1 min with 4 threads, 2.51x) | 5.84 GB, measured 2026-12-02 with thirteen contours per k point; the GW of the current code keeps eighteen, 5.97 GB by the estimate |
 | GW | 12 x 12 k points | 400/400 | not completed (step 195 of 400 after 34.5 min, single thread; the corrector stalls at the rounding floor, `docs/acceptance/p9-cases.md`, section 4) | 13.1 GB, same date; 13.41 GB by the estimate of the current code |
 | TPP, TPH, Migdal, 2B, TOA, FLEX, Hubbard-Holstein with and without the cross diagram, the one-shot mode and the conserving response | 4 x 4 k points | 100/100 | 4-33 s, 2.0-2.6 min for the phonon tables with the conserving response at `T = 90` | 36.8-187.2 MB (37.0-188.5 MB) after V23b of the v5 plan, measured in the boot of 2026-12-11 whose peaks lie 2.3 to 2.9 percent below those of the boot before for the same binary; 48.0-292.4 MB (47.3-290.0 MB) after V23, 58.6-334.3 MB (57.9-332.2 MB) before it |
+| `hf`, `2b`, `gw`, `tpp`, `tph` with the Kanamori lists of the lattice | a cell with two orbitals, `4 x 4` k points | 100/100 | 14 s, 40 min 52 s, 1 min 01 s, 2 min 33 s, 17 min 58 s (`2b` on `2 x 2` k points: 41 s) | 0.128, 0.129, 0.372, 0.685, 2.37 GB (0.131, 0.131, 0.390, 0.734, 2.54 GB) |
+| the same lists, cells of three and four orbitals | `2b` on `2 x 2` k points, `gw` on `4 x 4`, `tpp` and `tph` on one cell | 100/100 | three orbitals: 5 min 12 s, 3 min 23 s, 1 min 56 s, 11 min 47 s; four: 17 min 48 s, 5 min 41 s, 10 min 06 s, 1 h 18 min | three orbitals: 0.074, 0.831, 0.383, 1.47 GB (0.076, 0.873, 0.400, 1.53 GB); four: 0.128, 1.47, 1.29, 5.07 GB (0.131, 1.55, 1.35, 5.30 GB) |
+| the combinations with the phonons (V25): `gw+migdal`, `tpp+migdal`, `tph+migdal` on the one-orbital lattice of `hubbard-holstein-2b-migdal`, `2b+migdal` beside them | the four names on `4 x 4` k points | 100/100 | 16 s, 15 s, 14 s, 10 s | 0.142, 0.111, 0.111, 0.082 GB (0.149, 0.117, 0.117, 0.085 GB) |
+| the same with the cross diagram, `+cross` | the four names on `4 x 4` k points | 100/100 | 21 s, 20 s, 21 s, 14 s | 0.211, 0.179, 0.180, 0.150 GB (0.223, 0.191, 0.191, 0.159 GB) |
 
 The ladders with bonds and the Kanamori ladders run in the pair basis,
 whose cost grows as the cube of the number of pairs `m` per Matsubara
@@ -840,7 +882,10 @@ the equal-time correlations against the density matrix and the drift of
 `S^z` (`self_energy`, `tr_pes`, `two_particle`, `cli`;
 `docs/acceptance/v5-index.md`, section 6), the
 third-order coefficient of the multi-orbital FLEX and TOA (`multi_orbital`,
-M6), the scale inputs (`scale`),
+M6), the Kanamori lists of the lattice against its Kanamori cluster image,
+the bond route and the exact diagonalization, with a quench and the
+threads (`lattice_kanamori`; `docs/acceptance/v5-index.md`, section 14),
+the scale inputs (`scale`),
 the golden standards
 (`tests/golden/`, regenerated only with the consent of the owner), the thread equivalence (`threading`), the binary (`cli`,
 `examples`) and the unit tests of every module.
@@ -852,7 +897,8 @@ the golden standards
 - `docs/theory/`: `hf.md`, `born2.md`, `gw.md`, `vertex.md`, `tpp.md`,
   `tph.md`, `kanamori.md`, `kpoint_ladder.md`, `lattice.md`, `threading.md`,
   `migdal.md`, `oneshot.md`, `spectrum.md`, `flex.md`, `toa.md`,
-  `kanamori-third-order.md`, `optical.md`.
+  `kanamori-third-order.md`, `optical.md`, `kpoint-kanamori.md`,
+  `channels.md`.
 - `docs/acceptance/`: the case table of every stage (`p1-cases.md` to
   `p14-cases.md`), the golden standards (`golden.md`), the comparison with
   the examples of KadanoffBaym (`kb-comparison.md`), the approximation

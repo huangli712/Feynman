@@ -300,9 +300,10 @@ leaves the Migdal approximation alone. A lattice with a non-local `V`
 term is taken since V21 of the v5 plan (until V21 it was rejected): the
 second Born part takes the bonds as `lattice.md`, section 5, does, and
 the Migdal part takes no electron-electron interaction at all. The
-approximation `2b+migdal+cross` still rejects it: with bonds the mixed
-order of section 4.1 has a second diagram that the approximation does
-not take. This is the approximation `2b+migdal`; it leaves out the
+approximation `2b+migdal+cross` takes a bond of a site-orbital to
+itself since V21b of the v5 plan, with the second diagram of the mixed
+order (section 4.2), and refuses a bond between two site-orbitals. This
+is the approximation `2b+migdal`; it leaves out the
 second-order diagram with one interaction vertex and one phonon line.
 
 ### 4.1 The cross diagram
@@ -321,7 +322,8 @@ phonon vertex is the density of the cell. With bonds the mixed order has
 two diagrams: the two-bubble one below and a same-spin exchange one, a
 fermion line through the bond vertex and the two phonon vertices, of the
 order `V g^2`, which vanishes for the on-site `U` alone (its two legs
-carry opposite spins) and which the approximation does not take. The
+carry opposite spins); section 4.2 adds it for a bond of a site-orbital
+to itself. The
 closed two-bubble diagram, two electron bubbles joined at the interaction
 vertex with the phonon line between their other vertices, is the
 skeleton functional
@@ -394,8 +396,8 @@ inversion symmetry has `P_{-q} = P_q`: both equations reduce to those
 with `P_q` alone. The convolutions take each operand as its own
 hermitian-conjugate partner; no symmetry of the lattice is assumed.
 Until 2026-12-05 the diagram was restricted to one site-orbital per
-cell; it is still restricted to the on-site `U` alone in the code (the
-status below).
+cell; with bonds it is implemented for a bond of a site-orbital to itself
+alone, with the exchange diagram (section 4.2).
 
 *The energy of the diagram* is split between the two interaction
 columns. `E_ep` is evaluated with the total polarization `Pi_q +
@@ -446,19 +448,14 @@ are (the second Born in `U`, the Migdal part for the phonons): the
 error of the order `U^3` of the second Born part and that of the Migdal
 part remain, the diagram removes the term of the order `U g^2` alone.
 
-*Status*: the equations with bonds above are those of V21 of the v5 plan
-(2026-12-11), the two-bubble term alone. They are not implemented. The
-Oracle round of V21 found the same-spin exchange diagram of the mixed
-order, of the order `V g^2`, which the approximation would leave out
-with bonds; the owner decides whether the two-bubble term alone is
-taken (then the configuration accepts bonds for `2b+migdal+cross`, and
-the acceptance has no exact-diagonalization reference with bonds and
-phonons: the limit `V = 0` without the key `v`, the files byte for
-byte, the limit `g = 0`, the second Born with bonds of `lattice.md`,
-the conservation of `N` and `E`, and the scaling at fixed propagators,
-linear in `U` and `V` and quadratic in `g`) or whether the exchange
-diagram is derived and implemented first. `2b+migdal` takes bonds since
-V21.
+*Status*: the two-bubble term with bonds is implemented since V21b of the
+v5 plan, together with the exchange diagram of the mixed order and the
+ring of its polarization (section 4.2), for a bond of a site-orbital to
+itself alone: a bond between two site-orbitals is refused by the
+configuration and asserted by `Cross::new`. The combination has no
+exact-diagonalization reference with bonds and phonons; its acceptance is
+H24 to H26 of `tests/holstein.rs` (`docs/acceptance/v5-index.md`, section
+12). `2b+migdal` takes every bond since V21.
 
 ### 4.2 The exchange diagram of the cross term with bonds (V21b)
 
@@ -773,3 +770,161 @@ Zeeman field (`hf.md`, section 1) makes `G_{k up}` differ from
 `G_{k down}` and the phonon couples to their sum; the equations are
 unchanged (Z9 of `tests/zeeman.rs`: the polarization the approximation
 keeps equals the bubble of the solved `G` summed over the spins).
+
+## 9. The combination with GW and the ladders (V25)
+
+Since V25 of the v5 plan `[hubbard-holstein]` takes six approximation
+names more: `gw+migdal`, `tpp+migdal`, `tph+migdal`, and each of them with
+`+cross`. An electronic approximation `X` of `[lattice]` (GW, the
+particle-particle ladder, the particle-hole ladder) takes the place of the
+second Born of section 4; the Migdal part and the cross diagram are those
+of sections 4 to 4.2, unchanged.
+
+*The functional.* The approximation is the sum of three skeleton
+functionals of the same `G`:
+
+```math
+Phi [ G ] = Phi^X [ G ] + Phi^M [ G, D ] + Phi^{cross} [ G, D ],
+
+    [ 1 - D0_q ( Pi^M_q + Pi^{cross}_q ) ] D_q = D0_q,
+
+    Sigma = Sigma^X + Sigma^M + Sigma^{cross},
+    h_eff = h + Sigma^{HF, X} + g_0 x.
+```
+
+`Phi^X` and `Sigma^X = delta Phi^X / delta G` are those of `[lattice]`
+under `X`: the second Born (`lattice.md`, section 5), GW (`lattice.md`,
+section 6) and the two ladders (`kpoint_ladder.md`, sections 1 to 3
+without bonds and section 6 in the pair basis); the screened interaction
+of GW and the ladders are built from the bubbles of the same `G`. `Phi^M`,
+`Pi^M` and `Sigma^M` are section 4; `Phi^{cross}`, `Pi^{cross}` and
+`Sigma^{cross}` are sections 4.1 and 4.2.
+
+*The phonon side stays at the Migdal level.* `Pi^M` is the bare density
+bubble of `G` and `Pi^{cross}` the bare-bubble terms of the cross diagram;
+the screened interaction `W` of GW and the ladders `T` enter `Sigma^X`
+alone and no polarization. The electron-phonon coupling is screened by the
+bubble of `G`, as under `migdal`, and there is no vertex correction: a
+phonon polarization that carries the electronic screening is outside the
+stage.
+
+*Conservation.* The 2PI effective action of the electrons and the phonons,
+the free terms and `Phi`, is stationary in `G`, `D` and the displacement
+at the solution of the run: the three conditions are the Dyson equation
+of the electrons, that of the phonons and the equation of the
+displacement. The total polarization is `- 2` times the derivative of
+`Phi` with respect to `D`, which does not vanish; the self-energy is the
+derivative of `Phi` with respect to `G` at fixed `D`, the chain through
+`D [ G ]` vanishing by the stationarity in `D`. Nothing of the second
+Born enters the argument: `N` and `S^z` follow from the phase invariance
+of the electrons, and the total energy, once the drives have ended, from
+the time-translation invariance of the common time, for every `X`
+(sections 4 and 4.1). The cross diagram keeps its condition: its
+self-energy alone does not conserve the energy, its polarization must
+enter `D` (section 4.1).
+
+*What each name contains at weak coupling.* With the on-site `U` alone
+the second-order exchange term vanishes, the on-site `U` coupling
+opposite spins alone: the second Born, GW and the two ladders are all the
+exact second-order self-energy in `U`, with an error of the order `U^3`
+(`docs/theory/vertex.md`, section 5, and `docs/acceptance/v5-index.md`,
+sections 2.4 and 2.5, the measured exponents). The Migdal part is exact
+to the second order in `g`; the cross diagram is the exact term of the
+mixed order `U g^2`. So `X + migdal` is exact through the orders `U^2`
+and `g^2` and leaves out the mixed order `U g^2`, which
+`X + migdal + cross` adds, for every `X`; the errors of the order `U^3`
+of `X` and of the Migdal part remain. With bonds the exactness to the
+second order holds for `2b` and `tpp`, which carry the exchange term, and
+fails for `gw` and `tph`, which close the direct term alone: their error
+starts at the order `V^2` (R2 of the v5 plan).
+
+*The order of the parts in one entry.* The entry owns the steps of
+`Sigma`: they are written afresh.
+
+1. The electronic part writes its two-time self-energy into the scratch
+   `Sigma^X` and adds its Hartree-Fock block to `h_eff`; every `X` of
+   `[lattice]` clears the steps it owns and adds its block.
+2. `Sigma^X` is added to `Sigma`.
+3. With the cross diagram its polarization `Pi^{cross}` is built from the
+   bare spin bubbles of `G`: the diagram reads neither `X` nor the objects
+   of `X`.
+4. The Migdal part solves `D` with `Pi^M + Pi^{cross}`, adds `Sigma^M` and
+   the coherent field `g_0 x` (section 2).
+5. With the cross diagram `Sigma^{cross}` is built with the solved `D` and
+   added.
+
+*The energies* (`energy.txt`). The Hubbard column is the potential energy
+of `X` on `[lattice]`, the Hartree-Fock block and the Galitskii term of
+`Sigma^X` (`observables::lattice::potential_energy`), plus `E_U^{cross}`
+with the cross diagram (section 4.1); the columns `e_ep` and `e_ph` are
+those of section 5. The two-time self-energies are kept apart for the
+observables, `Sigma^X` and `Sigma^{cross}`. `double_occupancy_total`
+takes the rule of `2b+migdal`: without a bond `d_U = E_U / U (t)` needs
+no channel; with a bond and without the cross diagram the channel is
+resolved through `X` alone (`channels.md`); with a bond and the cross
+diagram the channel is not resolved (`channels.md`, section 4) and the
+configuration refuses the observable for every name with `+cross`.
+
+*The memory.* Per q point the objects of `X` as on `[lattice]`
+(`src/run/memory.rs`, and `kpoint-kanamori.md`, section 8, for `gw`,
+`tpp` and `tph`) and the objects of the Migdal part: its five scalar
+bosonic sets, the step records of its screened propagator, two scalar
+buffers per chunk of the threads and its own cell-periodic copy of `G` on
+a basis of several positions; the scratch `Sigma^X` beside the objects of
+`X`, and with `+cross` the objects of `cross.rs`. The five Migdal sets
+alone are scalar contours, `16 B` bytes each with `B` of the README:
+`26 MB` at `4 x 4` k points and `100 / 100`, a subtotal. The estimator
+counts every object of the six names, for the main solve and for the
+probe stage alike, and is compared with the measured peak
+(`docs/acceptance/v5-index.md`, section 15).
+
+*The limits* :
+
+* `two_particle` and `equal_time` on `[hubbard-holstein]` expose the
+  phonon polarization alone (`chi`): the two-particle blocks of `X` are
+  not exposed on the phonon tables.
+* Bonds: `gw+migdal` takes every bond; `tpp+migdal` and `tph+migdal` take
+  them in the pair basis and refuse a bond whose cell vector and its
+  reverse join the same two cells, the ring of two sites
+  (`kpoint_ladder.md`, section 6); with `+cross` a bond of a site-orbital
+  to itself alone (section 4.2). The configuration reports both refusals
+  for the approximation of the table and for the base point of the
+  one-shot mode before anything is constructed (today the phonon tables
+  validate neither against their lattice: `check_electronic` receives no
+  lattice for them, and the pair ladder asserts instead). The Kanamori
+  lists stay refused on the phonon tables.
+* The conserving optical response (`optical.md`, section 12.5) covers the
+  names: the probe rebuilds the approximation by its name.
+
+*The acceptance route* (`tests/holstein.rs`, the cases from H27 on):
+
+1. The limits, for the six names: with every `U` zero and no bond the run
+   is the Migdal approximation (the files of `[holstein]` under `migdal`
+   compared column by column, `e_u` zero); with every `g_q` zero the run
+   is `X` alone on the same model (the files of `[lattice]` under `X`:
+   the density and the current, the kinetic and the potential energy;
+   `e_ep` zero and `e_ph` the energy of the free phonons). With a bond the
+   limit `U = 0` is not the Migdal approximation: `X` keeps its bond
+   vertex and the cross diagram its term of the order `V g^2`.
+2. `2b+migdal` and `2b+migdal+cross` are byte-identical before and after
+   the generalization, on a set of inputs run before the change.
+3. A quench of `U` and `g` conserves `N` and the total energy at the level
+   of `2b+migdal (+cross)` (H13), for the six names; the same quench from
+   a polarized state (a Zeeman field before it) conserves `S^z`
+   (`run.drift_sz`), which the spin-symmetric quench of H13 cannot see.
+4. The mixed term (H11): the four-corner difference of the density error
+   against the exact diagonalization,
+   `[ e (U, g) - e (U, 0) - e (0, g) + e (0, 0) ] / (U g^2)`, on the atom
+   and on the dimer, tends to the non-zero baseline of H11 for every `X`
+   without the cross diagram (at `V = 0` the same leading coefficient as
+   for the second Born: the four share the Hartree-Fock term of the order
+   `U`) and to zero with it, at two scales of the couplings; the
+   discretization and the truncation of the exact diagonalization stay
+   below the baseline.
+5. One thread against four: `G`, `Sigma`, `Sigma^X` and `Sigma^{cross}`
+   agree (H12, H26).
+6. The binary runs the six names end to end; the configuration reports
+   the refused combinations for the approximation of the table and for
+   the base point (the folded bond of the ladders, a bond between two
+   site-orbitals with `+cross`, `double_occupancy_total` with a bond and
+   `+cross`); the memory and the time are measured against the estimate.

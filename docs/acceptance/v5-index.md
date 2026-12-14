@@ -2439,6 +2439,530 @@ Working tree: 37 modified files and 3 new (`docs/theory/channels.md`,
 committed. `.omo/v20b/` keeps the logs, the name lists of the two passes
 and the inputs and outputs of the calibration.
 
+## 14. The Kanamori lists of the lattice in momentum space (V24)
+
+The stage of the decision of the owner ("Decisions for the owner", point
+4): `[lattice]` takes the Kanamori lists for `hf`, `2b`, `gw`, `tph` and
+`tpp`. The theory first, as the plan demands for the particle-particle
+ladder: section 11 of `docs/theory/kpoint-kanamori.md` (the rung of `tpp`
+is the whole vertex, not the density part that section 3 of the document
+had assumed), one Oracle round on blocking problems (R34, three findings
+adopted), then the implementation; section 12 of the document records it
+as built. On `30455a7` (the owner has committed the stages through V23b,
+V21b and V20b), against KadanoffBaym `9ba596d`, whose tree is clean.
+
+### 14.1 What the stage delivers
+
+* The keys `up`, `j`, `jp` of `[lattice]` (one value per site-orbital of
+  the cell, `jp` defaulting to `j`), the listed pairs `up_pair`,
+  `j_pair`, `jp_pair`, and the drive targets `up.i`, `j.i`, `jp.i`; the
+  approximations `hf`, `2b`, `gw`, `tph` and `tpp` take them
+  (`docs/acceptance/v5-contracts.md`, section 6).
+* The interaction of one cell as a `Cluster` (`Lattice::cell`), its
+  `BareVertex` the vertex at every k point; the Kanamori Hartree-Fock
+  block shared by the five approximations, taken in the cell-periodic
+  gauge; the stacked vertex of `gw`; the types and the rungs of the two
+  ladders from the vertex of the cell (`tpp`: the whole vertex, `tph`:
+  its density part); the second Born by the kernel `sunset_k_step` on
+  three k points (`src/sigma/kpoint_kanamori.rs`).
+* The refusals of the configuration: `toa` and `flex`, the lists with a
+  bond `v`, the lists on the phonon tables, `double_occupancy_total`
+  under the lists, a cell of more than `24` spin-orbitals under the
+  lists; the constructors of the momentum-space `toa` and `flex` assert
+  the same for the library API.
+* The memory estimate follows: the pair basis of the lists through the
+  rule of the types (`n_types`), `2b` without a bosonic set.
+
+### 14.2 The Oracle round and the kickoff check
+
+The kickoff check found the premise of section 3 of the document wrong
+for the particle-particle channel: `KanamoriTPP` of the cluster takes
+`rung_pp`, the whole antisymmetrized vertex on the ordered pairs, where
+`KanamoriTPH` takes the density part. Section 11 was written for it. The
+Oracle round (R34) returned three findings, each checked against the
+code before it was adopted:
+
+1. The Fock term of the density part contracts the density and the
+   self-energy in the same orientation (`- D_{m m'} rho_{(m' sigma)(m
+   sigma)}` of section 10 of the document was transposed); a complex
+   density matrix tells the two apart, and the cluster equivalence would
+   have failed on it. A unit test with a complex density matrix pins the
+   block (`kanamori_hartree_fock_is_the_formula_of_the_cluster`).
+2. `double_occupancy_total` under the lists would have run to the exit
+   code 0 and written no file (`ObservableKind::supports` admits the
+   lattice table, `Lattice::uniform_u` returns `None` under a Kanamori
+   coupling): refused at the configuration layer.
+3. The memory estimator counts a pair basis only with a bond `v` (fixed
+   here: the branch of the ladders under the lists, the rows of `2b`),
+   and never counts the fourth full contour that `auxiliaries()`
+   materializes when `two_particle` is asked: measured on `4 x 4` GW
+   with `two_particle`, estimate `100.99 MB` against `127.45 MB`
+   measured, and left to the owner (14.7), the fix changing the interface
+   of the estimator.
+
+### 14.3 The acceptance
+
+`tests/lattice_kanamori.rs`, the two profiles with the same numbers (the
+cases use their own grids):
+
+| case | what is compared | measured (quick and release alike) | threshold |
+|---|---|---|---|
+| K1 | `hf` with the lists against `KanamoriHartreeFock` on the rings `N = 1, 2, 3`, `J` and `J'` quenched | `G` `4.9e-15`, `1.2e-15`, `1.8e-15`; the two-time self-energy zero on both sides | `1e-10` |
+| K2 | `gw` against `KanamoriGW` | `G` `7.6e-15`, `2.2e-15`, `5.9e-15`; `Sigma` `1.6e-14`, `8.4e-15`, `2.9e-14` | `1e-10` |
+| K3 | `tpp` and `tph` against `KanamoriTPP` and `KanamoriTPH`, `U = 1`, `U' = 0.6` | every difference below `4e-15` | `1e-10` |
+| K4 | `2b` against `KanamoriSecondBorn`, the four couplings quenched | `G` `4.5e-16`, `1.8e-15`, `1.4e-15`; `Sigma` `1.0e-15`, `1.4e-14`, `3.8e-15` | `1e-10` |
+| K5 | the lists at `J = J' = 0` against the bond `v = U' / 2`, the five approximations, `N = 2, 3` | `G` at most `4.0e-16`, `Sigma` `3.9e-16` | `1e-13` |
+| K6 | the second-order coefficients of `N` and of the interaction energy of `2b` against the exact diagonalization of the atom at `x = 0.025` | `dN / x^2`: `-0.1240` against `-0.1191` (`J' = J`), `-0.1042` against `-0.1004` (`J' = 0`), `-0.1143` against `-0.1101` (`J = 0`); the energy terms differ by at most `0.0022` | those of K3 of `tests/kanamori.rs` |
+| K7 | the rung of `tpp` and of `tph` (a unit test) | the two-electron vertex, `J'` apart from `J` | `1e-14` |
+| K8 | a quench of the four couplings, the order 4 on twenty steps, `2b`, `gw`, `tpp`, `tph` | the drifts of `N` at most `2.5e-5`, of the total energy per particle `3.7e-5`, of `S^z` `1.5e-15` | `7.5e-5`, `1.12e-4`, `1e-13` |
+| K9 | one thread against four, the ring of three cells | bit-identical | `1e-12` |
+| K10 | the binary on `2 x 2` k points with a drive of `J` | the five approximations exit with the code 0 and write their files, `run.drift_sz` at most `1.1e-15`; `toa` and `double_occupancy_total` exit with the code 1 | none |
+| K11 | cells of three and four orbitals: `hf`, `2b` and `gw` against their cluster approximations on the rings `N = 1, 2, 3`, `tpp` and `tph` on the atom (`N = 1`), `J` and `J'` quenched apart, twenty-two comparisons | `G` at most `3.0e-15`, `Sigma` at most `7.0e-15` | `1e-10` |
+
+The unit tests: `kanamori_lists_and_the_cell` (the model layer),
+`kanamori_hartree_fock_is_the_formula_of_the_cluster` (the block on a
+complex density matrix), `kanamori_rung_is_the_two_electron_vertex` (the
+rungs), `kanamori_lists_are_read` and
+`lattice_kanamori_combinations_are_reported` (the configuration), and
+the two `rejects_a_lattice_with_the_kanamori_lists` (`toa`, `flex`). One
+existing test changed by design:
+`config::lattice::tests::drives_and_field` pinned the refusal of the target
+`j.0` on `[lattice]`; the target is accepted now, and the test pins the
+refusal of `g.0` on `[lattice]` and of `j.0` on `[hubbard-holstein]`.
+
+### 14.4 The memory and the time
+
+Measured with the release binary of the final tree, one thread,
+`/usr/bin/time -v`, `--memory-budget 8` fixed, on 2026-12-14 from 02:00
+to 04:30 in one boot (a load average of 7 before the gates), on the
+release preset (`100 / 100`): `U = 1`, `U' = 0.6`, `J = J' = 0.3`,
+`mu = 1`. The estimate is the line `memory.estimated_peak` of each run
+(one thread). Two orbitals, the cell of the cases K1 to K10:
+
+| Case | k points | Estimate (GB) | Measured (GB) | Estimate over measured | Time |
+|---|---|---|---|---|---|
+| `hf` | `4 x 4` | `0.131` | `0.128` | `1.025` | 14 s |
+| `2b` | `4 x 4` | `0.131` | `0.129` | `1.017` | 40 min 52 s |
+| `2b` | `2 x 2` | `0.036` | `0.035` | `1.035` | 41 s |
+| `gw` | `4 x 4` | `0.390` | `0.372` | `1.050` | 1 min 01 s |
+| `tpp` | `4 x 4` | `0.734` | `0.685` | `1.071` | 2 min 33 s |
+| `tph` | `4 x 4` | `2.541` | `2.372` | `1.071` | 17 min 58 s |
+
+Cells of three and four orbitals (the scope of the owner; the on-site
+energies `0`, `0.1`, ..., the hoppings between the orbitals of a cell
+`-0.3`, `-0.4`, ...):
+
+| Case | Orbitals | k points | Estimate (GB) | Measured (GB) | Estimate over measured | Time |
+|---|---|---|---|---|---|---|
+| `2b` | 3 | `2 x 2` | `0.076` | `0.074` | `1.025` | 5 min 12 s |
+| `gw` | 3 | `4 x 4` | `0.873` | `0.831` | `1.050` | 3 min 23 s |
+| `tpp` | 3 | `1` | `0.400` | `0.383` | `1.044` | 1 min 56 s |
+| `tph` | 3 | `1` | `1.532` | `1.467` | `1.045` | 11 min 47 s |
+| `2b` | 4 | `2 x 2` | `0.131` | `0.128` | `1.027` | 17 min 48 s |
+| `gw` | 4 | `4 x 4` | `1.548` | `1.471` | `1.053` | 5 min 41 s |
+| `tpp` | 4 | `1` | `1.352` | `1.294` | `1.045` | 10 min 06 s |
+| `tph` | 4 | `1` | `5.297` | `5.069` | `1.045` | 1 h 18 min 03 s |
+
+Every run ended with the exit code 0 and its four files. The largest
+drifts of the stage are those of `2b` (`N` at most `5.2e-4`, the energy
+per particle `1.7e-3`, with three orbitals), those of the ladders and of
+`gw` between `1e-7` and `4e-4`; `S^z` at `1e-15` everywhere. The estimate
+lies `1.7` to `7.1` percent above every measured peak, the direction of
+section 13 and the opposite of sections 4 and 11. For `gw`, `tpp` and
+`tph` the estimates of the runs are those of the table of section 8 of
+the theory document (computed by the unit test `l3`), digit for digit:
+that table is measured for the first time. The memory of `2b` is that
+of `hf` (no bosonic set under the lists), where the row of `2b` of that
+table counts the density part that the route built does not allocate.
+
+*The time.* `tph` with the lists solves a ladder on the pair basis of the
+particle-hole channel, where a pair of two orbitals enters in both
+orientations: `12 x 12` blocks for two orbitals, `30 x 30` for three,
+`56 x 56` for four, against `6`, `15` and `28` for `tpp`. The four-orbital
+atom is the limit of `tph` under the line of `7 GB` (`5.07 GB` measured,
+`5.30 GB` estimated), and it took 1 h 18 min, an upper bound: its last
+twenty-eight steps ran under the load of the test gates. The time of `2b`
+grows with the cube of the number of k points and with the square of
+`nt` (a step costs its index): `41 s` on `2 x 2` and 41 min on `4 x 4` k
+points at `100 / 100` for two orbitals, 5 and 18 min on `2 x 2` for
+three and four. The k grids it allows in practice are small; the
+factorized density part of the theory document (section 8) is the remedy
+if larger grids are needed (14.7, point 1). The threading over the k
+points was not measured under the lists.
+
+### 14.5 Deviations from the plan
+
+1. `2b` is the tuple contraction on three k points for the four groups
+   together (the density direct term and its exchange, `J^2`, `J'^2`, the
+   mixed pairs), the contraction of `sunset_step` of the cluster with its
+   three lines read from `G_{k_1}`, `G_{k_2}` and `G_{k_1 + k_2 - k}`.
+   The document (sections 8 and 10) plans the factorized density part
+   (two bubbles, in `n_k^2`) and the three-k-point kernels for the rest.
+   The route built is the shorter one and costs `n_k^3` (14.4).
+2. The vertex is the `BareVertex` of the cell and not a record
+   `KPointKanamori*`; the approximations are the existing types with an
+   optional vertex.
+3. The criterion of the lists is that of the model,
+   `Lattice::has_kanamori` (a non-zero coupling at some time or a listed
+   pair): lists at zero are inert and `toa` is admitted. A bond of value
+   zero counts for `has_v`; the asymmetry is a decision of mine (a zero
+   list changes no equation).
+4. The particle-hole basis of the lists counts a pair in both
+   orientations (twelve types for two orbitals), the faithful image of
+   the bonded `tph`; its cost is in 14.4.
+5. A cell of several sites with distinct basis positions is validated by
+   no case under the lists: the rings of the acceptance have one site per
+   cell, so the Hartree-Fock block was compared in the coincident gauge
+   alone (14.7).
+6. The energies have no acceptance of their own beyond the conservation
+   of K8: the potential energy is the Galitskii form of the whole
+   self-energy.
+7. In the alignment of the keys a stale sentence of `PLAN.md` C.2 was
+   corrected (the lattice `2b` was said to reject a bond `v`; it takes
+   it since the bonded lattice second Born), and `channels.md`, missing
+   from the list of `docs/theory/` of the README, was added.
+8. The scope of the owner for V24 names the cells of three and four
+   orbitals too (`2b` and `gw` at `100 / 100`, `tpp` and `tph` on the single
+   cell). K1 to K10 and the first measurements cover two orbitals alone;
+   the half of the scope was found on reading the entry of the plan again
+   during the documentation and closed by K11 and the rows of three and
+   four orbitals of 14.4, after the measurements of two orbitals.
+
+### 14.6 Mistakes and process lapses
+
+* Four batches were rolled back whole by the tool on an anchor of mine
+  typed from memory instead of copied from the read: the ladders of
+  `kpoint_pairs.rs` (the capital of `The rung per step record`), the keys
+  of `src/config/lattice.rs` (`zeeman =` dropped from the anchor),
+  `PLAN.md` (a sentence that occurs twice, no occurrence given) and the
+  module doc of `kpoint_kanamori.rs`; two more for the form of the
+  content (a closing brace too many in `kpoint_pairs.rs`, a batch mixing
+  a find-and-replace with a line range in `sunset.rs`).
+* The todo update was sent in the same block as the edits, before their
+  result: one of them described the rejected batch of `PLAN.md` as
+  landed and was corrected in the next update. Since then the edits and
+  the update are in separate turns.
+* The same todo update was sent twice in one turn four times, and twice
+  with two items in progress where the rule allows one.
+* Shell greps were used to list code about six times, against the rule
+  of the tools.
+* Two wrong line numbers in the batch of the acceptance file (the
+  return of `rings`, the call of `kanamori_ring`): the first build failed.
+* The bugs of mine the tests caught, in order: the lines between two
+  spins of `sunset_k_step` (K4 differed by `0.92` at `N = 1`: the
+  spin-off-diagonal elements read off the diagonal of a block); the
+  names of the blocks shadowed by the elements in the same kernel (the
+  compiler); the new checks of the configuration building the lattice,
+  so that two existing cases panicked in the model layer instead of
+  reporting the pulse axis (twice: my `has_kanamori` and then my
+  `has_v`); a needless `mut`, an `Option<Vec>` not unwrapped, a use
+  after a move, an entry of the complex rung compared with the float
+  zero, `DenseMat::len` read as the dimension, a `match` pattern that
+  bound instead of comparing, the key `approximation` written after the
+  table array of a drive (read as a key of the drive), and
+  `run.drift_sz` looked for in `summary.txt` (a line of the report on
+  stdout).
+* The time of `2b`: the first kernel visited every pair of tuples for
+  every element. Measured `4 min 45 s` on the base grid of sixteen k
+  points, `2 min 32 s` once the pairs of one spin are built once, the
+  outputs byte-identical. I then stated twice that the time grows with
+  the cube of the step count (ten hours, then five hours, for `4 x 4` k
+  points at `100 / 100`): wrong, a step costs its index, so the total
+  grows with its square; the run of the release grid was started on the
+  wrong estimate and stopped after 17 minutes.
+* The whole library was last run as a suite at `469 passed / 0 failed /
+  1 ignored` before the unit tests K7, `toa` and `flex` were added; the
+  gates of 14.8 cover them.
+* The cells of three and four orbitals of the scope of the owner were not
+  in the todo list of the stage: read at the kickoff, that half of the
+  scope was not carried into the plan of the work, and the gap was found
+  only on reading the entry of the plan again at the documentation
+  (14.5, item 8).
+* The todo update after the edit of K11 was sent in the same block as the
+  command that waits for the run of `2b` in the background, so it came
+  forty minutes after the edit.
+* The first batch of the measurements of three and four orbitals was
+  started with a wrong relative path of the binary (two levels instead of
+  three): five runs ended at once and were started again with the absolute
+  path. The estimates of that batch were first read from a dry run without
+  `--profile release` (the base grid) and then with the default thread
+  count (the per-thread buffers included); the estimates quoted in 14.4
+  are the lines of the runs themselves, one thread.
+* A wrong clock time in a todo list (a launch written as `02:47` where it
+  was `02:41`).
+* A line-range item of `docs/theory/kpoint-kanamori.md` replaced the line
+  above the one intended: I had printed the boundary and counted it
+  wrong. The sentence on the remedy of `2b` lost a line and `needed.`
+  stood twice. Caught by the read-back and repaired in two edits, the
+  first of which removed the wrong one of the two.
+
+### 14.7 Open points for the owner, and observations outside the stage
+
+1. *The cost of `2b`* (14.4): the tuple contraction costs `n_k^3`; the
+   factorized density part of the document is the remedy. A stage of its
+   own, or are the grids it allows enough?
+2. *The particle-hole basis of the lists*: twelve types for two orbitals,
+   `2.4 GB` and 18 min at `4 x 4`, `100 / 100`, against a quarter of it
+   for `tpp`. Folding the two orientations of a pair into one type, where
+   the symmetry of the Green's function allows it, was not done.
+3. *A cell of several sites with distinct basis positions under the
+   lists*: validated by no case. A case against the real-space cluster of
+   `2 n` sites would close it.
+4. *The estimator and `two_particle`*: the fourth contour is not counted
+   (14.2, finding 3); the fix changes the interface of the estimator.
+5. *Observations, none changed:* the binary panics on a closed stdout
+   (a `--dry-run` cut by `head`); a partial instance of a profile refuses
+   the multi-orbital list overrides of the lattice (`up = [1.2, 1.2]` in
+   a profile table: `site-orbital 1 out of range`), so they go into
+   separate files; `tph` with the lists does not converge in a region of
+   strong coupling (the bond image with `U = 2`, `V >= 0.6` near `mu = 1`
+   on `2 x 2` k points: the exit code 3 and `failure.txt` name the k
+   point, the established behaviour near a pole) and converges at
+   `U = 1`; `check_electronic` evaluates `has_v(spec)`, which builds the
+   lattice, before the report of an invalid pulse axis for `toa` and
+   `flex` (a panic of the model layer instead of a diagnostic; read in
+   the code, not run); the earlier open points of 11.8, 12.6 and 13.6
+   stay open.
+
+### 14.8 Gates and the state of the tree
+
+On `30455a7` plus the uncommitted V24, against KadanoffBaym `9ba596d`,
+whose tree is clean. `cargo fmt --check` clean after one diff in
+`tests/lattice_kanamori.rs` formatted (`cargo fmt` run alone behind a
+checkpoint); `cargo clippy --all-targets -- -D warnings`, `cargo doc
+--no-deps` and the scripts workspace (`cargo check --workspace`, `cargo
+clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all
+--check`) clean; the quick profile 919 passed / 0 failed / 35 ignored
+over 39 test binaries (ending at 04:09 of 2026-12-14), the release
+profile 919 / 0 / 35 (04:27), 936 case names in each with the difference
+0: `902 + 17`, seven library tests (`kanamori_lists_and_the_cell`,
+`kanamori_hartree_fock_is_the_formula_of_the_cluster`,
+`kanamori_rung_is_the_two_electron_vertex`, `kanamori_lists_are_read`,
+`lattice_kanamori_combinations_are_reported` and the two
+`rejects_a_lattice_with_the_kanamori_lists`) and the ten cases K1 to K6
+and K8 to K11 of `tests/lattice_kanamori.rs`; against the name lists of
+V20b, 17 added and none removed (the suffix `- should panic`
+normalized). The gates ran while the measurement of `tph` on the
+four-orbital atom was in its last steps, with at most six compile jobs.
+
+Working tree: 27 modified files and 2 new (`src/sigma/kpoint_kanamori.rs`,
+`tests/lattice_kanamori.rs`), nothing committed. `.omo/v24/` keeps the
+logs of every step, the gate logs, the name lists, the baseline and the
+inputs and outputs of the calibration.
+
+## 15. The combinations with GW and the ladders (V25)
+
+The stage of the plan's entry "V25" (the order of the owner, section 9):
+`[hubbard-holstein]` takes an electronic approximation `X` of `[lattice]`
+in place of the second Born. The theory is `docs/theory/migdal.md`,
+section 9 (and the three passages of sections 4 and 4.1 aligned with it);
+the contracts `docs/acceptance/v5-contracts.md`, section 7.
+
+### 15.1 What the stage delivers
+
+* Six approximation names more on `[hubbard-holstein]`, and for
+  `solver.base`: `gw+migdal`, `tpp+migdal`, `tph+migdal`, and each with
+  `+cross`. `Phi = Phi^X + Phi^M + Phi^{cross}`: the electronic
+  approximation of `[lattice]` with its Hartree-Fock block, the Migdal
+  part and, with `+cross`, the cross diagram of the order `U g^2`. The
+  phonon side stays at the Migdal level: the polarization is the bare
+  bubble of `G` (and the ring of the cross diagram), the screened
+  interaction of GW and the ladders enter no polarization.
+* The library: `KPointHubbardHolstein` holds an `Electronic` (the second
+  Born, GW, `tpp`, `tph`) behind `SelfEnergy`; `from_name` builds the
+  eight names, `parts` splits a name; `new` and `with_cross` keep their
+  signatures. The accessors `born` and `sigma_born` became `electronic`
+  and `sigma_electronic`. The order of the parts in an entry is unchanged:
+  the electronic part into its scratch and `h_eff`, the scratch added to
+  `Sigma`, the polarization of the cross diagram, the Migdal part with the
+  total polarization, the cross self-energy.
+* The configuration: the six names admitted; the folded bond of the
+  ladders (`tpp+migdal`, `tph+migdal`) refused for the approximation of
+  the table and for the base point (until V25 the phonon tables ran no
+  such check and the pair ladder asserted); a bond between two
+  site-orbitals refused for every name with `+cross`;
+  `double_occupancy_total` with a bond admitted for the names without
+  `+cross` (the channel through the electronic part) and refused with it.
+* The memory estimate: the six names; the Migdal part counts its two
+  buffers per chunk of the threads (one before: an underestimate of one
+  scalar contour per chunk since V23b, found by the Oracle round).
+* The conserving optical response covers the names (the probe rebuilds
+  the part by its name).
+
+### 15.2 The Oracle round and the kickoff check
+
+One round on the theory document, blocking problems only (R35 of the
+plan, seven items, all adopted after a check against the code):
+
+1. The stationarity was misstated: the total polarization is `- 2` times
+   the derivative of `Phi` with respect to `D`, which does not vanish;
+   what vanishes at the solution is the derivative of the 2PI action with
+   respect to `G`, `D` and the displacement (the two Dyson equations and
+   the equation of the displacement), which removes the chain through
+   `D [G]` from the self-energy.
+2. The bond refusals of the ladders must be validated for the table and
+   for the base point before anything is constructed (the phonon tables
+   passed no lattice to `check_electronic`).
+3. `double_occupancy_total`: the document promised a rule the
+   configuration did not implement (a bonded name with `+cross` would
+   have accepted the observable and written no rows).
+4. The Migdal limit of the acceptance needs `V = 0`: with a bond GW and
+   the ladders act at `U = 0`.
+5. The mixed term: the baseline is the non-zero constant of H11 for each
+   geometry, not "of the order of one" (the dimer's is `3.3e-2`).
+6. The quench of H13 cannot see `S^z` (spin-symmetric): a polarized
+   initial state and a direct assertion are needed.
+7. The memory: the Migdal part keeps its own cell-periodic copy on a
+   basis of several positions and two buffers per chunk, the estimate
+   counted one.
+
+The kickoff check: the cross diagram reads neither the electronic
+approximation nor its objects (the bare spin bubbles of `G`, the bare
+vertex and the phonon propagators of the Migdal part), and the three
+electronic approximations share the method surface the combination needs
+(the Hartree-Fock block added into `h_eff`, `sigma_at` of the same
+signature). With the on-site `U` alone the second-order exchange term
+vanishes (opposite spins), so the second Born, GW and the two ladders are
+all exact to the second order in `U`; with a bond the second Born and
+`tpp` carry the exchange term of the order `V^2` and `gw` and `tph` do
+not (R2 of the plan).
+
+### 15.3 The acceptance
+
+`tests/holstein.rs`, H27 to H30; `tests/cli.rs`,
+`hubbard_holstein_combinations`; the unit tests
+`every_combination_is_its_parts` (the two limits on a fixed free `G`, on
+`4 x 4` k points, for the six names), `the_names_split_into_their_parts`
+and `hubbard_holstein_combinations_are_reported`.
+
+| check | case | result |
+|---|---|---|
+| `U = 0`: the Migdal run; `g = 0`: the electronic approximation alone (the ring of four cells, a quench of `U` under `g = 0`), the six names | H27 | `G` and `Sigma` differ by `0.0` in both profiles (threshold `1e-13`) |
+| the outputs of `2b+migdal` and `2b+migdal+cross` before and after | eight inputs (the two examples on both grids, three bonded inputs, `double_occupancy_total` with a bond, the conserving optical response) | 35 data files byte-identical; `summary.txt` differs in `output.dir` and the `memory.*` lines alone |
+| the quench `U: 1 -> 2` at `g = 0.4`, the ring of four cells, the six names and the two of the second Born | H28 | release: `|dN|/N` at most `1.81e-5`, `|dE|/N` `5.76e-5` (`2b+migdal`: `9.0e-6`, `5.0e-5`); quick `1.19e-3`, `3.16e-3` |
+| the same quench from a polarized state (a Zeeman field of `0.3` switched off with the quench; `|S^z|` at the quench asserted above `1e-2`) | H28 | `|dS^z|/N` at most `1.16e-6` in release (`2b+migdal`: `6.6e-7`), `9.4e-5` in quick |
+| the mixed term: the four-corner difference of the density error against the exact diagonalization per `U g^2`, the atom and the dimer | H29 | without the cross diagram `1.570`, `1.567`, `1.532` on the atom and `3.3e-2` on the dimer for `gw`, `tpp`, `tph` (the second Born: `1.58`, `3.3e-2`); with it `3.6e-2`, `3.4e-2`, `6.6e-2` and `9.4e-3`, `1.03e-2`, `9.4e-3` (the second Born: `2.3e-2`, `9.8e-3`); the thresholds of H11, the atom's cross bound `0.2` |
+| one thread against four, the names with `+cross` | H30 | `G` and `Sigma` differ by `0.0` (threshold `1e-13`) |
+| the binary: the six names admitted (the dry run names each), three real runs, the folded bond of the ladders, the inter-orbital bond with `+cross`, an unknown name | `tests/cli.rs` | the exit codes 0 and 1 with the diagnostics |
+
+The thresholds are three times the measured values, rounded up, except
+the lower bounds of H29 (those of H11). The mixed term is the content of
+the cross diagram for every electronic approximation: the four share the
+Hartree-Fock term of the order `U`, so the leading coefficient is the
+same.
+
+### 15.4 The memory and the time
+
+The eight names on the lattice of `hubbard-holstein-2b-migdal` (one
+orbital, `4 x 4` k points), the release preset (`100 / 100`, order 4),
+one thread, the release binary, measured on 2026-12-14 from 06:03 (the
+estimate of each run's `summary.txt` against the peak resident set of
+`/usr/bin/time -v`):
+
+| name | estimate GB | peak GB | ratio | wall clock |
+|---|---|---|---|---|
+| `2b+migdal` | 0.0854 | 0.0816 | 1.046 | 10 s |
+| `gw+migdal` | 0.1494 | 0.1422 | 1.050 | 16 s |
+| `tpp+migdal` | 0.1174 | 0.1106 | 1.061 | 15 s |
+| `tph+migdal` | 0.1174 | 0.1107 | 1.060 | 14 s |
+| `2b+migdal+cross` | 0.1592 | 0.1501 | 1.061 | 14 s |
+| `gw+migdal+cross` | 0.2232 | 0.2109 | 1.058 | 21 s |
+| `tpp+migdal+cross` | 0.1912 | 0.1793 | 1.066 | 20 s |
+| `tph+migdal+cross` | 0.1912 | 0.1800 | 1.062 | 21 s |
+
+The drifts of the eight runs: `N` `7.5e-5` to `8.2e-5`, `E` `3.1e-4` to
+`3.3e-4`. The combination costs the objects of the electronic
+approximation plus five scalar sets per q point and the step records of
+the Migdal part: the plan's expectation that the bosonic sets of Migdal
+would confine the combinations to small k grids does not hold on a
+one-orbital lattice (after the cuts of V23 and V23b). A multi-orbital
+lattice under the combinations was not measured.
+
+### 15.5 Deviations from the plan
+
+* The theory landed in `docs/theory/migdal.md`, section 9, as planned;
+  the three status passages of sections 4 and 4.1 (V21-era: "refuses a
+  bond", "not implemented") were aligned in the same pass, a change of
+  documentation outside the deliverable: the new section states the bond
+  rules of every name, and the document contradicted itself.
+* The weak-coupling acceptance against `HolsteinModel` is the mixed term
+  of H11 for the three electronic approximations (the exact term of the
+  order `U g^2`), not a comparison of the coefficients of `U^2`: at
+  `V = 0` those are the exact ones for all four approximations and are
+  covered by the cases of V16 (c) of the lattice; with the cross diagram
+  the mixed term is the only order the exact diagonalization can
+  discriminate here.
+* The accessors `born` and `sigma_born` were renamed (`electronic`,
+  `sigma_electronic`): a change of the library interface, recorded in the
+  contracts.
+* The estimator counts the second buffer per chunk of the Migdal part
+  (found by the review; the estimates of every phonon name rise by one
+  scalar contour per chunk).
+
+### 15.6 Mistakes and process lapses
+
+* The polarized state of H28 was not polarized in the first version: I
+  had passed the Zeeman coupling as the fifth argument of `Lattice::new`,
+  which is the on-site energy; the drift of `S^z` of `1e-16` was that of
+  `S^z = 0`. The assertion of the review (a spin at the quench) caught
+  it before the threshold was frozen; the field goes through
+  `with_zeeman`.
+* H27 panicked on a mistake of the test (`strip_suffix("+cross")
+  .unwrap()` on a name without the suffix); the new config unit test
+  asked `double_occupancy_total` of `tpp+migdal` on the ring of two
+  sites with the nearest-neighbour bond, which the configuration rightly
+  refuses (the input moved to four sites); the cli case carried `#[test]`
+  twice (the insertion left the original attribute before the doc comment)
+  and ran as two tests racing for one scratch file; a loop variable
+  shadowed a closure of the same name in the config test. All four were
+  caught by the first run.
+* A reference input of the conserving response was wrong twice (the
+  window larger than the grid, then `t` outside the allowed range).
+* I did not stop on the panic of `two_particle` on the phonon tables
+  (15.7): it is outside the deliverable and blocks nothing.
+
+### 15.7 Open points for the owner, and observations outside the stage
+
+1. *`two_particle` on the phonon tables panics* (found by a reference
+   input of this stage, on the binary before any V25 change): for
+   `migdal`, `2b+migdal` and `2b+migdal+cross` the run ends with the exit
+   code 101 at `src/output/table.rs:72` (`row 0 has 8 cells, expected
+   6`): the rows of the phonon polarization carry `i` and `j`, the header
+   `# t quantity q omega re im` does not. Present since the commit
+   `a9e3adb` (v4, the `i j` columns of the electronic blocks); no test
+   covers the phonon polarization of `two_particle` (v2: "run by hand").
+   The fix is two lines and a regression case. Not changed.
+2. *The two-particle blocks of the electronic part are not exposed on the
+   phonon tables*: `two_particle` and `equal_time` give the phonon
+   polarization alone, as before; a channel key would be needed to expose
+   `chi` and `screened` of GW and of the ladders there.
+3. *Observations, none changed:* `equal_time` on the phonon tables was not
+   run (its parameters were not looked up); the earlier open points of
+   11.8, 12.6, 13.6 and 14.7 stay open.
+
+### 15.8 Gates and the state of the tree
+
+On `30455a7` plus the uncommitted V24 and V25, against KadanoffBaym
+`9ba596d`, whose tree is clean. `cargo fmt --check` clean after 21
+format differences in the five Rust files of the stage (`cargo fmt` run
+alone behind a checkpoint); `cargo clippy --all-targets -- -D warnings`
+clean at the first run, `cargo doc --no-deps` and the scripts workspace
+(`cargo check --workspace`, `cargo clippy --workspace --all-targets
+-- -D warnings`, `cargo fmt --all --check`) clean; the quick profile 927
+passed / 0 failed / 35 ignored over 39 test binaries (ending at 06:20 of
+2026-12-14), the release profile 927 / 0 / 35 (06:38), 944 case names in
+each with the difference 0: `919 + 8`, three library tests
+(`every_combination_is_its_parts`, `the_names_split_into_their_parts`,
+`hubbard_holstein_combinations_are_reported`; the library 475 = 472 +
+3), the cases H27 to H30 of `tests/holstein.rs` and
+`hubbard_holstein_combinations` of `tests/cli.rs`; against the name lists
+of V24, 8 added and none removed.
+
+Working tree: 33 modified files and 2 new (those of V24), nothing
+committed. `.omo/v25/` keeps the reference outputs of the eight inputs
+(`ref/`), the logs of every step, the gate logs, the name lists and the
+inputs and outputs of the calibration (`cal/`).
+
 ## Decisions for the owner
 
 The five points left to the owner after V23, with the two side items
@@ -2496,6 +3020,27 @@ lands (the plan, section 9, points 11 and 12, and its stage table):
    (`docs/theory/channels.md`, section 4), and is not implemented: with a
    bond the observable stays refused for that approximation alone
    (section 13.6). *Open:* whether it becomes a stage of its own.
+7. *The points left by V24 (section 14.7).* (a) The cost of `2b` under
+   the lists, in `n_k^3` (41 min on `4 x 4` k points at `100 / 100`): a
+   stage for the factorized density part, or are the grids it allows
+   enough? (b) The particle-hole basis of the lists in both orientations
+   of a pair (`2.4 GB` and 18 min at `4 x 4`, `100 / 100`, a quarter of
+   it for `tpp`; `5.07 GB` and 1 h 18 min on the four-orbital atom):
+   fold the orientations into one type? (c) A cell of several sites with
+   distinct basis positions under the lists, validated by no case: a case
+   against the real-space cluster? (d) The estimator and `two_particle`
+   (the fourth contour not counted, a lack before V24). *Open:* the four;
+   none blocks the stages that follow.
+
+8. *The points left by V25 (section 15.7).* (a) `two_particle` on the
+   phonon tables panics since the commit `a9e3adb` (the rows carry `i`
+   and `j` that the header of the phonon polarization lacks; `migdal`,
+   `2b+migdal` and `2b+migdal+cross`, the exit code 101): a fix in a
+   stage of its own (two lines and a regression case), or left? (b) The
+   two-particle blocks of the electronic part are not exposed on the
+   phonon tables (`two_particle` gives the phonon polarization alone):
+   expose them, with a channel key? Both are outside the deliverable of
+   V25 and block nothing.
 
 The optional measurement of GW on `8 x 8` k points at `400 / 400` (the
 estimate `9.26 GB` after V23) is *not run*: the README keeps the

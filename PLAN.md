@@ -27,10 +27,10 @@ Feynman 是一个独立的 Rust 库，做非平衡多体微扰论计算：在 Ka
 | 晶格结构 | 任意维度、任意 Bravais 格子加基矢、均匀 k 网格 |
 | 多带 | 轨道与自旋并入同一个方阵指标，含 k 分辨的多能带 `h_k(t)`；不做 SU(2) 约化，两个自旋通道都显式求解。k 空间的存储按自旋块结构选择：哈密顿量、驱动与顶角都没有自旋翻转项时，每个 k 点按自旋通道各存一套块（单带是标量块，多轨道是每个通道一个 `n_orb × n_orb` 块），上下自旋不等但仍对角时也走这条路；出现自旋翻转项时才用稠密自旋块。自旋块布局按表示固定：团簇稠密、晶格按自旋分块；自旋翻转项不在范围内（v4 的 V2f，2026-12-07） |
 | 团簇规模 | 实空间团簇总轨道数（含自旋）不超过 24，边界测试在 P2（接受 24，拒绝 26）。这只是模型输入的上限；每种近似另有可跑上限，由 P5–P12 逐阶段实测后列在 6.4 节 |
-| 相互作用 | 在位 `U`；非局域密度-密度 `V_ij`；标准 Kanamori（`U`、`J`，`U' = U − 2J`）。v4 的 V8d 起，同一 site 的一对轨道可由 `[kanamori]` 的 `up_pair`、`j_pair` 指定专属的 `U'` 与 `J`，未列出的对取两个轨道的平均 |
-| 近似 | Hartree-Fock、二阶 Born、GW、T 矩阵 pp、T 矩阵 ph、Migdal；FLEX 与三阶近似 TOA（v2 起团簇，v3 起晶格与 Kanamori 顶点）；Kanamori 的 `tph-full`（v4 的 V10a）；多轨道的 FLEX 与 TOA，只含轨道内的 `U`（v4 的 V10b） |
+| 相互作用 | 在位 `U`；非局域密度-密度 `V_ij`；标准 Kanamori（`U`、`J`，`U' = U − 2J`）。v4 的 V8d 起，同一 site 的一对轨道可由 `[kanamori]` 的 `up_pair`、`j_pair` 指定专属的 `U'` 与 `J`，未列出的对取两个轨道的平均；v5 的 V24 起 `[lattice]` 也接受 Kanamori 列表 `up`、`j`、`jp` 及其按对列表，动量空间里每个 k 点上的相互作用是同一 site 的 Kanamori 顶点（`docs/theory/kpoint-kanamori.md`） |
+| 近似 | Hartree-Fock、二阶 Born、GW、T 矩阵 pp、T 矩阵 ph、Migdal；FLEX 与三阶近似 TOA（v2 起团簇，v3 起晶格与 Kanamori 顶点）；Kanamori 的 `tph-full`（v4 的 V10a）；多轨道的 FLEX 与 TOA，只含轨道内的 `U`（v4 的 V10b）；带 Kanamori 列表的晶格：`hf`、`2b`、`gw`、`tph`、`tpp`（v5 的 V24） |
 | 求解模式 | 自洽与 one-shot。one-shot 以无相互作用 `G0` 为基点，Matsubara 部分也一次性；v4 的 V7 起基点可以取模型表里另一个近似的自洽解（`[solver] base`） |
-| Holstein | k/q 分辨的晶格自洽 Migdal；Hubbard-Holstein（2B 加 Migdal 相加；v3 起另有 `2b+migdal+cross`，加上 `U g^2` 阶的交叉图；v5 的 V21b 起交叉图带交换图与极化的顶点修正，接受 site-orbital 到自身的键 `v`）；`g(q)` 与声子色散 `Ω_q`；声子频率可驱动（v4 的 V8a） |
+| Holstein | k/q 分辨的晶格自洽 Migdal；Hubbard-Holstein（2B 加 Migdal 相加；v3 起另有 `2b+migdal+cross`，加上 `U g^2` 阶的交叉图；v5 的 V21b 起交叉图带交换图与极化的顶点修正，接受 site-orbital 到自身的键 `v`）；v5 的 V25 起另有 `gw+migdal`、`tpp+migdal`、`tph+migdal` 及各自的 `+cross`，电子部分换成 GW 或梯子，声子一侧停在 Migdal 水平（`docs/theory/migdal.md` 第 9 节）；`g(q)` 与声子色散 `Ω_q`；声子频率可驱动（v4 的 V8a） |
 | 驱动 | `h(t)`、`U(t)`、`g(t)` 的淬火与斜坡；电场（Peierls 代入）；`μ(t)`。v3 起有 `pulse` 与 `periodic` 两种包络，v4 的 V8b 起有按时间表采样的 `table`；v4 的 V8a 起声子频率 `Ω_q(t)` 可驱动；v4 的 V8c 起光场可指定笛卡尔方向与采样表，带键矢量的团簇跃迁同样有 Peierls 相位；v4 的 V9 起 Zeeman 场（键 `zeeman`，可驱动）进入单粒子哈密顿量，各近似自旋分辨 |
 | 电场约定 | `A(t)` 只进色散，相互作用顶角按动量守恒近似 |
 | 初态 | 热平衡（Matsubara 轴） |
@@ -50,7 +50,7 @@ Feynman 是一个独立的 Rust 库，做非平衡多体微扰论计算：在 Ka
 - 自动费曼图生成。
 - checkpoint 与断点续算；后处理或绘图脚本。
 - 矩形（非方阵）分量。
-- v4 确认维持范围外的条目见第 10 节：杂质/库模型、复跳跃/SOC、多轨道晶格的 `U'/J`、Hubbard-Holstein 扩展、声子顶角修正、声子与 GW/梯子组合、ED 扩展、带 `V` 的 k 空间 2B 交换项降阶、Kanamori FLEX 的独立密度道。
+- v4 确认维持范围外的条目见第 10 节：杂质/库模型、复跳跃/SOC、多轨道晶格的 `U'/J`（v5 的 V24 起在动量空间交付 `hf`、`2b`、`gw`、`tph`、`tpp`，见 `docs/theory/kpoint-kanamori.md`）、Hubbard-Holstein 扩展、声子顶角修正、声子与 GW/梯子组合、ED 扩展、带 `V` 的 k 空间 2B 交换项降阶、Kanamori FLEX 的独立密度道。
 
 ### 2.3 目标规模
 
@@ -595,7 +595,7 @@ jp_pair = [{ a = 0, b = 1, jp = 0.25 }]   # 可选，表数组 { a, b, jp }：�
 
 ```toml
 [lattice]
-approximation = "hf"                          # 可选：hf | 2b | gw | tpp | tph | toa | flex；缺省 hf（P15）；toa 与 flex 只取在位 U（v3），v4 的 V10b 起也接受每个 site 多个轨道
+approximation = "hf"                          # 可选：hf | 2b | gw | tpp | tph | toa | flex；缺省 hf（P15）；toa 与 flex 只取在位 U（v3），v4 的 V10b 起也接受每个 site 多个轨道；带 Kanamori 列表 `up`、`j`、`jp` 时 hf、2b、gw、tpp、tph 可用，toa 与 flex 拒绝（v5 的 V24）
 nk = [4]                                    # 可选，整数数组，每个轴一个 >= 1 的 k 点数；缺省 [1]
 lattice = [[1.0]]                           # 可选，方阵，每行一个格矢；缺省单位阵
 basis = [[0.0], [0.5]]                      # 可选，每行一个基矢位置；缺省一个位于原点的格点
@@ -606,6 +606,12 @@ u = [2.0, 2.0]                              # 可选，每个 site-orbital 一�
 v = [{ oi = 0, oj = 0, r = [1], v = 0.5 }]  # 可选，行内表数组 { oi, oj, r, v }
 mu = 0.0                                    # 可选，浮点；缺省 0
 zeeman = 0.0                                # 可选，一个常数或每个 site-orbital 一个浮点的 Zeeman 场；缺省 0（v4 的 V9）
+up = [1.2, 1.2]                            # 可选，每个 site-orbital 一个浮点的 Kanamori U'；缺省全 0（v5 的 V24）
+j = [0.3, 0.3]                             # 可选，每个 site-orbital 一个浮点的自旋翻转 J；缺省全 0（v5 的 V24）
+jp = [0.3, 0.3]                            # 可选，每个 site-orbital 一个浮点的对跃迁 J'；缺省等于 j（v5 的 V24）
+up_pair = [{ a = 0, b = 1, up = 1.0 }]     # 可选，表数组，同一 site 的一对 site-orbital a < b 专属的 U'，规则同 [kanamori]（v5 的 V24）
+j_pair = [{ a = 0, b = 1, j = 0.25 }]      # 可选，同上，专属的 J（v5 的 V24）
+jp_pair = [{ a = 0, b = 1, jp = 0.25 }]    # 可选，同上，专属的 J'（v5 的 V24）
 
 [lattice.field]                             # 可选，Peierls 脉冲 E(t) = e0 exp(-((t - t0)/width)^2) sin(omega (t - t0))，A(t) = -inf E
 e0 = 1.0                                    # 必填，浮点
@@ -616,16 +622,16 @@ axis = [0.0, 1.0]                           # 可选，场的笛卡尔方向，�
 table = [{ t = 0.0, e = 0.0 }, { t = 0.5, e = 1.0 }]  # 可选，E(t) 的采样 (t, e)，时间严格递增，线性插值、区间外为 0；给出时上面四个键不需要（v4 的 V8c）
 
 [[lattice.drive]]                           # 可选，表数组，每个驱动一个表
-target = "u.0"                              # 必填：onsite.i | hopping.k | u.i | v.k | zeeman | zeeman.i | mu（zeeman 作用于每个 site-orbital，zeeman.i 需要列表；v4 的 V9）
+target = "u.0"                              # 必填：onsite.i | hopping.k | u.i | v.k | zeeman | zeeman.i | mu | up.i | j.i | jp.i（zeeman 作用于每个 site-orbital，zeeman.i 需要列表；v4 的 V9；up.i、j.i、jp.i 驱动 Kanamori 列表，v5 的 V24）
 v1 = 2.0                                    # 必填，浮点，驱动后的值
 t0 = 0.0                                    # 必填，浮点，驱动起点
 t1 = 0.5                                    # 斜坡必填；step 不允许
 shape = "linear"                            # 可选：step（缺省）| linear | sin2 | pulse | periodic（v3）| table（v4 的 V8b，另给 table = [s0, s1, ...]）
 ```
 
-k 网格是均匀网格，`k = Σ_i m_i b_i / N_i`（`m_i = 0..N_i − 1`，Γ 在索引 0，`m_i ≥ N_i / 2` 的点代表负动量），每个轴 `nk` 个点，权重 `1 / N_k`（`N_k` 为 k 点总数），`k ± q` 的多指标按 `N_i` 取模折叠回网格；`nk` 的维数决定 `lattice`、`basis`、`r` 的维数，`lattice` 必须非奇异。site-orbital 指标为 `site * orbitals + orbital`；`hopping.k`、`v.k` 按文件顺序计数；反向跃迁与反向键是厄米共轭，不列出；`(oi, oj, r = 0)` 的自相互作用不允许，在位相互作用写在 `u`。`onsite`、`u`、`zeeman` 的长度与键的指标范围在同一张表内对照 `sites * orbitals` 校验；行内表里不允许混入其它键。k 空间的二阶 Born 只取在位 `U`，带 `v` 的晶格由该近似拒绝；`flex` 与 `toa` 同样只取在位 `U`（v3）。
+k 网格是均匀网格，`k = Σ_i m_i b_i / N_i`（`m_i = 0..N_i − 1`，Γ 在索引 0，`m_i ≥ N_i / 2` 的点代表负动量），每个轴 `nk` 个点，权重 `1 / N_k`（`N_k` 为 k 点总数），`k ± q` 的多指标按 `N_i` 取模折叠回网格；`nk` 的维数决定 `lattice`、`basis`、`r` 的维数，`lattice` 必须非奇异。site-orbital 指标为 `site * orbitals + orbital`；`hopping.k`、`v.k` 按文件顺序计数；反向跃迁与反向键是厄米共轭，不列出；`(oi, oj, r = 0)` 的自相互作用不允许，在位相互作用写在 `u`。`onsite`、`u`、`zeeman` 的长度与键的指标范围在同一张表内对照 `sites * orbitals` 校验；行内表里不允许混入其它键。`hf`、`2b`、`gw`、`tpp`、`tph` 都接受键 `v`（梯子走对基，`docs/theory/kpoint_ladder.md` 第 6 节）；`flex` 与 `toa` 只取在位 `U`，带键 `v` 或带 Kanamori 列表时拒绝（v3；列表为 v5 的 V24），诊断指向 `v` 或 `up` 所在行。Kanamori 列表 `up`、`j`、`jp` 的长度同样对照 `sites * orbitals` 校验；列表全为零时晶格按密度-密度处理；列表不与键 `v` 同用，声子表也不接受列表；带列表时 `double_occupancy_total` 拒绝，且一个胞的自旋轨道数不得超过 24（胞的相互作用按团簇构造）。带列表时每个 k 点上的相互作用是同一 site 的 Kanamori 顶点（`docs/theory/kpoint-kanamori.md`）：`tpp` 以完整顶点为横格，`gw` 与 `tph` 屏蔽其密度部分。
 
-`[holstein]` 与 `[hubbard-holstein]` 表（P12 登记；`holstein`、`hubbard-holstein` 两个子命令的模型表，键相同：`[lattice]` 的全部键另加下面两个声子键，驱动目标另加 `g`、`g.i`、`omega`、`omega.i`（频率的驱动为 v4 的 V8a）；`[lattice]` 不接受这两个声子键和这四个驱动目标。约定见 `docs/theory/migdal.md`；每个键都可选，空表等价于 `g = 0`、`omega = 1` 的单个自由格点，所以 C.5 的最小输入仍有效）：
+`[holstein]` 与 `[hubbard-holstein]` 表（P12 登记；`holstein`、`hubbard-holstein` 两个子命令的模型表，键相同：`[lattice]` 的全部键另加下面两个声子键，驱动目标另加 `g`、`g.i`、`omega`、`omega.i`（频率的驱动为 v4 的 V8a）；`[lattice]` 不接受这两个声子键和这四个驱动目标；Kanamori 列表 `up`、`j`、`jp` 及其按对列表与驱动目标 `up.i`、`j.i`、`jp.i` 则只有 `[lattice]` 接受，声子表拒绝列表（v5 的 V24）。约定见 `docs/theory/migdal.md`；每个键都可选，空表等价于 `g = 0`、`omega = 1` 的单个自由格点，所以 C.5 的最小输入仍有效）：
 
 ```toml
 [holstein]

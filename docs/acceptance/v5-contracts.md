@@ -387,3 +387,148 @@ is `docs/theory/channels.md`; the measured values and the gates are in
   at fixed `G` through the Luttinger-Ward functional; the unit tests
   `sigma::ladder::tests::tagged_screening_is_linear` and
   `sigma::born2::tests::the_channel_of_a_zero_bond_is_the_potential_energy`.
+
+## 6. The Kanamori lists of the lattice (V24)
+
+This amends `docs/acceptance/v4-contracts.md`, sections 2 and 9.2 (the
+keys and the approximation names of `[lattice]`), and sections 3 and 4
+above (the refusals). The theory is `docs/theory/kpoint-kanamori.md`
+(sections 1 to 11, and section 12 for the implementation as built); the
+measured values and the gates are in `docs/acceptance/v5-index.md`,
+section 14.
+
+* `[lattice]` takes the Kanamori lists of a site with several orbitals:
+  `up`, `j` and `jp`, one float per site-orbital of the cell (`jp`
+  defaulting to `j`), the table arrays `up_pair = [{ a, b, up }]`,
+  `j_pair = [{ a, b, j }]` and `jp_pair = [{ a, b, jp }]` for two
+  site-orbitals `a < b` of one site (the rules of `[kanamori]`,
+  `docs/theory/kanamori.md`, section 1), and the drive targets `up.i`,
+  `j.i` and `jp.i`. The lengths of `up`, `j` and `jp` are checked against
+  `sites * orbitals` like those of `u`; the pairs are checked like those
+  of `[kanamori]`.
+* The approximations `hf`, `2b`, `gw`, `tpp` and `tph` take the lists: each
+  equals its Kanamori cluster approximation component by component on the
+  rings of one to three cells (`tests/lattice_kanamori.rs`, K1 to K4); at
+  `J = J' = 0` the lists are the inter-orbital bond `v = U' / 2` (K5).
+  `hf` under the lists is the Hartree-Fock block of the whole vertex.
+* A lattice whose lists are all zero (no `U'`, `J` or `J'` non-zero at any
+  time, the value after a drive counting, and no listed pair) is
+  density-density: `Lattice::has_kanamori` is false, every approximation
+  runs as without the lists, and `toa` and `flex` are admitted.
+* Refused at the configuration layer (the exit code 1), each at the line
+  of its key when the file has the key:
+  - `toa` and `flex` under the lists, at `lattice.up`: `approximation
+    "toa" takes the on-site U alone: the lattice has Kanamori lists (hf,
+    gw, 2b, tpp and tph take them)`. The constructors `KPointToa::new`
+    and `KPointFlex::new` assert the same for the library API (the lists
+    would be ignored).
+  - the lists together with a bond `v`, at `lattice.v`: `the Kanamori
+    lists of the lattice take no non-local V bond: the vertex of the cell
+    is the on-site Kanamori vertex`.
+  - the lists on `[holstein]` and `[hubbard-holstein]`, at
+    `<table>.up`: `the phonon tables take no Kanamori lists: the lattice
+    table takes them (hf, 2b, gw, tpp and tph)`. The drive targets `up.i`,
+    `j.i` and `jp.i` are accepted by `[lattice]` alone; on a phonon table
+    the target itself is reported.
+  - `double_occupancy_total` under the lists, at `observables.list.<n>`:
+    `not available with the Kanamori lists of the lattice: the channel of
+    the interaction energy is not resolved under them (docs/theory/
+    channels.md, section 4)`.
+  - a cell with the lists of more than `MAX_SPIN_ORBITALS` (`24`)
+    spin-orbitals, at `lattice.basis` (at `lattice.orbitals` for one
+    site): `expected at most 24 spin-orbitals in a cell under the Kanamori
+    lists (2 x sites x orbitals), found <n>`. The vertex of the cell is
+    built as a cluster (`Lattice::cell`).
+* The checks read `LatticeSpec::has_kanamori`, the criterion of the model
+  without building the lattice, so that the configuration reports an
+  invalid pulse axis before the model would panic on it.
+* The memory estimate: `tpp` and `tph` count the pair basis of the lists
+  through `n_types`, the rule of the types shared with the constructors
+  (the on-site pairs, the bonds and the pairs of two site-orbitals of one
+  site, a pair in both orientations in the particle-hole channel); `2b`
+  the cell-periodic copy alone (its tuple contraction keeps no bosonic
+  set); `hf` and `gw` as before. Measured in `v5-index.md`, section 14.4.
+* The acceptance: `tests/lattice_kanamori.rs`, K1 to K10; the unit tests
+  `model::lattice::tests::kanamori_lists_and_the_cell`,
+  `sigma::kpoint_hf::tests::kanamori_hartree_fock_is_the_formula_of_the_cluster`,
+  `sigma::kpoint_pairs::tests::kanamori_rung_is_the_two_electron_vertex`,
+  `config::lattice::tests::kanamori_lists_are_read`,
+  `config::typed::tests::lattice_kanamori_combinations_are_reported`,
+  `sigma::kpoint_toa::tests::rejects_a_lattice_with_the_kanamori_lists`
+  and
+  `sigma::kpoint_flex::tests::rejects_a_lattice_with_the_kanamori_lists`.
+
+## 7. The combinations with GW and the ladders (V25)
+
+This amends `docs/acceptance/v4-contracts.md`, section 2 (the
+approximation names of `[hubbard-holstein]`), and section 3.2 above (the
+bonds of the table). The theory is `docs/theory/migdal.md`, section 9;
+the measured values and the gates are in `docs/acceptance/v5-index.md`,
+section 15.
+
+* `[hubbard-holstein]` takes six approximation names more:
+  `gw+migdal`, `tpp+migdal`, `tph+migdal`, and each with `+cross`: an
+  electronic approximation of `[lattice]` (GW, the particle-particle
+  ladder, the particle-hole ladder) in place of the second Born, with the
+  Migdal part and, for the names with `+cross`, the cross diagram of the
+  order `U g^2`. The names are admitted for `solver.base` in the one-shot
+  mode as well; the default stays `2b+migdal`. `Phi = Phi^X + Phi^M +
+  Phi^{cross}`: the phonon side is that of `migdal`, the screened
+  interaction of GW and the ladders enter no polarization.
+* `2b+migdal` and `2b+migdal+cross` are unchanged in their files (the
+  outputs of eight inputs byte-identical before and after); the lines
+  `memory.*` of `summary.txt` move by the second buffer per chunk of the
+  Migdal part.
+* Bonds: `gw+migdal`, `tpp+migdal` and `tph+migdal` take every bond their
+  electronic approximation takes; `tpp+migdal` and `tph+migdal` (with or
+  without `+cross`) refuse the nearest-neighbour bond of a ring of two
+  sites, like `tpp` and `tph`; every name with `+cross` takes a bond of a
+  site-orbital to itself alone (section 4.2 of the theory document).
+* Refused at the configuration layer (the exit code 1), for the
+  approximation of the table and for `solver.base` alike (the diagnostic of
+  the base point names `solver.base`):
+  - an unknown name, at `hubbard-holstein.approximation`: `expected one of
+    2b+migdal, 2b+migdal+cross, gw+migdal, gw+migdal+cross, tpp+migdal,
+    tpp+migdal+cross, tph+migdal, tph+migdal+cross, found "<name>"`.
+  - `tpp+migdal` and `tph+migdal` with the folded bond, at
+    `hubbard-holstein.v`: `approximation "tpp" takes no bond between a
+    site-orbital and itself whose cell vector and its reverse join the same
+    two cells: the ring of two sites has no pair basis (hf, gw and 2b take
+    it)` (the message names the electronic approximation; until V25 the
+    phonon tables did not run this check and the pair ladder asserted).
+  - a bond between two site-orbitals with `+cross`, at
+    `hubbard-holstein.v`: `approximation "<name>" takes a bond of a
+    site-orbital to itself alone: the bond of the site-orbitals <a> and <b>
+    joins two site-orbitals (<X>+migdal takes it)`.
+  - `double_occupancy_total` with a bond and `+cross`, at
+    `observables.list.<n>`: `not available with a non-local V term for
+    <name>: the Hubbard channel of the cross diagram is not resolved
+    (docs/theory/channels.md, section 4)`. Without `+cross` the observable
+    is admitted with a bond for every name: the channel is resolved
+    through the electronic part.
+* The library: `KPointHubbardHolstein::from_name(name, model, nt, hstep)`
+  builds any of the eight names (`None` for any other), `parts(name)`
+  splits a name into its electronic approximation and its cross flag, and
+  `new` and `with_cross` keep building the two names of the second Born.
+  The electronic part is the enum `Electronic` (the second Born, GW and the
+  two ladders behind `SelfEnergy`, with `sigma_at` for the Hartree-Fock
+  block); the accessors `born` and `sigma_born` became `electronic` and
+  `sigma_electronic`. The conserving optical response covers the names (the
+  probe rebuilds the part by its name through `Part::new`).
+* The memory estimate: the six names count the objects of `migdal`, those
+  of the electronic approximation on `[lattice]` and one set (two with
+  `+cross`, the cross self-energy), the objects of the cross diagram for
+  the names with `+cross` and its exchange objects with a bond; the Migdal
+  part counts two buffers per chunk of the threads since V25 (its screened
+  propagator and the scratch of its correlation terms), one before: the
+  estimates of the phonon tables rise by one scalar contour per chunk.
+* Not exposed: the two-particle blocks of the electronic part on the
+  phonon tables (`two_particle` and `equal_time` give the phonon
+  polarization alone, as before).
+* The acceptance: `tests/holstein.rs`, H27 to H30;
+  `tests/cli.rs`, `hubbard_holstein_combinations`; the unit tests
+  `sigma::hubbard_holstein::tests::every_combination_is_its_parts` and
+  `sigma::hubbard_holstein::tests::the_names_split_into_their_parts`,
+  `config::typed::tests::hubbard_holstein_combinations_are_reported`, and
+  the rows of
+  `run::memory::tests::l1_lattice_objects_match_the_constructors`.

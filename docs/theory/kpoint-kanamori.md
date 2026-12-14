@@ -9,8 +9,11 @@
 
 *Stage*: V22 of `.omo/plans/feynman-v5-robustness-and-fills.md`, a
 documentation stage: no physics code was written. *Scope decided by the
-owner*: the first phase of V24 covers `2b`, `gw` and `tph` alone. This
-document amends `kpoint_ladder.md` (section 6) and `lattice.md`
+owner*: the first phase of V24 covers `2b`, `gw` and `tph`, and since the
+decision of 2026-12-11 `hf` and `tpp` (section 11). *V24 (2026-12-14)*
+delivered the five approximations; section 12 records the implementation
+as built, its deviations from the plan of section 10 and the measurements.
+This document amends `kpoint_ladder.md` (section 6) and `lattice.md`
 (sections 4 to 6); the real-space reference is `kanamori.md`. The
 acceptance route and the scope recommendation are sections 9 and 10.
 
@@ -100,7 +103,8 @@ orbitals per site the types are the same as those of the route of
   for equal spins;
 * the particle-particle channel: the on-site pairs `(m, m; up, down)`,
   of rung `U_m`, and the pairs `(m, m'; s, t)` for every pair of spins,
-  of the same rung.
+  of the same rung. Under the Kanamori lists the rung of this ladder is
+  the matrix of section 11; the diagonal one is its limit `J = J' = 0`.
 
 The counts are those the constructor gives for the bonds of the route of
 `J = 0` (`sigma::n_types`, pinned by `run::memory::tests::l3_on_site_inter_orbital_bonds_table`):
@@ -397,21 +401,22 @@ the atom. The time decides the k grids of `2b` in practice (the kernels
 on three k points).
 
 *What V24 adds* (the plan: `[lattice]` takes the Kanamori lists for
-`2b`, `gw` and `tph`; the types `KPointKanamori*` and the dispatch
-table):
+`2b`, `gw` and `tph`, and since the decision of the owner of 2026-12-11
+for `hf` and `tpp`; the types `KPointKanamori*` and the dispatch table):
 
 * the vertex record of the Kanamori lists of the lattice, k-independent
   and per step, built like `BareVertex` for one site: `U`, `U'`, `J`,
   and `J'` with its keys `jp` and `jp_pair` since V21 (the default
   `J' = J` as on the cluster), every pair average or listed value;
-* the Hartree-Fock block of the whole vertex, shared by the three
-  approximations: from the cell density matrices
-  `rho_{sigma} = sum_k w_k rho_{k sigma}` (`Core::densities`), the same
-  block at every k point, as `BareVertex::hartree_fock` builds it on
-  the cluster: the Hartree term of `D`, the equal-spin Fock terms
-  `- D^{sigma sigma}_{m m'} rho_{(m' sigma)(m sigma)}` (a convolution
-  with a k-independent vertex, which is the local density matrix), and
-  the elements `J' rho_{(m' bar{sigma})(m bar{sigma})} + J rho_{(m bar{sigma})(m' bar{sigma})}`
+* the Hartree-Fock block of the whole vertex, shared by the
+  approximations: the contraction `BareVertex::hartree_fock` of the
+  vertex with the cell density matrix in the cell-periodic gauge,
+  `rho_{sigma} = sum_k w_k rho_{k sigma}`, the same block at every k
+  point before the phases of the gauge: the Hartree term of `D`, the
+  equal-spin Fock terms `- D^{sigma sigma}_{m m'} rho_{(m sigma)(m' sigma)}`,
+  the density and the self-energy in the same orientation (the
+  transposed density stood here before R34 of the plan), and the
+  elements `J' rho_{(m' bar{sigma})(m bar{sigma})} + J rho_{(m bar{sigma})(m' bar{sigma})}`
   of `kanamori.md`, section 3; the elements between opposite spins are
   zero (section 1);
 * `2b`: the direct term and the exchange `E` of the density part, the
@@ -419,6 +424,9 @@ table):
   mixed pairs on three k points;
 * `gw`: the stacked vertex of section 5;
 * `tph`: the types and rungs of section 3;
+* `tpp`: the types and the rung matrix of section 11;
+* `hf`: the Hartree-Fock block alone, an approximation name of the
+  lattice;
 * the energies: `E_HF` with the Kanamori Fock terms and the Galitskii
   terms of each two-time self-energy (`kanamori.md`, section 4);
 * the rows of the estimator for the three approximations: those of the
@@ -437,11 +445,309 @@ table):
    `jp` the acceptance cannot set `J'` apart from `J` (cases K3b and
    C2, the route of `J = J' = 0`).
 
+Decided by the owner on 2026-12-11: `hf` is an approximation name,
+`tpp` is in the first phase (section 11), the keys are `up`, `j` and
+`jp` with their listed pairs.
+
 *Status*: written on 2026-12-11 for V22; revised after the Oracle round
 of the stage (seven findings, all adopted: the review log R23 to R29 in
 section 8 of the plan, the record in `docs/acceptance/v5-index.md`,
 section 8) and after V23 of the v5 plan (the memory table and the scope
 table recomputed, sections 8 and 10) and after V23b of the v5 plan (the
 same two tables, on the objects of the cuts). The scope of V24 is the
-decision
-of the owner.
+decision of the owner; V24 was executed on 2026-12-14 (section 12).
+
+## 11. TPP: the ladder with the whole vertex as its rung (V24)
+
+Written on 2026-12-13 before the implementation, by the entry of V24 in
+the plan: the equations of the particle-particle channel on the pair
+basis, their relation to `KanamoriTPP` of the cluster, and the memory.
+It corrects section 3, whose particle-particle bullet gives the types
+and the rung of the route of `J = 0` alone.
+
+*The rung is not diagonal.* On the cluster `KanamoriTPP` takes the whole
+antisymmetrized vertex as its rung (`kanamori.md`, section 6;
+`src/sigma/pairs.rs`, `rung_pp`: `v_{[a b], [c d]} = \bar v_{a b, c d}`
+over the tuples with `a <= b` and `c <= d`), while `KanamoriGW` and
+`KanamoriTPH` take the density part alone (`density_vertex`, `rung_ph`).
+The spin flip joins two pair states and the pair hopping two others,
+
+```math
+( m up, m' down ) <-> ( m down, m' up )   by   - J_{m m'},
+( m up, m down ) <-> ( m' up, m' down )   by   + J'_{m m'},
+```
+
+so in the particle-particle channel they are elements of the rung
+between two types, not terms outside the ladder. The momentum-space
+`tpp` keeps the rule of the cluster: the ladder is the one of
+`kpoint_ladder.md`, section 6.3, with a rung that is a matrix over the
+types. In `gw` and `tph` the two terms stay out of the ladder and act
+through the Hartree-Fock block alone, as on the cluster (sections 5, 6
+and 10).
+
+*The types.* Per site, the unordered pairs of its spin-orbitals with the
+cell vector zero: `(m, m; up, down)` for every orbital `m` of the site,
+and `(m, m'; s, t)` for `m < m'` and the four pairs of spins. They are
+the types the route of `J = 0` builds from the bonds `v = U' / 2`
+between every two orbitals of the cell, in another order. A cell of
+`n_{orb}` orbitals and one site has
+
+```math
+m_{p p} = C (2 n_{orb}, 2) = n_{orb} (2 n_{orb} - 1)
+```
+
+types, `6`, `15` and `28` for two, three and four orbitals, and a cell
+of several sites the sum over its sites.
+
+*The rung.* One `m_{p p} x m_{p p}` block per step record, the steps
+`0..=nt` then the initial values, symmetric, with the couplings of the
+record, the averages of the two orbitals or the values of a listed pair
+(section 1):
+
+```math
+V_{[m m], [m m]} = U_m,
+V_{(m m' s t), (m m' s t)} = U'_{m m'} - J_{m m'} delta_{s t},
+V_{(m m' up down), (m m' down up)} = - J_{m m'},
+V_{(m m up down), (m' m' up down)} = J'_{m m'},
+```
+
+every other element zero. For two orbitals, in the order
+`[01] [02] [03] [12] [13] [23]` of the spin-orbitals `2 m + sigma`:
+
+```math
+V = [[    U_0,       0,    0,    0,       0,   J' ],
+     [      0,  U' - J,    0,    0,       0,    0 ],
+     [      0,       0,   U',  - J,       0,    0 ],
+     [      0,       0,  - J,   U',       0,    0 ],
+     [      0,       0,    0,    0,  U' - J,    0 ],
+     [     J',       0,    0,    0,       0,  U_1 ]],
+```
+
+whose eigenvalues for equal `U_m` are the two-electron levels of
+`kanamori.md`, section 1: `U' - J` three times, `U' + J`, `U + J'` and
+`U - J'`. That is the check of the constructor. With `J = J' = 0` the
+block is the diagonal rung of the route of `v`, and the ladder is the
+`tpp` of today with the bonds `v = U' / 2`, type by type.
+
+*The equations.* Those of `kpoint_ladder.md`, sections 6.2 to 6.4, with
+the relative vectors zero: the antisymmetric bubble, the direct and the
+exchange product, `T_Q = Phi_Q - Phi_Q V T_Q` (the sign `+ 1` of the
+kernel, the alternating series as on the cluster, `PP_SIGN`),
+`W_Q = V T_Q V`, and
+
+```math
+Sigma^{a a'}_{k sigma} (1, 2) = i sum_{tau, tau'} s_p s_q sum_Q w_Q W_{tau tau'} (Q) (1, 2) G^{b' b}_{Q - k, t} (2, 1),
+```
+
+the external line the first member of its pair (`s_p = + 1`) or the
+second (`s_p = - 1`), `b` and `b'` the partners of `p` and `q`, of one
+spin `t`. The result does not depend on the order of the types. The rung
+enters at the second argument of every block of the kernel and at both
+arguments of the screening: `kernels` and `screen_with` of `ladder.rs`
+multiply every block by the rung as by a matrix, and the rung of today
+is a diagonal matrix of the same shape (`Types::rungs`), so the bubbles,
+the solve, the screening and the closing are unchanged. The Hartree-Fock
+block is that of the whole vertex (section 10, the contraction of the
+vertex with the density, R34), shared with the other approximations.
+
+*Conservation.* The ladder of the whole vertex in the particle-particle
+channel is a Phi-derivable functional (`kanamori.md`, sections 4 and 6).
+`N_up`, `N_down` and `S^z` are conserved under every drive: the spin flip
+moves a spin from one orbital to the other and takes one back, the pair
+hopping creates or annihilates a pair of opposite spins, and neither
+changes a spin population. The energy is conserved after a quench; the
+lines `run.drift_n`, `run.drift_e` and `run.drift_sz` apply as in
+section 7.
+
+*Memory and time.* The types are those of the column `tpp` of section 8:
+three bosons of the pair basis, `3 m_{p p}^2` scalar contours per k
+point: for the objects the table stands. The estimator of V18 does not
+give them today: it takes its branch of the pair basis when the lattice
+has a bond `v` alone (`run::memory`, `lattice_objects`), so a lattice
+with the Kanamori lists and no bond would be counted with the on-site
+branch, `24` scalar contours per k point against `108` for two orbitals.
+V24 makes the estimator and the constructors share one rule, that a
+lattice with a Kanamori coupling has the types of sections 3 and 11
+(R34). The rung is `m_{p p}^2` per step record; its products with every
+block are computed today for the diagonal rung, so the time of `tpp`
+does not change with the Kanamori lists. A run that asks
+`two_particle` keeps a fourth bosonic set besides, the screened ladder
+of every `Q` that `SelfEnergy::auxiliaries` builds, which the estimator
+does not count for any approximation today: measured on 2026-12-13 on
+the lattice `gw` of `4 x 4` k points under the release preset with one
+thread, `102.8 MB` of peak without the observable and `127.5 MB` with
+it, against the same estimate of `101.0 MB`.
+
+*The acceptance of `tpp`, added to section 9.*
+
+1. One k point and one site of two orbitals with `J'` apart from `J`:
+   `G` and `Sigma` equal `KanamoriTPP` of the cluster to `1e-10` (item
+   2 of section 9).
+2. A ring of `N = 2, 3, 4` cells of two orbitals with a hopping between
+   the orbitals: equal to the Kanamori chain of `N` sites to `1e-10`
+   (`fourier_to_cluster_orbitals`, the geometry of M2). The Hartree-Fock
+   block is pinned apart on a cell density matrix of complex elements:
+   equal to `BareVertex::hartree_fock` of the same density to `1e-13`.
+3. The eigenvalues of the rung block of the initial step are the
+   two-electron levels to `1e-13`.
+4. `J = J' = 0`: equal to the route of `v` to `1e-10` (item 1 of
+   section 9).
+5. After a quench of `J'` and under a lasting drive of `J`: `N`, `E` and
+   `S^z` as in item 4 of section 9; one and two threads give the same
+   files.
+
+*Not in V24.* The Kanamori lists together with bonds `v` on one lattice:
+the configuration refuses the combination, recorded for the owner.
+`double_occupancy_total` with the Kanamori lists: the configuration
+refuses it, as on `[kanamori]`; the interaction energy is split by
+channel for a density-density vertex alone, and with the lists a run
+would end with the exit code 0 and no file, the tagged rung keeping
+the `J'` between two on-site pair types (R34). `tph-full` in momentum
+space is not in the plan.
+
+*Status*: written on 2026-12-13 for V24; reviewed in one Oracle round on
+blocking problems (three findings, all adopted after a check against
+the code: the orientation of the Fock density of section 10, the branch
+of the estimator for the pair basis, the refusal of
+`double_occupancy_total` with the lists; R34 of the plan).
+
+## 12. The implementation of V24 (2026-12-14)
+
+*What was built.* The approximations `hf`, `2b`, `gw`, `tph` and `tpp` of
+`[lattice]` under the Kanamori lists `up`, `j`, `jp` and their listed
+pairs (the contract: `docs/acceptance/v5-contracts.md`, section 6; the
+record with the measured values: `docs/acceptance/v5-index.md`, section
+14):
+
+* the vertex of the cell: `Lattice::cell` builds the interaction of one
+  cell as a `Cluster`, and `BareVertex::new` on it is the vertex of the
+  lattice at every k point in the cell-periodic gauge (section 1); the
+  wiring of the three Kanamori terms stays in `build()` of
+  `src/model/kanamori.rs`. `Lattice::has_kanamori` is the criterion of the
+  configuration too: at least two orbitals per site, and a non-zero `U'`,
+  `J` or `J'` at some time (the value after a drive counts) or a listed
+  pair. Lists at zero are inert: the lattice stays density-density;
+* the Hartree-Fock block of the whole vertex
+  (`Core::kanamori_hartree_fock` of `src/sigma/kpoint_hf.rs`): the
+  contraction `BareVertex::hartree_fock` with the cell density matrix of
+  the step in the cell-periodic gauge, the block carried back to the gauge
+  of the solver by the phases; the five approximations share it through
+  `instantaneous`;
+* `gw`: the stacked vertex is the density part of the cell vertex,
+  `density_vertex`, on the spin structure `(sigma, m)` of the blocks, the
+  same at every k point (section 5);
+* `tph` and `tpp`: the types of the pair basis are those of the on-site
+  pairs, the bonds and the pairs of two site-orbitals of one site
+  (`types_of` of `src/sigma/kpoint_pairs.rs`, the rule shared by the
+  constructors and by the count of the estimator); in the particle-hole
+  channel a pair enters with both orientations, twelve types for two
+  orbitals, in the particle-particle channel with one, six. The rung of
+  `tph` is the density part on the diagonal (section 3), the rung of
+  `tpp` the whole vertex between the pairs of the types, `rung_pp` on the
+  order of the types (section 11);
+* `2b`: the kernel `sunset_k_step` (`src/kernels/sunset.rs`), the tuple
+  contraction of `sunset_step` with its three lines read from the blocks
+  of `k_1`, `k_2` and `k_1 + k_2 - k` and the weight `w_{k_1} w_{k_2}`
+  (section 4), in `src/sigma/kpoint_kanamori.rs`: no bosonic set, a cost
+  in `n_k^3`. The pairs of tuples of one spin are built once
+  (`sunset_pairs`): the kernel visits those alone. A line whose two
+  indices are of different spins reads nothing: the Green's function is
+  diagonal in the spin (`N` up and `N` down conserved apart), so the
+  elements that `sunset_step` reads off the diagonal of the spin are
+  zero;
+* the configuration refuses, under the lists, `toa` and `flex`, a bond
+  `v`, the phonon tables and `double_occupancy_total`, and a cell of more
+  than `MAX_SPIN_ORBITALS` spin-orbitals; the constructors of the
+  momentum-space `toa` and `flex` assert the same for the library API.
+
+*The acceptance* (`tests/lattice_kanamori.rs`): each approximation equals
+its Kanamori cluster approximation component by component on the rings of
+one to three cells, `J` and `J'` quenched apart (K1 to K4: every
+difference below `4e-15`); at `J = J' = 0` the lists are the bond
+`v = U' / 2` (K5: `4e-16`, the Hartree-Fock blocks of the two codes
+included); the second Born and the exact diagonalization of the atom
+agree on the second-order coefficients of `N` and of the interaction
+energy to `4` percent at the coupling scale `0.025`, under `J' = J`,
+`J' = 0` and `J = 0` (K6); the rung of `tpp` is the two-electron vertex
+and that of `tph` its density part (K7, a unit test); a quench of the
+four couplings conserves `N`, `S^z` and the total energy to `2.5e-5`,
+`1.5e-15` and `3.7e-5` at the order 4 (K8); one and four threads are
+bit-identical (K9); the binary runs the five approximations with a drive
+of `J` and refuses `toa` and the total double occupancy (K10). On cells of
+three and four orbitals `hf`, `2b` and `gw` equal their cluster
+approximations on the rings of one to three cells, and `tpp` with `tph`
+on the atom, `J` and `J'` quenched apart (K11: `G` below `3e-15` and
+`Sigma` below `7e-15` over the twenty-two comparisons).
+
+*The deviations from the plan of section 10.*
+
+1. `2b` is the tuple contraction on three k points, not the factorized
+   density part of section 8 with the other groups added: every term of
+   the vertex is contracted by its tuples in one kernel, at the price of
+   the cost in `n_k^3` (the measurements below). The memory is that of
+   `hf` (no bosonic set), below the row of `2b` in the table of section
+   8, which counts the density part.
+2. The vertex is not a record `KPointKanamori*` of its own: it is the
+   `BareVertex` of the cell, and the approximations are the existing
+   types with an optional vertex (`KPointHartreeFock`, `KPointGW`,
+   `PairLadder`) or a piece of `KPointSecondBorn` (`KanamoriBorn`).
+3. The energies need no row of their own: the potential energy of the run
+   is the Galitskii form of the whole self-energy, the Hartree-Fock block
+   of the whole vertex included.
+4. A cell of several sites with distinct basis positions is validated by
+   no case: the rings of the acceptance have one site per cell, so the
+   phases of the gauge are exercised by the hoppings alone and the
+   Hartree-Fock block was compared in the coincident gauge alone.
+
+*Measured* (the release build, one thread, a cell with two orbitals,
+`U = 1`, `U' = 0.6`, `J = 0.3`, `mu = 1`; the estimate of the dry run in
+brackets):
+
+| approximation | k points, `nt / ntau` | time | peak memory |
+|---|---|---|---|
+| `hf` | `4 x 4`, `100 / 100` | 14 s | `0.128 GB` (`0.131 GB`) |
+| `2b` | `2 x 2`, `100 / 100` | 41 s | `0.035 GB` (`0.036 GB`) |
+| `2b` | `4 x 4`, `20 / 32` | 2 min 32 s | `13.7 MB` |
+| `2b` | `4 x 4`, `100 / 100` | 40 min 52 s | `0.129 GB` (`0.131 GB`) |
+| `gw` | `4 x 4`, `100 / 100` | 1 min 01 s | `0.372 GB` (`0.390 GB`) |
+| `tpp` | `4 x 4`, `100 / 100` | 2 min 33 s | `0.685 GB` (`0.734 GB`) |
+| `tph` | `4 x 4`, `100 / 100` | 17 min 58 s | `2.37 GB` (`2.54 GB`) |
+
+The table of section 8 holds for `tph` (two orbitals, sixteen k points,
+`100 / 100`: `2.5 GB` estimated there, `2.54 GB` here) and for `tpp`
+(about a quarter of it). The time of `tph` is that of a ladder on a
+`12 x 12` pair basis; folding the two orientations of a pair into one
+type, where the symmetry of the Green's function allows it, was not done.
+The time of `2b` grows with the cube of the number of k points and with
+the square of `nt`: it decides the k grids in practice, as section 10
+says, and the factorized density part is the remedy if larger grids are
+needed.
+
+*Cells of three and four orbitals* (the same couplings and `mu = 1`; the
+on-site energies `0`, `0.1`, `0.2`, ...; the hoppings between two orbitals
+of a cell `-0.3`, `-0.4`, `-0.5`, ...; `2b` on `2 x 2` k points and `gw`
+on `4 x 4`, the ladders on one cell, the scope of section 10; `100 / 100`):
+
+| approximation | orbitals | k points | time | peak memory |
+|---|---|---|---|---|
+| `2b` | 3 | `2 x 2` | 5 min 12 s | `0.074 GB` (`0.076 GB`) |
+| `gw` | 3 | `4 x 4` | 3 min 23 s | `0.831 GB` (`0.873 GB`) |
+| `tpp` | 3 | `1` | 1 min 56 s | `0.383 GB` (`0.400 GB`) |
+| `tph` | 3 | `1` | 11 min 47 s | `1.47 GB` (`1.53 GB`) |
+| `2b` | 4 | `2 x 2` | 17 min 48 s | `0.128 GB` (`0.131 GB`) |
+| `gw` | 4 | `4 x 4` | 5 min 41 s | `1.47 GB` (`1.55 GB`) |
+| `tpp` | 4 | `1` | 10 min 06 s | `1.29 GB` (`1.35 GB`) |
+| `tph` | 4 | `1` | 1 h 18 min | `5.07 GB` (`5.30 GB`) |
+
+The estimates of the runs are those of the table of section 8 for `gw`,
+`tpp` and `tph`, digit for digit (`0.873`, `1.548`, `0.400`, `1.352`,
+`1.532` and `5.297 GB`): the table is measured for the first time. For
+`2b` the runs report the memory of `hf` (no bosonic set), where the table
+counts the density part. The four-orbital atom is the limit of `tph`
+under the line of `7 GB` (`5.07 GB` measured); `tpp` is a quarter of it.
+The time of `tph` on the four-orbital atom is an upper bound: its last
+twenty-eight steps ran under the load of the test gates. The estimate lies
+`1.7` to `7.1` percent above every measured peak of the stage.
+
+*Status*: V24 closed on 2026-12-14 (`docs/acceptance/v5-index.md`,
+section 14); what stays open is listed there.
