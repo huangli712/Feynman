@@ -61,9 +61,37 @@ impl KPointTPH {
     /// basis of a non-local `V` (`docs/theory/kpoint_ladder.md`, section
     /// 6).
     pub fn new(lattice: &Lattice, nt: i64, hstep: f64) -> KPointTPH {
+        Self::build(lattice, nt, hstep, false)
+    }
+
+    /// The approximation for a run whose Green's function is symmetric
+    /// in the two spins, the solve of the driver: the same as `new`,
+    /// except that the ladder in the pair basis solves the types whose
+    /// first member carries the spin up alone on a lattice without a
+    /// Zeeman field (`docs/theory/kpoint-kanamori.md`, section 13).
+    pub fn new_spin_symmetric(lattice: &Lattice, nt: i64, hstep: f64) -> KPointTPH {
+        Self::build(lattice, nt, hstep, true)
+    }
+
+    /// The number of pair types the ladder in the pair basis solves, the
+    /// size of its blocks; `None` for the on-site ladder.
+    pub fn block_size(&self) -> Option<usize> {
+        match &self.ladder {
+            Equations::Onsite(_) => None,
+            Equations::Pairs(ladder) => Some(ladder.block_size()),
+        }
+    }
+
+    /// The approximation of `new`, the pair basis folded when
+    /// `symmetric`.
+    fn build(lattice: &Lattice, nt: i64, hstep: f64, symmetric: bool) -> KPointTPH {
         let name = "KPointTPH";
         let ladder = if lattice.has_v() || lattice.has_kanamori() {
-            Equations::Pairs(PairLadder::new(lattice, nt, hstep, Channel::Hole, name))
+            Equations::Pairs(if symmetric {
+                PairLadder::folded(lattice, nt, hstep, Channel::Hole, name)
+            } else {
+                PairLadder::new(lattice, nt, hstep, Channel::Hole, name)
+            })
         } else {
             Equations::Onsite(Ladder::new(lattice, nt, hstep, Channel::Hole, name))
         };
@@ -188,5 +216,40 @@ mod tests {
         let approx = KPointTPH::new(&lattice, 1, 0.05);
         assert_eq!(approx.name(), "tph (k)");
         assert_eq!(approx.sigma_at(MATSUBARA, 0, 0).get(0, 0), Complex::ZERO);
+    }
+
+    /// V30 (`docs/theory/kpoint-kanamori.md`, section 13): the ladder in
+    /// the pair basis of the approximation of a spin-symmetric run solves
+    /// the types whose first member carries the spin up alone on a
+    /// lattice without a Zeeman field, six for the two orbitals of a cell
+    /// where the general approximation solves twelve; under a field the
+    /// two are the same.
+    #[test]
+    fn the_spin_symmetric_approximation_folds_without_a_field() {
+        let c = Coupling::constant;
+        let atom = Lattice::new(
+            vec![1],
+            vec![vec![1.0]],
+            vec![vec![0.0]],
+            2,
+            vec![c(0.0); 2],
+            Vec::new(),
+            vec![c(2.0); 2],
+            Vec::new(),
+            c(0.0),
+        )
+        .unwrap()
+        .with_kanamori(vec![c(0.3); 2], vec![c(1.2); 2])
+        .unwrap();
+        assert_eq!(KPointTPH::new(&atom, 1, 0.05).block_size(), Some(12));
+        assert_eq!(
+            KPointTPH::new_spin_symmetric(&atom, 1, 0.05).block_size(),
+            Some(6)
+        );
+        let field = atom.with_zeeman(vec![c(0.2); 2]).unwrap();
+        assert_eq!(
+            KPointTPH::new_spin_symmetric(&field, 1, 0.05).block_size(),
+            Some(12)
+        );
     }
 }

@@ -96,13 +96,25 @@ pub enum Electronic {
 
 impl Electronic {
     /// The part for the electronic approximation `name` of `[lattice]`;
-    /// `None` for any other name.
-    fn new(name: &str, lattice: &Lattice, nt: i64, hstep: f64) -> Option<Electronic> {
+    /// `None` for any other name. The `tph` part of a spin-symmetric run
+    /// (`symmetric`) folds its pair basis on a lattice without a Zeeman
+    /// field (`KPointTPH::new_spin_symmetric`).
+    fn new(
+        name: &str,
+        lattice: &Lattice,
+        nt: i64,
+        hstep: f64,
+        symmetric: bool,
+    ) -> Option<Electronic> {
         match name {
             "2b" => Some(Electronic::Born(KPointSecondBorn::new(lattice, nt, hstep))),
             "gw" => Some(Electronic::Gw(KPointGW::new(lattice, nt, hstep))),
             "tpp" => Some(Electronic::Tpp(KPointTPP::new(lattice, nt, hstep))),
-            "tph" => Some(Electronic::Tph(KPointTPH::new(lattice, nt, hstep))),
+            "tph" => Some(Electronic::Tph(if symmetric {
+                KPointTPH::new_spin_symmetric(lattice, nt, hstep)
+            } else {
+                KPointTPH::new(lattice, nt, hstep)
+            })),
             _ => None,
         }
     }
@@ -236,6 +248,11 @@ pub struct KPointHubbardHolstein {
     /// (`expose_electronic_blocks`): off by default, since GW and the
     /// ladders build their susceptibilities at the first call.
     electronic_blocks: bool,
+
+    /// The interaction energy of the Hubbard channel per step once the
+    /// run adds the one of the cross diagram to the one of the electronic
+    /// part (`add_cross_channel`); `None` until then.
+    channel: Option<Vec<f64>>,
 }
 
 impl KPointHubbardHolstein {
@@ -262,12 +279,38 @@ impl KPointHubbardHolstein {
         nt: i64,
         hstep: f64,
     ) -> Option<KPointHubbardHolstein> {
+        Self::from_name_with(name, model, nt, hstep, false)
+    }
+
+    /// The approximation of `from_name` for a run whose Green's function
+    /// is symmetric in the two spins, the solve of the driver: its `tph`
+    /// part folds the pair basis on a lattice without a Zeeman field
+    /// (`KPointTPH::new_spin_symmetric`, `docs/theory/kpoint-kanamori.md`,
+    /// section 13).
+    pub fn from_name_spin_symmetric(
+        name: &str,
+        model: &Holstein,
+        nt: i64,
+        hstep: f64,
+    ) -> Option<KPointHubbardHolstein> {
+        Self::from_name_with(name, model, nt, hstep, true)
+    }
+
+    /// The approximation of `from_name`, the electronic part built for a
+    /// spin-symmetric run when `symmetric`.
+    fn from_name_with(
+        name: &str,
+        model: &Holstein,
+        nt: i64,
+        hstep: f64,
+        symmetric: bool,
+    ) -> Option<KPointHubbardHolstein> {
         assert!(
             nt >= 1,
             "KPointHubbardHolstein: at least one real-time step"
         );
         let (electronic, cross) = Self::parts(name)?;
-        let electronic = Electronic::new(electronic, model.lattice(), nt, hstep)?;
+        let electronic = Electronic::new(electronic, model.lattice(), nt, hstep, symmetric)?;
         let mut hh = Self::build(electronic, model, nt, hstep);
         if cross {
             hh.cross = Some(Cross::new(model, nt, hstep));
@@ -314,6 +357,7 @@ impl KPointHubbardHolstein {
             sigma_electronic: None,
             cross: None,
             electronic_blocks: false,
+            channel: None,
         }
     }
 
@@ -326,6 +370,35 @@ impl KPointHubbardHolstein {
     /// diagram is part of the approximation.
     pub fn sigma_cross(&self) -> Option<&GreenSet> {
         self.cross.as_ref().map(Cross::sigma)
+    }
+
+    /// The tagged cross self-energy `Sigma^{x, U}` of the latest entry,
+    /// the cross self-energy of the on-site `U` alone, when the run
+    /// resolves the channel (`docs/theory/channels.md`, section 4).
+    pub fn tagged_sigma_cross(&self) -> Option<&GreenSet> {
+        self.cross.as_ref()?.tagged_sigma()
+    }
+
+    /// Adds the interaction energy of the Hubbard channel of the cross
+    /// diagram per library step, `cross[tstp]` for `0..=nt`, to the
+    /// channel of the electronic part: the run calls it after the solve
+    /// with the Galitskii term of [`Self::tagged_sigma_cross`] less one
+    /// half of the tagged correlation of the Migdal part
+    /// (`KPointMigdal::tagged_correlation_at`, `docs/theory/channels.md`,
+    /// section 4). The Matsubara slot keeps the electronic part alone.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the channel of the electronic part is not resolved.
+    pub fn add_cross_channel(&mut self, cross: Vec<f64>) {
+        let electronic = self
+            .electronic
+            .hubbard_channel()
+            .expect("KPointHubbardHolstein: the channel is not resolved");
+        let energy = self.channel.insert(electronic.to_vec());
+        for (e, x) in energy.iter_mut().zip(cross) {
+            *e += x;
+        }
     }
 
     /// Lets [`SelfEnergy::auxiliaries`] hand out the two-particle blocks
@@ -375,6 +448,7 @@ impl KPointHubbardHolstein {
             sigma_electronic,
             cross,
             electronic_blocks: _,
+            channel: _,
         } = self;
         let scratch = sigma_electronic.as_mut().expect("the scratch is allocated");
         let end = *tstps.end();
@@ -394,17 +468,19 @@ impl KPointHubbardHolstein {
                 dst.incr_scaled_at(tstp, src, Complex::ONE);
             }
         }
-        let extra = match cross.as_mut() {
+        // the cross polarization, and with the channel resolved its
+        // on-site part (`Cross::resolve_channels`)
+        let (extra, tagged) = match cross.as_mut() {
             Some(cross) => {
                 cross.prepare(ctx, tstps.clone(), g)?;
-                Some(cross.polarization())
+                (Some(cross.polarization()), cross.tagged_polarization())
             }
-            None => None,
+            None => (None, None),
         };
         match stage {
-            Stage::Matsubara => migdal.add_matsubara(ctx, g, sigma, h_eff, extra),
-            Stage::Start => migdal.add_start(ctx, g, sigma, h_eff, extra),
-            Stage::Step => migdal.add_step(ctx, end, g, sigma, h_eff, extra),
+            Stage::Matsubara => migdal.add_matsubara(ctx, g, sigma, h_eff, extra, tagged),
+            Stage::Start => migdal.add_start(ctx, g, sigma, h_eff, extra, tagged),
+            Stage::Step => migdal.add_step(ctx, end, g, sigma, h_eff, extra, tagged),
         }?;
         if let Some(cross) = cross.as_mut() {
             let phonons = migdal.phonons();
@@ -479,16 +555,20 @@ impl SelfEnergy for KPointHubbardHolstein {
     }
 
     fn resolve_channels(&mut self) {
-        // the channel of the electronic part alone: the cross diagram
-        // carries a phonon-line term without an electronic vertex at the
-        // outer time (`docs/theory/channels.md`, section 4)
-        if self.cross.is_none() {
-            self.electronic.resolve_channels();
+        // the channel of the electronic part and the one of the cross
+        // diagram together (`docs/theory/channels.md`, section 4)
+        self.electronic.resolve_channels();
+        if let Some(cross) = self.cross.as_mut() {
+            cross.resolve_channels();
         }
     }
 
     fn hubbard_channel(&self) -> Option<&[f64]> {
-        self.electronic.hubbard_channel()
+        // the sum with the channel of the cross diagram once the run
+        // added it (`add_cross_channel`)
+        self.channel
+            .as_deref()
+            .or_else(|| self.electronic.hubbard_channel())
     }
 
     fn reset(&mut self) {}
@@ -502,13 +582,16 @@ mod tests {
     use kadanoffbaym::types::{Contour, ContourGreen, Sign};
     use kadanoffbaym::weights::Integrator;
 
+    use kadanoffbaym::convolution::convolution;
     use kadanoffbaym::equilibrium::from_ham;
+    use kadanoffbaym::observables::correlation_energy;
 
     use crate::config::{MatsubaraSolver, Solver};
     use crate::greens::{KPointIdx, SpinLayout};
     use crate::model::{Coupling, Lattice, Term};
 
     use crate::greens::SPIN;
+    use crate::run::cross_channel_at;
 
     /// A Holstein ring of `4` k points with the on-site `u`, the coupling
     /// `g` and the frequency `w`.
@@ -824,5 +907,199 @@ mod tests {
         ] {
             assert_eq!(KPointHubbardHolstein::parts(other), None, "{other}");
         }
+    }
+
+    /// A Holstein ring of `4` k points with the on-site `u`, the coupling
+    /// `g`, the frequency `w` and the nearest-neighbour self-bond `v`.
+    fn bonded(u: f64, g: f64, w: f64, v: f64) -> Holstein {
+        let lattice = Lattice::new(
+            vec![4],
+            vec![vec![1.0]],
+            vec![vec![0.0]],
+            1,
+            vec![Coupling::constant(0.0)],
+            vec![Term {
+                a: 0,
+                b: 0,
+                r: vec![1],
+                c: Coupling::constant(-1.0),
+            }],
+            vec![Coupling::constant(u)],
+            vec![Term {
+                a: 0,
+                b: 0,
+                r: vec![1],
+                c: Coupling::constant(v),
+            }],
+            Coupling::constant(1.0),
+        )
+        .unwrap();
+        Holstein::new(
+            lattice,
+            vec![Coupling::constant(g); 4],
+            vec![Coupling::constant(w); 4],
+        )
+        .unwrap()
+    }
+
+    /// The correlation term `Re i (D * Pi)^< (t, t)` of two scalar bosonic
+    /// functions at the library step `tstp`, by the full convolution of
+    /// the library: `i D^M (0)` on the Matsubara slot.
+    fn correlation(d: &ContourGreen, p: &ContourGreen, tstp: i64, ctx: &SolverContext) -> f64 {
+        let mut c = ContourGreen::new(ctx.contour, Sign::Bose, Complex::ZERO);
+        convolution(
+            &mut c,
+            d,
+            d,
+            None,
+            p,
+            p,
+            ctx.integ,
+            ctx.solver.beta,
+            ctx.hstep(),
+        );
+        let value = if tstp == MATSUBARA {
+            Complex::new(0.0, 1.0) * c.mat.block(0)[0]
+        } else {
+            c.less.block(c.less.idx(tstp, tstp))[0]
+        };
+        (Complex::new(0.0, 1.0) * value).re
+    }
+
+    /// Case U11 (V29 of the v5 plan, `docs/theory/channels.md`, section
+    /// 6): the objects of the Hubbard channel of the cross diagram with a
+    /// self-bond. On a fixed `G` and fixed phonon propagators the tagged
+    /// cross self-energy and the tagged cross polarization of the bonded
+    /// diagram are the cross self-energy and the cross polarization of the
+    /// diagram without the bond, element by element; the tagged record of
+    /// the Migdal part is the correlation of the tagged cross polarization
+    /// with the solved `D_q` by the full convolution of the library, and
+    /// the record of the extra correlation the one of the whole cross
+    /// polarization, the two apart by the part of the bond; and the
+    /// channel of a step, as the run evaluates it, is the Galitskii term
+    /// of the tagged cross self-energy less one half of that record.
+    ///
+    /// Measured on the ring of four k points, `U = 1`, `V = 0.5`,
+    /// `g = 0.3`: every distance is zero (the same arithmetic on the same
+    /// data) and the two convolutions stand `3.04e-3` apart; the bounds
+    /// are a margin of rounding.
+    #[test]
+    fn the_tagged_objects_are_the_onsite_cross_diagram() {
+        let (nt, h) = (4i64, 0.1f64);
+        let contour = Contour::new(nt, 8, 1, 1, nt as f64 * h, 5.0);
+        let integ = Integrator::new(2);
+        let solver = solver(nt, nt as f64 * h);
+        let hh = HamiltonianSet::new(
+            &contour,
+            SpinLayout::Diagonal { n_orb: 1 },
+            4,
+            Complex::ZERO,
+        );
+        let ctx = SolverContext {
+            contour: &contour,
+            mu: 1.0,
+            h: &hh,
+            integ: &integ,
+            solver: &solver,
+        };
+        let (u, gc, w, v) = (1.0, 0.3, 1.0, 0.5);
+        let with = bonded(u, gc, w, v);
+        let without = model(u, gc, w);
+        let g = free(&contour, with.lattice());
+        // the combination with the cross diagram and its channel on the
+        // fixed `G`: its Migdal part solves `D_q` with the total
+        // polarization and keeps the records
+        let mut combination = KPointHubbardHolstein::with_cross(&with, nt, h);
+        combination.resolve_channels();
+        run(&mut combination, &ctx, &g, &hh, nt);
+        // the two diagrams alone on the same `G` and the same `D_q`
+        let phonons = combination.migdal().phonons();
+        let mut bonded_diagram = Cross::new(&with, nt, h);
+        bonded_diagram.resolve_channels();
+        let mut unbonded = Cross::new(&without, nt, h);
+        let mut sigma = GreenSet::zeros(&contour, g.layout(), g.n_points());
+        let mut entries = vec![MATSUBARA..=MATSUBARA, 0..=ctx.order()];
+        entries.extend((ctx.order() + 1..=nt).map(|tstp| tstp..=tstp));
+        for tstps in entries {
+            bonded_diagram.prepare(&ctx, tstps.clone(), &g).unwrap();
+            bonded_diagram
+                .add(&ctx, tstps.clone(), &g, phonons, &mut sigma)
+                .unwrap();
+            unbonded.prepare(&ctx, tstps.clone(), &g).unwrap();
+            unbonded
+                .add(&ctx, tstps.clone(), &g, phonons, &mut sigma)
+                .unwrap();
+        }
+        let ds = distance(bonded_diagram.tagged_sigma().unwrap(), unbonded.sigma());
+        let dp = distance(
+            bonded_diagram.tagged_polarization().unwrap(),
+            unbonded.polarization(),
+        );
+        eprintln!(
+            "U11: the tagged cross self-energy against the one without the bond {ds:.3e}, the tagged cross polarization {dp:.3e}"
+        );
+        assert!(ds <= 1e-13, "the tagged cross self-energy: {ds:.3e}");
+        assert!(dp <= 1e-13, "the tagged cross polarization: {dp:.3e}");
+        // the records against the full convolutions of the stored sets
+        let (nk, weight) = (with.lattice().nk(), with.lattice().weight());
+        let cross = combination.cross().unwrap();
+        let (tagged, total) = (cross.tagged_polarization().unwrap(), cross.polarization());
+        let mut full = vec![0.0; nt as usize + 2];
+        let (mut worst_tagged, mut worst_total, mut gap) = (0.0f64, 0.0f64, 0.0f64);
+        for tstp in MATSUBARA..=nt {
+            let (mut tagged_t, mut total_t) = (0.0f64, 0.0f64);
+            for q in 0..nk {
+                let d = phonons.get(KPointIdx(q), 0);
+                tagged_t += weight * correlation(d, tagged.get(KPointIdx(q), 0), tstp, &ctx);
+                total_t += weight * correlation(d, total.get(KPointIdx(q), 0), tstp, &ctx);
+            }
+            full[(tstp + 1) as usize] = tagged_t;
+            worst_tagged = worst_tagged
+                .max((combination.migdal().tagged_correlation_at(tstp) - tagged_t).abs());
+            worst_total =
+                worst_total.max((combination.migdal().extra_correlation_at(tstp) - total_t).abs());
+            gap = gap.max((total_t - tagged_t).abs());
+        }
+        eprintln!(
+            "U11: the tagged record against the full convolution {worst_tagged:.3e}, the extra record against the one of the whole polarization {worst_total:.3e}, the two convolutions apart by {gap:.3e}"
+        );
+        assert!(
+            worst_tagged <= 1e-13,
+            "the tagged record: {worst_tagged:.3e}"
+        );
+        assert!(worst_total <= 1e-13, "the extra record: {worst_total:.3e}");
+        assert!(
+            gap > 1e-6,
+            "the two polarizations are not told apart: {gap:.3e}"
+        );
+        // the channel of a step as the run evaluates it
+        let tagged_sigma = combination.tagged_sigma_cross().unwrap();
+        let mut worst_rows = 0.0f64;
+        for tstp in 0..=nt {
+            let galitskii = (0..nk)
+                .flat_map(|k| (0..SPIN).map(move |spin| (k, spin)))
+                .map(|(k, spin)| {
+                    correlation_energy(
+                        tstp,
+                        g.get(KPointIdx(k), spin),
+                        tagged_sigma.get(KPointIdx(k), spin),
+                        &integ,
+                        5.0,
+                        h,
+                    )
+                })
+                .sum::<f64>()
+                * weight;
+            let want = galitskii - 0.5 * full[(tstp + 1) as usize];
+            let got = cross_channel_at(tstp, &combination, &g, nk, weight, &integ, 5.0, h);
+            worst_rows = worst_rows.max((got - want).abs());
+        }
+        eprintln!(
+            "U11: the channel of a step against the Galitskii term less the full convolution {worst_rows:.3e}"
+        );
+        assert!(
+            worst_rows <= 1e-13,
+            "the channel of a step: {worst_rows:.3e}"
+        );
     }
 }

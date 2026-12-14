@@ -55,7 +55,11 @@
 //! give `Re Tr[ Sigma^{cross} G ] = 2 E_U^{cross} + E_ep^{cross}`, so the
 //! Hubbard column takes the Galitskii term `1 / 2 Re Tr[ Sigma^{cross} G ]`
 //! (the library's `correlation_energy`) less one half of `E_ep^{cross}`
-//! (`src/run/holstein.rs`).
+//! (`src/run/holstein.rs`). A run that resolves the interaction energy by
+//! channel (`Cross::resolve_channels`) has the diagram keep besides the
+//! cross self-energy and the cross polarization of the on-site `U` alone,
+//! the tagged objects of its Hubbard channel (`docs/theory/channels.md`,
+//! section 4).
 //!
 //! *Remarks* : *Limits*
 //!
@@ -547,11 +551,17 @@ struct Workspace {
 
     /// The scratch of the ring, one group per chunk of items.
     rtools: Vec<RTools>,
+
+    /// The tagged cross polarization `Pi^{x, U}_q`, the part of `mixed`
+    /// that carries the on-site `U` alone, with the coupling at its two
+    /// times; allocated when the run resolves the Hubbard channel of the
+    /// diagram (V29 of the v5 plan).
+    tagged: Option<GreenSet>,
 }
 
 impl Workspace {
     /// The sets on the contour of the solver for `s` site-orbitals.
-    fn new(ctx: &SolverContext, core: &Core, s: usize, bonded: bool) -> Workspace {
+    fn new(ctx: &SolverContext, core: &Core, s: usize, bonded: bool, channel: bool) -> Workspace {
         let build = |n_orb: usize| {
             GreenSet::from_fn(
                 ctx.contour,
@@ -600,6 +610,7 @@ impl Workspace {
             xtools: Vec::new(),
             ring: None,
             rtools: Vec::new(),
+            tagged: channel.then(|| build(1)),
         };
         // the exchange term and the brackets of the bond vertex, with
         // bonds alone
@@ -646,6 +657,42 @@ impl Workspace {
             .zip(k1.as_mut_slice().iter_mut())
             .map(|(((((c0, f0), k0), c1), f1), k1)| {
                 Box::new([f0, k0, c0, f1, k1, c1]) as Box<[&'a mut ContourGreen; 6]>
+            })
+            .collect()
+    }
+
+    /// The blocks of the tagged cross polarization: per q point its
+    /// scalar block, the two mirrored bubbles, the two scaled Matsubara
+    /// operands and the forward set of the two spins; the states of the
+    /// chunking.
+    fn tagged_blocks<'a>(
+        spins: &'a mut [SpinSets; SPIN],
+        tagged: &'a mut GreenSet,
+    ) -> Vec<Box<[&'a mut ContourGreen; 7]>> {
+        let [up, down] = spins;
+        let SpinSets {
+            mirror: n0,
+            scaled: s0,
+            forward: f0,
+            ..
+        } = up;
+        let SpinSets {
+            mirror: n1,
+            scaled: s1,
+            forward: f1,
+            ..
+        } = down;
+        tagged
+            .as_mut_slice()
+            .iter_mut()
+            .zip(n0.as_mut_slice().iter_mut())
+            .zip(n1.as_mut_slice().iter_mut())
+            .zip(s0.as_mut_slice().iter_mut())
+            .zip(s1.as_mut_slice().iter_mut())
+            .zip(f0.as_mut_slice().iter_mut())
+            .zip(f1.as_mut_slice().iter_mut())
+            .map(|((((((out, n0), n1), s0), s1), f0), f1)| {
+                Box::new([out, n0, n1, s0, s1, f0, f1]) as Box<[&'a mut ContourGreen; 7]>
             })
             .collect()
     }
@@ -1337,6 +1384,15 @@ pub struct Cross {
     /// The cross self-energy of the latest entry; allocated at the first
     /// entry.
     sigma: Option<GreenSet>,
+
+    /// Whether the run resolves the Hubbard channel of the diagram
+    /// (`resolve_channels`), set before the solve.
+    channel: bool,
+
+    /// The tagged cross self-energy `Sigma^{x, U}`, the contraction of the
+    /// on-site bracket alone; allocated at the first entry when the run
+    /// resolves the channel.
+    tagged_sigma: Option<GreenSet>,
 }
 
 impl Cross {
@@ -1400,6 +1456,8 @@ impl Cross {
             bonds,
             workspace: None,
             sigma: None,
+            channel: false,
+            tagged_sigma: None,
         }
     }
 
@@ -1422,6 +1480,26 @@ impl Cross {
             .expect("Cross: no entry has been called")
     }
 
+    /// Lets the entries build the objects of the Hubbard channel of the
+    /// diagram (`docs/theory/channels.md`, section 4): the tagged cross
+    /// polarization and the tagged cross self-energy, the parts that carry
+    /// the on-site `U` alone. To call before the solve.
+    pub fn resolve_channels(&mut self) {
+        self.channel = true;
+    }
+
+    /// The tagged cross polarization `Pi^{x, U}_q` of the latest entry,
+    /// when the run resolves the channel.
+    pub fn tagged_polarization(&self) -> Option<&GreenSet> {
+        self.workspace.as_ref()?.tagged.as_ref()
+    }
+
+    /// The tagged cross self-energy `Sigma^{x, U}` of the latest entry,
+    /// when the run resolves the channel.
+    pub fn tagged_sigma(&self) -> Option<&GreenSet> {
+        self.tagged_sigma.as_ref()
+    }
+
     /// The first stage of an entry: the bubbles of both spins at the two
     /// transfers and the cross polarization of the steps `tstps`, from
     /// the input `g`; the polarization is read by the Migdal part of the
@@ -1436,7 +1514,7 @@ impl Cross {
         if self.workspace.is_none() {
             let s = self.core.lattice().n_site_orbitals();
             let bonded = self.bonds.is_some();
-            self.workspace = Some(Workspace::new(ctx, &self.core, s, bonded));
+            self.workspace = Some(Workspace::new(ctx, &self.core, s, bonded, self.channel));
         }
         let Cross {
             core,
@@ -1457,6 +1535,7 @@ impl Cross {
             tools,
             cell,
             mixed,
+            tagged,
             ring,
             rtools,
             ..
@@ -1596,6 +1675,52 @@ impl Cross {
             }
         });
         drop(blocks);
+        // the tagged cross polarization in a second pass of the chunks,
+        // through the forward set of the two spins (V29 of the v5 plan):
+        // with bonds the two orderings of the on-site vertex alone, without
+        // bonds a copy of the whole polarization
+        if let Some(tagged) = tagged.as_mut() {
+            let mut rows = Workspace::tagged_blocks(spins, tagged);
+            for_chunks_with(threads, &mut rows, tools, |q0, chunk, tools| {
+                for (offset, row) in chunk.iter_mut().enumerate() {
+                    let q = q0 + offset;
+                    let [out, n0, n1, s0, s1, f0, f1] = &mut **row;
+                    for tstp in tstps.clone() {
+                        clear_step(tstp, out);
+                        if bonds.is_some() {
+                            convolve_vertex(
+                                tstp,
+                                ctx,
+                                n1,
+                                n0,
+                                s0,
+                                u,
+                                vertex,
+                                s,
+                                f0,
+                                &mut tools.forward,
+                            );
+                            convolve_vertex(
+                                tstp,
+                                ctx,
+                                n0,
+                                n1,
+                                s1,
+                                u,
+                                vertex,
+                                s,
+                                f1,
+                                &mut tools.backward,
+                            );
+                            add_total(tstp, f0, couplings, q, out);
+                            add_total(tstp, f1, couplings, q, out);
+                        } else {
+                            out.incr_scaled_at(tstp, mixed.get(KPointIdx(q), 0), Complex::ONE);
+                        }
+                    }
+                }
+            });
+        }
         Ok(())
     }
 
@@ -1614,6 +1739,9 @@ impl Cross {
         if self.sigma.is_none() {
             self.sigma = Some(GreenSet::zeros(ctx.contour, g.layout(), g.n_points()));
         }
+        if self.channel && self.tagged_sigma.is_none() {
+            self.tagged_sigma = Some(GreenSet::zeros(ctx.contour, g.layout(), g.n_points()));
+        }
         let Cross {
             core,
             g: couplings,
@@ -1622,6 +1750,7 @@ impl Cross {
             bonds,
             workspace,
             sigma: stored,
+            tagged_sigma,
             ..
         } = self;
         let bonds = bonds.as_ref();
@@ -1629,6 +1758,11 @@ impl Cross {
         for tstp in tstps.clone() {
             for s in stored.iter_mut() {
                 clear_step(tstp, s);
+            }
+            if let Some(tagged) = tagged_sigma.as_mut() {
+                for s in tagged.iter_mut() {
+                    clear_step(tstp, s);
+                }
             }
         }
         let ws = workspace.as_mut().expect("the workspace is allocated");
@@ -1763,6 +1897,20 @@ impl Cross {
                     spin_of,
                     stored,
                 );
+                // the tagged cross self-energy: the on-site bracket alone
+                if let Some(tagged) = tagged_sigma.as_mut() {
+                    contract(
+                        tstp,
+                        core,
+                        threads,
+                        pairs,
+                        cell,
+                        &set.combined,
+                        false,
+                        spin_of,
+                        tagged,
+                    );
+                }
                 if let Some(bonded) = set.bonded.as_ref() {
                     contract(
                         tstp, core, threads, pairs, cell, bonded, false, spin_of, stored,
@@ -1792,6 +1940,9 @@ impl Cross {
                 );
             }
             core.restore_step(tstp, threads, stored);
+            if let Some(tagged) = tagged_sigma.as_mut() {
+                core.restore_step(tstp, threads, tagged);
+            }
         }
         // the steps of `sigma` are owned by the entry: they are added afresh
         for tstp in tstps {

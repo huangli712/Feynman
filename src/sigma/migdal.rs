@@ -175,6 +175,11 @@ struct Workspace {
     /// The same of the extra polarization; empty without one.
     extra_correlation: Vec<Vec<Complex>>,
 
+    /// The same of the tagged cross polarization, the part of the extra
+    /// one that carries the on-site `U` alone (V29 of the v5 plan); empty
+    /// without an extra polarization.
+    tagged_correlation: Vec<Vec<Complex>>,
+
     /// The workspaces of the library, one group per chunk of q points.
     tools: Vec<Tools>,
 
@@ -256,6 +261,7 @@ impl Workspace {
                 .collect(),
             correlation: records(),
             extra_correlation: if extra { records() } else { Vec::new() },
+            tagged_correlation: if extra { records() } else { Vec::new() },
             tools,
             cell: None,
             propagators,
@@ -269,7 +275,9 @@ impl Workspace {
     /// alone). `extra` adds a polarization per q point to `Pi_q` after the
     /// vertex product (`None` in the plain approximation); its correlation
     /// term `D_q * Pi_q` with the solved propagator is kept apart for the
-    /// energy of the Hubbard-Holstein cross diagram. On the Matsubara
+    /// energy of the Hubbard-Holstein cross diagram. `tagged`, the part
+    /// of `extra` that carries the on-site `U` alone, gets its own record
+    /// (`docs/theory/channels.md`, section 4). On the Matsubara
     /// stage every solve is repeated until its residual meets `residual_tol`
     /// (`solve_vie2_mat`).
     #[allow(clippy::too_many_arguments)]
@@ -283,6 +291,7 @@ impl Workspace {
         green: &GreenSet,
         pairs: &[Pair],
         extra: Option<&[ContourGreen]>,
+        tagged: Option<&[ContourGreen]>,
     ) -> Result<(), SolveError> {
         let Workspace {
             free,
@@ -293,6 +302,7 @@ impl Workspace {
             screened,
             correlation,
             extra_correlation,
+            tagged_correlation,
             tools,
             cell,
             propagators: _,
@@ -312,10 +322,17 @@ impl Workspace {
                     .map(Some)
                     .chain(std::iter::repeat_with(|| None)),
             )
+            .zip(
+                tagged_correlation
+                    .iter_mut()
+                    .map(Some)
+                    .chain(std::iter::repeat_with(|| None)),
+            )
             .collect();
         let (threads, tol) = (ctx.solver.threads, ctx.solver.residual_tol);
         try_for_chunks_with(threads, &mut blocks, tools, |q0, chunk, tools| {
-            for (offset, ((((((p, f), fcc), d), wd), cd), xd)) in chunk.iter_mut().enumerate() {
+            for (offset, (((((((p, f), fcc), d), wd), cd), xd), td)) in chunk.iter_mut().enumerate()
+            {
                 let q = q0 + offset;
                 let d0 = &free[q];
                 // the polarization of the whole block first: the
@@ -353,6 +370,17 @@ impl Workspace {
                             &mut tools.mixed,
                         );
                         xd[i] = diagonal(&tools.scratch, tstp);
+                    }
+                    if let (Some(tagged), Some(td)) = (tagged, td.as_deref_mut()) {
+                        correlation_step(
+                            tstp,
+                            ctx,
+                            d,
+                            &tagged[q],
+                            &mut tools.scratch,
+                            &mut tools.mixed,
+                        );
+                        td[i] = diagonal(&tools.scratch, tstp);
                     }
                 }
             }
@@ -588,6 +616,29 @@ impl KPointMigdal {
             * w
     }
 
+    /// The correlation term `i sum_q w_q (D_q * Pi^{x, U}_q)^< (t, t)` of
+    /// the tagged cross polarization at the library step `tstp`: the part
+    /// of the extra correlation that carries the on-site `U` alone, for
+    /// the Hubbard channel of the cross diagram
+    /// (`docs/theory/channels.md`, section 4); zero without it.
+    pub fn tagged_correlation_at(&self, tstp: i64) -> f64 {
+        let records = &self
+            .workspace
+            .as_ref()
+            .expect("KPointMigdal: no entry has been called")
+            .tagged_correlation;
+        if records.is_empty() {
+            return 0.0;
+        }
+        let i = index(tstp, records[0].len());
+        let w = self.core.weight();
+        records
+            .iter()
+            .map(|c| (Complex::new(0.0, 1.0) * c[i]).re)
+            .sum::<f64>()
+            * w
+    }
+
     /// The entries of a run: the cell-periodic copy of the steps, the
     /// density and the displacement, the channels, then the self-energy
     /// of every step (accumulated into `sigma` when `accumulate` is set,
@@ -604,6 +655,7 @@ impl KPointMigdal {
         h_eff: &mut HamiltonianSet,
         accumulate: bool,
         extra: Option<&GreenSet>,
+        tagged: Option<&GreenSet>,
     ) -> Result<(), SolveError> {
         check_layout(&self.core, g, "KPointMigdal");
         if self.workspace.is_none() {
@@ -676,6 +728,7 @@ impl KPointMigdal {
             g,
             polarization,
             extra.map(GreenSet::as_slice),
+            tagged.map(GreenSet::as_slice),
         )?;
         let cell = core.cell_view(g, &ws.cell);
         for tstp in tstps {
@@ -718,6 +771,7 @@ impl KPointMigdal {
         sigma: &mut GreenSet,
         h_eff: &mut HamiltonianSet,
         extra: Option<&GreenSet>,
+        tagged: Option<&GreenSet>,
     ) -> Result<(), SolveError> {
         self.write(
             ctx,
@@ -728,6 +782,7 @@ impl KPointMigdal {
             h_eff,
             true,
             extra,
+            tagged,
         )
     }
 
@@ -740,6 +795,7 @@ impl KPointMigdal {
         sigma: &mut GreenSet,
         h_eff: &mut HamiltonianSet,
         extra: Option<&GreenSet>,
+        tagged: Option<&GreenSet>,
     ) -> Result<(), SolveError> {
         self.write(
             ctx,
@@ -750,10 +806,12 @@ impl KPointMigdal {
             h_eff,
             true,
             extra,
+            tagged,
         )
     }
 
     /// A propagation step, accumulated into `sigma` and `h_eff`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn add_step(
         &mut self,
         ctx: &SolverContext,
@@ -762,8 +820,19 @@ impl KPointMigdal {
         sigma: &mut GreenSet,
         h_eff: &mut HamiltonianSet,
         extra: Option<&GreenSet>,
+        tagged: Option<&GreenSet>,
     ) -> Result<(), SolveError> {
-        self.write(ctx, tstp..=tstp, Solve::Step, g, sigma, h_eff, true, extra)
+        self.write(
+            ctx,
+            tstp..=tstp,
+            Solve::Step,
+            g,
+            sigma,
+            h_eff,
+            true,
+            extra,
+            tagged,
+        )
     }
 }
 
@@ -810,6 +879,7 @@ impl SelfEnergy for KPointMigdal {
             h_eff,
             false,
             None,
+            None,
         )
     }
 
@@ -829,6 +899,7 @@ impl SelfEnergy for KPointMigdal {
             h_eff,
             false,
             None,
+            None,
         )
     }
 
@@ -840,7 +911,17 @@ impl SelfEnergy for KPointMigdal {
         sigma: &mut GreenSet,
         h_eff: &mut HamiltonianSet,
     ) -> Result<(), SolveError> {
-        self.write(ctx, tstp..=tstp, Solve::Step, g, sigma, h_eff, false, None)
+        self.write(
+            ctx,
+            tstp..=tstp,
+            Solve::Step,
+            g,
+            sigma,
+            h_eff,
+            false,
+            None,
+            None,
+        )
     }
 
     fn reset(&mut self) {}

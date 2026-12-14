@@ -762,6 +762,13 @@ impl Lattice {
         self.zeeman[i].initial()
     }
 
+    /// Whether the Zeeman field is identically zero at every time on
+    /// every site-orbital: a lattice symmetric in the two spins
+    /// (`docs/theory/kpoint-kanamori.md`, section 13).
+    pub fn zeeman_is_zero(&self) -> bool {
+        self.zeeman.iter().all(|c| c.v0 == 0.0 && c.v1 == 0.0)
+    }
+
     /// The instantaneous interaction when it is a uniform, nonzero
     /// Hubbard `U` without any bond: `Some(U(t))`, otherwise `None` (the
     /// rule of the cluster, `Cluster::uniform_hubbard_u`).

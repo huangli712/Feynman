@@ -52,6 +52,18 @@
 //! `PairLadder::new`; a bond between two site-orbitals is covered also
 //! then, the coupling of the pair being twice its amplitude.
 //!
+//! *Remarks* : *The folded ladder*
+//!
+//! In the particle-hole channel a pair is a type in both orientations.
+//! The rung is diagonal and the bubble couples two types of one spin
+//! pair `(s, t)` alone, so the ladder is block diagonal in the spin
+//! pair; without a Zeeman field the Green's function is the same for the
+//! two spins, and the blocks of spin down are the blocks of spin up under
+//! the flip of both spins. `PairLadder::folded` solves the types whose
+//! first member carries the spin up alone and closes the spin down on
+//! their flips (`docs/theory/kpoint-kanamori.md`, section 13); the
+//! two-particle blocks are rebuilt on the unfolded types.
+//!
 
 use std::ops::RangeInclusive;
 use std::sync::OnceLock;
@@ -82,7 +94,7 @@ use crate::sigma::kpoint_ladder::solve;
 
 use crate::sigma::channel_pair;
 use crate::sigma::kpoint_channel::Tagged;
-use crate::sigma::ladder::{kernels, screen, screen_with};
+use crate::sigma::ladder::{block, block_mut, kernels, screen, screen_with, step_blocks};
 use crate::sigma::pairs::{density_vertex, rung_pp};
 
 /// The phase `exp(i k . e)` of the vector `k` along the exponent `e`.
@@ -196,6 +208,19 @@ struct Types {
 /// estimate (`run::memory`).
 pub(crate) fn n_types(lattice: &Lattice, channel: Channel) -> usize {
     types_of(lattice, channel).len()
+}
+
+/// The number of types of the pair basis that the ladder of `channel`
+/// solves for `lattice` in a run of the driver: those of `n_types`,
+/// unless the particle-hole ladder folds them, on a lattice without a
+/// Zeeman field (`docs/theory/kpoint-kanamori.md`, section 13). The
+/// count of the memory estimate (`run::memory`) for a run.
+pub(crate) fn n_types_of_run(lattice: &Lattice, channel: Channel) -> usize {
+    if channel == Channel::Hole && lattice.zeeman_is_zero() {
+        types_of(lattice, channel).folded(0).0.len()
+    } else {
+        n_types(lattice, channel)
+    }
 }
 
 /// The types of `channel` of `lattice`: those of its on-site pairs and its
@@ -453,6 +478,42 @@ impl Types {
             }
         }
     }
+
+    /// The types whose first member carries the spin `s`, the table of
+    /// the solve of a folded ladder of the particle-hole channel
+    /// (`docs/theory/kpoint-kanamori.md`, section 13), and, for every
+    /// type of `self`, the type of that table that stands for it: the
+    /// type itself, or its flip `(a, b, r; 1 - s, 1 - t)`.
+    fn folded(&self, s: usize) -> (Types, Vec<usize>) {
+        assert!(
+            self.channel == Channel::Hole,
+            "the folded table is that of the particle-hole channel"
+        );
+        let same =
+            |x: &Type, y: &Type| x.a == y.a && x.b == y.b && x.s == y.s && x.t == y.t && x.d == y.d;
+        let types: Vec<Type> = self.types.iter().filter(|ty| ty.s == s).cloned().collect();
+        let mirror = self
+            .types
+            .iter()
+            .map(|ty| {
+                let mut flip = ty.clone();
+                flip.s = SPIN - 1 - ty.s;
+                flip.t = SPIN - 1 - ty.t;
+                types
+                    .iter()
+                    .position(|kept| same(kept, if ty.s == s { ty } else { &flip }))
+                    .expect("the flip of a type of the particle-hole channel is a type")
+            })
+            .collect();
+        (
+            Types {
+                channel: self.channel,
+                types,
+                bonds: self.bonds.clone(),
+            },
+            mirror,
+        )
+    }
 }
 
 /// The kind of the pairwise contraction of a group.
@@ -586,6 +647,58 @@ fn bubbles(types: &Types) -> Vec<Group> {
     groups
 }
 
+/// The unfolded table of a folded ladder: what rebuilds its two-particle
+/// blocks (`PairLadder::auxiliaries`).
+struct Folded {
+    /// The types of the unfolded table, the basis of the indices of the
+    /// blocks.
+    full: Types,
+
+    /// For every type of `full`, the type of the solve that stands for
+    /// it: the type itself when its first member carries the spin up, its
+    /// flip otherwise.
+    mirror: Vec<usize>,
+
+    /// The rung per step record on the unfolded types, the rung of the
+    /// type that stands for each one.
+    rung: Vec<DenseMat>,
+}
+
+/// The groups of the self-energy of spin down of a folded ladder: those
+/// of spin up with the spin of the partner line flipped, `t -> 1 - t`
+/// (`docs/theory/kpoint-kanamori.md`, section 13).
+fn flipped(groups: &[Group]) -> Vec<Group> {
+    groups
+        .iter()
+        .map(|g| Group {
+            spin_a: SPIN - 1 - g.spin_a,
+            spin_b: SPIN - 1 - g.spin_b,
+            ..g.clone()
+        })
+        .collect()
+}
+
+/// Copies the step `tstp` of the solution `t` of a folded ladder into
+/// the step of `out` on the unfolded types (`docs/theory/kpoint-kanamori.md`,
+/// section 13): the block of two types of one spin pair is the block of
+/// the types of the solve that stand for them, any other block zero.
+fn expand(tstp: i64, t: &ContourGreen, folded: &Folded, out: &mut ContourGreen) {
+    let Folded { full, mirror, .. } = folded;
+    let (m, big) = (t.size1, out.size1);
+    for (c, k, _, _) in step_blocks(tstp, t, 0) {
+        let tb = DenseMat::from_slice(m, m, block(t, c, k));
+        let ob = block_mut(out, c, k);
+        ob.fill(Complex::ZERO);
+        for (i, x) in full.types.iter().enumerate() {
+            for (j, y) in full.types.iter().enumerate() {
+                if (x.s, x.t) == (y.s, y.t) {
+                    ob[big * i + j] = tb.get(mirror[i], mirror[j]);
+                }
+            }
+        }
+    }
+}
+
 /// The groups of the self-energy of every spin of the external line: the
 /// pairs the types form with the external line as their first member
 /// (`pi = 0`, the sign `+1`) and, in the particle-particle channel, as
@@ -692,6 +805,11 @@ struct Workspace {
     /// (`Core::gauge_is_identity`) the approximation reads `g` itself and
     /// allocates no copy (V23 of the v5 plan).
     cell: Option<GreenSet>,
+
+    /// The solution and the screened ladder of every k point rebuilt on
+    /// the unfolded types of a folded ladder; unset until the first call
+    /// of `auxiliaries` (V30 of the v5 plan).
+    rebuilt: OnceLock<Box<(GreenSet, GreenSet)>>,
 }
 
 /// The tools of one chunk of k points: the bubble is written and read
@@ -765,6 +883,7 @@ impl Workspace {
             contour: ctx.contour.clone(),
             blocks: OnceLock::new(),
             cell: None,
+            rebuilt: OnceLock::new(),
         }
     }
 
@@ -786,6 +905,35 @@ impl Workspace {
             }
         }
         set
+    }
+
+    /// The solution and the screened ladder of every k point on the
+    /// unfolded types of a folded ladder, from the solution of the solve
+    /// (`docs/theory/kpoint-kanamori.md`, section 13).
+    fn rebuilt_of(&self, folded: &Folded) -> Box<(GreenSet, GreenSet)> {
+        let nk = self.solution.n_points();
+        let build = || {
+            GreenSet::from_fn(
+                &self.contour,
+                SpinLayout::Bosonic {
+                    n_orb: folded.full.len(),
+                },
+                nk,
+                |c, _, _| ContourGreen::new(c, Sign::Bose, Complex::ZERO),
+            )
+        };
+        let (mut chi, mut screened) = (build(), build());
+        for (q, t) in self.solution.as_slice().iter().enumerate() {
+            let (x, w) = (
+                chi.get_mut(KPointIdx(q), 0),
+                screened.get_mut(KPointIdx(q), 0),
+            );
+            for tstp in (MATSUBARA..=MATSUBARA).chain(0..=self.contour.nt) {
+                expand(tstp, t, folded, x);
+                screen(tstp, x, &folded.rung, w);
+            }
+        }
+        Box::new((chi, screened))
     }
 
     /// The bubble and the kernel of the steps `tstps` and the solve of
@@ -1035,7 +1183,7 @@ pub(crate) struct PairLadder {
     closings: [Vec<Group>; SPIN],
 
     /// The pair types, the basis of the indices of a block.
-    types: Types,
+    types: Box<Types>,
 
     /// The bosonic sets; allocated at the first entry.
     workspace: Option<Workspace>,
@@ -1057,6 +1205,13 @@ pub(crate) struct PairLadder {
     /// small; allocated at the first entry of a run that resolves the
     /// channel.
     tagged: Option<Box<Tagged>>,
+
+    /// The unfolded table of a folded ladder, the particle-hole channel
+    /// on a lattice without a Zeeman field
+    /// (`docs/theory/kpoint-kanamori.md`, section 13): `types` is then
+    /// the table of the solve, the types whose first member carries the
+    /// spin up; `None` for an unfolded ladder.
+    folded: Option<Box<Folded>>,
 }
 
 impl PairLadder {
@@ -1072,33 +1227,79 @@ impl PairLadder {
             Channel::Hole => AuxChannel::Hole,
         };
         // the screened ladder is built from the solution at the first call
-        // (V23b of the v5 plan)
-        let screened = ws.blocks.get_or_init(|| ws.screened_of(&self.rung));
-        ws.solution
-            .as_slice()
+        // (V23b of the v5 plan); a folded ladder rebuilds the solution and
+        // the screened ladder on the unfolded types (V30 of the v5 plan)
+        let (solution, screened, basis) = match &self.folded {
+            None => {
+                let screened = ws.blocks.get_or_init(|| ws.screened_of(&self.rung));
+                (
+                    ws.solution.as_slice(),
+                    screened.as_slice(),
+                    self.types.aux_basis(),
+                )
+            }
+            Some(folded) => {
+                let rebuilt = ws.rebuilt.get_or_init(|| ws.rebuilt_of(folded));
+                (
+                    rebuilt.0.as_slice(),
+                    rebuilt.1.as_slice(),
+                    folded.full.aux_basis(),
+                )
+            }
+        };
+        solution
             .iter()
-            .zip(screened.as_slice())
+            .zip(screened)
             .enumerate()
             .flat_map(|(q, (solution, screened))| {
-                channel_pair(
-                    channel,
-                    Some(q),
-                    None,
-                    self.types.aux_basis(),
-                    solution,
-                    screened,
-                )
+                channel_pair(channel, Some(q), None, basis.clone(), solution, screened)
             })
             .collect()
     }
     /// The ladder of `channel` for `lattice` on a grid with `nt`
-    /// real-time steps of `hstep`.
+    /// real-time steps of `hstep`: every pair of the channel in the
+    /// orientations the channel takes.
     pub(crate) fn new(
         lattice: &Lattice,
         nt: i64,
         hstep: f64,
         channel: Channel,
         name: &'static str,
+    ) -> PairLadder {
+        Self::build(lattice, nt, hstep, channel, name, false)
+    }
+
+    /// The ladder of `channel` for a run whose Green's function is
+    /// symmetric in the two spins: in the particle-hole channel on a
+    /// lattice without a Zeeman field the types whose first member
+    /// carries the spin up alone are solved, and the spin down closes on
+    /// their flips (`docs/theory/kpoint-kanamori.md`, section 13). Any
+    /// other lattice, and any other channel, gives the ladder of `new`.
+    pub(crate) fn folded(
+        lattice: &Lattice,
+        nt: i64,
+        hstep: f64,
+        channel: Channel,
+        name: &'static str,
+    ) -> PairLadder {
+        Self::build(lattice, nt, hstep, channel, name, true)
+    }
+
+    /// The number of pair types of the solve, the size of the blocks of
+    /// the ladder.
+    pub(crate) fn block_size(&self) -> usize {
+        self.m
+    }
+
+    /// The ladder of `channel`, folded when `fold` is asked and the
+    /// symmetry allows it.
+    fn build(
+        lattice: &Lattice,
+        nt: i64,
+        hstep: f64,
+        channel: Channel,
+        name: &'static str,
+        fold: bool,
     ) -> PairLadder {
         assert!(nt >= 1, "{name}: at least one real-time step");
         // a bond between a site-orbital and itself whose cell vector and its
@@ -1115,13 +1316,52 @@ impl PairLadder {
             "{name}: a bond between a site-orbital and itself whose cell vector and its reverse join the same two cells has no pair basis (docs/theory/kpoint_ladder.md, section 6)"
         );
         let core = Core::new(lattice);
-        let types = types_of(lattice, channel);
+        let full = types_of(lattice, channel);
+        // the folded table: the particle-hole channel alone, on a lattice
+        // without a Zeeman field
+        let folded = (fold && channel == Channel::Hole && lattice.zeeman_is_zero())
+            .then(|| Box::new(full.folded(0)));
+        let (types, folded) = match folded {
+            None => (full, None),
+            Some(boxed) => {
+                let (kept, mirror) = *boxed;
+                (
+                    kept,
+                    Some(Box::new(Folded {
+                        full,
+                        mirror,
+                        rung: Vec::new(),
+                    })),
+                )
+            }
+        };
         let kanamori = kanamori_vertex(lattice, nt, hstep, name).map(Box::new);
         let rung = match &kanamori {
             Some(vertex) => types.rungs_of(vertex),
             None => types.rungs(&core, nt, hstep),
         };
         let onsite = types.onsite_rung(&rung);
+        // the rung on the unfolded types: the rung of the type that stands
+        // for each one, the rung being invariant under the spin flip
+        let folded = folded.map(|mut folded| {
+            let rung: Vec<DenseMat> = rung
+                .iter()
+                .map(|r| {
+                    let mut big = DenseMat::zeros(folded.full.len());
+                    for (i, p) in folded.mirror.iter().enumerate() {
+                        big.set(i, i, r.get(*p, *p));
+                    }
+                    big
+                })
+                .collect();
+            folded.rung = rung;
+            folded
+        });
+        // the spin down closes on the flip of the types of spin up
+        let mut closings = closings(&types);
+        if folded.is_some() {
+            closings[1] = flipped(&closings[0]);
+        }
         PairLadder {
             core,
             channel,
@@ -1130,12 +1370,13 @@ impl PairLadder {
             rung,
             kanamori,
             bubbles: bubbles(&types),
-            closings: closings(&types),
-            types,
+            closings,
+            types: Box::new(types),
             workspace: None,
             onsite,
             resolved: false,
             tagged: None,
+            folded,
             sigma_h: vec![
                 vec![DenseMat::zeros(lattice.n_site_orbitals()); SPIN * lattice.nk()];
                 nt as usize + 2
@@ -1466,5 +1707,113 @@ mod tests {
                 assert!(j == k || rung.get(k, j).abs() < 1e-14, "({k}, {j})");
             }
         }
+    }
+
+    /// The cell of two orbitals under the Kanamori lists, `U = 2`,
+    /// `U' = 1.2`, `J = 0.3`.
+    fn kanamori_atom() -> Lattice {
+        let c = Coupling::constant;
+        Lattice::new(
+            vec![1],
+            vec![vec![1.0]],
+            vec![vec![0.0]],
+            2,
+            vec![c(0.0); 2],
+            Vec::new(),
+            vec![c(2.0); 2],
+            Vec::new(),
+            c(0.0),
+        )
+        .unwrap()
+        .with_kanamori(vec![c(0.3); 2], vec![c(1.2); 2])
+        .unwrap()
+    }
+
+    /// V30 (`docs/theory/kpoint-kanamori.md`, section 13): the folded
+    /// ladder solves the types whose first member carries the spin up,
+    /// six for the two orbitals of a cell against twelve, five on the
+    /// ring with a bond against ten; a lattice with a Zeeman field and
+    /// the particle-particle channel are not folded. The mirror sends
+    /// every type of spin down to its flip, the two spins exchanged; the
+    /// rung on the unfolded types is the density part of each type; the
+    /// self-energy of spin down closes on the groups of spin up with the
+    /// spins of the lines flipped.
+    #[test]
+    fn the_folded_ladder_solves_the_types_of_spin_up() {
+        let atom = kanamori_atom();
+        let unfolded = PairLadder::new(&atom, 1, 0.05, Channel::Hole, "test");
+        let folded = PairLadder::folded(&atom, 1, 0.05, Channel::Hole, "test");
+        assert_eq!((unfolded.block_size(), folded.block_size()), (12, 6));
+        assert!(unfolded.folded.is_none());
+        let table = folded.folded.as_ref().expect("the ladder is folded");
+        assert_eq!(table.full.len(), 12);
+        // the solve: the types of spin up alone, in the order of the table
+        assert!(folded.types.types.iter().all(|ty| ty.s == 0));
+        // the mirror: the type itself for spin up, its flip for spin down
+        for (i, ty) in table.full.types.iter().enumerate() {
+            let kept = &folded.types.types[table.mirror[i]];
+            assert_eq!(kept.s, 0, "{i}");
+            assert_eq!(kept.d, ty.d, "{i}");
+            assert_eq!(
+                (kept.a, kept.b, kept.t),
+                (ty.a, ty.b, if ty.s == 0 { ty.t } else { SPIN - 1 - ty.t }),
+                "{i}"
+            );
+        }
+        // the rung on the unfolded types: the density part of each type
+        let rung = &table.rung[0];
+        for (i, ty) in table.full.types.iter().enumerate() {
+            let want = if ty.a == ty.b {
+                2.0
+            } else if ty.s == ty.t {
+                1.2 - 0.3
+            } else {
+                1.2
+            };
+            assert!(
+                (rung.get(i, i).re - want).abs() < 1e-14,
+                "{i}: {}",
+                rung.get(i, i)
+            );
+            for j in 0..table.full.len() {
+                assert!(j == i || rung.get(i, j).abs() < 1e-14, "({i}, {j})");
+            }
+        }
+        // the closing of spin down: the groups of spin up, the lines of
+        // the flipped spins
+        assert_eq!(folded.closings[1].len(), folded.closings[0].len());
+        for (down, up) in folded.closings[1].iter().zip(&folded.closings[0]) {
+            assert_eq!(
+                (down.spin_a, down.spin_b),
+                (SPIN - 1 - up.spin_a, SPIN - 1 - up.spin_b)
+            );
+            assert_eq!(down.pairs, up.pairs);
+            assert_eq!(down.q, up.q);
+            assert_eq!(down.e, up.e);
+        }
+        // the unfolded ladder closes both spins on their own types
+        assert!(!unfolded.closings[0].is_empty() && !unfolded.closings[1].is_empty());
+        // the ring with a bond: five types against ten
+        let bonded = ring(4, -1.0, Coupling::constant(1.0), Coupling::constant(0.5));
+        let (a, b) = (
+            PairLadder::new(&bonded, 1, 0.05, Channel::Hole, "test"),
+            PairLadder::folded(&bonded, 1, 0.05, Channel::Hole, "test"),
+        );
+        assert_eq!((a.block_size(), b.block_size()), (10, 5));
+        assert_eq!(n_types_of_run(&bonded, Channel::Hole), 5);
+        assert_eq!(n_types(&bonded, Channel::Hole), 10);
+        // a Zeeman field and the particle-particle channel: not folded
+        let field = atom
+            .clone()
+            .with_zeeman(vec![Coupling::constant(0.2); 2])
+            .unwrap();
+        let in_field = PairLadder::folded(&field, 1, 0.05, Channel::Hole, "test");
+        assert_eq!(in_field.block_size(), 12);
+        assert!(in_field.folded.is_none());
+        assert_eq!(n_types_of_run(&field, Channel::Hole), 12);
+        let pair = PairLadder::folded(&atom, 1, 0.05, Channel::Pair, "test");
+        assert_eq!(pair.block_size(), 6);
+        assert!(pair.folded.is_none());
+        assert_eq!(n_types_of_run(&atom, Channel::Pair), 6);
     }
 }

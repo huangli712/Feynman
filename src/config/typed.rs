@@ -774,29 +774,6 @@ fn check_observables(
             );
             continue;
         }
-        // the total double occupancy of the Hubbard-Holstein table with a
-        // bond: the potential energy of its electronic part carries the
-        // channel of the interaction energy (`docs/theory/channels.md`,
-        // section 4); the cross diagram adds a phonon-line term without
-        // an electronic vertex at the outer time, and its channel is not
-        // resolved
-        if model == Model::HubbardHolstein
-            && spec.kind == crate::config::observables::ObservableKind::DoubleOccupancyTotal
-            && let Some(l) = lattice.or(holstein.map(|h| &h.lattice))
-            && !l.v.is_empty()
-            && KPointHubbardHolstein::parts(&l.approximation).is_some_and(|(_, cross)| cross)
-        {
-            report(
-                format!("observables.list.{n}"),
-                line_of("list"),
-                format!(
-                    "not available with a non-local V term for {}: the Hubbard channel of the cross diagram is not resolved (docs/theory/channels.md, section 4)",
-                    l.approximation
-                ),
-                diags,
-            );
-            continue;
-        }
         // the total double occupancy of a lattice under the Kanamori
         // lists: its uniform Hubbard `U` is not defined and the channel of
         // the interaction energy is not resolved under the lists
@@ -2306,6 +2283,9 @@ fn check_drives(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::Path;
+
     use super::*;
 
     use crate::config::cluster::{CLUSTER_APPROXIMATIONS, KANAMORI_APPROXIMATIONS};
@@ -2610,25 +2590,22 @@ mod tests {
             resolve_as(&two_orbitals(approx), Model::HubbardHolstein).unwrap();
         }
         // with a bond the total double occupancy comes from the channel of
-        // the electronic part: admitted without the cross diagram, refused
-        // with it
+        // the interaction energy: admitted without the cross diagram and,
+        // since V29 of the v5 plan, with it
         let observed = |approx: &str| {
             format!(
                 "[hubbard-holstein]\napproximation = \"{approx}\"\nnk = [4]\nu = [1.0]\n{bond}g = 0.3\n[observables]\nlist = [\"double_occupancy_total\"]\n{SOLVER_TABLE}"
             )
         };
-        for approx in ["gw+migdal", "tpp+migdal", "tph+migdal"] {
+        for approx in [
+            "gw+migdal",
+            "tpp+migdal",
+            "tph+migdal",
+            "gw+migdal+cross",
+            "tpp+migdal+cross",
+            "tph+migdal+cross",
+        ] {
             resolve_as(&observed(approx), Model::HubbardHolstein).unwrap();
-        }
-        for approx in ["gw+migdal+cross", "tpp+migdal+cross", "tph+migdal+cross"] {
-            let diags = resolve_as(&observed(approx), Model::HubbardHolstein).unwrap_err();
-            assert!(
-                diags.iter().any(|d| d.path == "observables.list.0"
-                    && d.message.contains(&format!(
-                        "not available with a non-local V term for {approx}"
-                    ))),
-                "{approx}: {diags:?}"
-            );
         }
         // the base point of the one-shot mode: the ladders are reported on
         // `solver.base` for the ring of two sites, every name is admitted
@@ -2885,23 +2862,24 @@ mod tests {
             "2b+migdal"
         );
         // with a bond the total double occupancy comes from the channel of
-        // the second Born part (V20b of the v5 plan): admitted for
-        // `2b+migdal`, refused for `2b+migdal+cross`, whose cross diagram
-        // has no channel resolved
+        // the interaction energy (V20b of the v5 plan): admitted for
+        // `2b+migdal`, and since V29 for the four names with the cross
+        // diagram, whose Hubbard channel joins the one of the electronic
+        // part (`docs/theory/channels.md`, section 4)
         let text = format!(
             "[hubbard-holstein]\nnk = [2]\nu = [1.0]\n{bond}g = 0.3\n[observables]\nlist = [\"double_occupancy_total\"]\n{SOLVER_TABLE}"
         );
         resolve_as(&text, Model::HubbardHolstein).unwrap();
-        let text = format!(
-            "[hubbard-holstein]\nnk = [2]\nu = [1.0]\n{bond}g = 0.3\napproximation = \"2b+migdal+cross\"\n[observables]\nlist = [\"double_occupancy_total\"]\n{SOLVER_TABLE}"
-        );
-        let diags = resolve_as(&text, Model::HubbardHolstein).unwrap_err();
-        assert!(
-            diags.iter().any(|d| d.path == "observables.list.0"
-                && d.message
-                    .contains("not available with a non-local V term for 2b+migdal+cross")),
-            "{diags:?}"
-        );
+        // on the ring of two sites the ladders take no self-bond; the case
+        // of the four k points in `hubbard_holstein_combinations_are_reported`
+        // covers them
+        for name in ["2b+migdal+cross", "gw+migdal+cross"] {
+            let text = format!(
+                "[hubbard-holstein]\nnk = [2]\nu = [1.0]\n{bond}g = 0.3\napproximation = \"{name}\"\n[observables]\nlist = [\"double_occupancy_total\"]\n{SOLVER_TABLE}"
+            );
+            let config = resolve_as(&text, Model::HubbardHolstein).unwrap();
+            assert_eq!(config.approximation(), name);
+        }
         let text = format!("[holstein]\nnk = [2]\nu = [1.0]\ng = 0.3\n{SOLVER_TABLE}");
         let diags = resolve_as(&text, Model::Holstein).unwrap_err();
         assert_eq!(diags.len(), 1, "{diags:?}");
@@ -3326,6 +3304,49 @@ mod tests {
         let config = ok(&text);
         assert_eq!(config.preset, "base");
         assert_eq!(config.solver.nt, 200);
+    }
+
+    /// The example configurations under `configs/`: one that defines the
+    /// `release` preset defines the `quick` one too, with the four keys of
+    /// its base `[solver]` table.
+    #[test]
+    fn examples_with_a_release_preset_define_the_quick_one() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("configs");
+        let mut checked = 0;
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("toml") {
+                continue;
+            }
+            let root = parse(&fs::read_to_string(&path).unwrap()).unwrap();
+            let Some(profiles) = root.get("profile").and_then(Value::as_table) else {
+                continue;
+            };
+            if profiles.get("release").is_none() {
+                continue;
+            }
+            let name = path.display();
+            let quick = profiles
+                .get("quick")
+                .and_then(Value::as_table)
+                .unwrap_or_else(|| panic!("{name}: no quick preset"))
+                .get("solver")
+                .and_then(Value::as_table)
+                .unwrap_or_else(|| panic!("{name}: no solver table in the quick preset"));
+            let base = root.get("solver").and_then(Value::as_table).unwrap();
+            for key in ["nt", "ntau", "tmax", "order"] {
+                assert_eq!(
+                    quick.get(key),
+                    base.get(key),
+                    "{name}: profile.quick.solver.{key}"
+                );
+            }
+            checked += 1;
+        }
+        assert!(
+            checked > 0,
+            "no example with a release preset under configs/"
+        );
     }
 
     #[test]

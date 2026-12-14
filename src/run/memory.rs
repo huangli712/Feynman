@@ -104,7 +104,12 @@
 //! cluster table the pair of tagged self-energies and the pair of tagged
 //! screened interactions; on a lattice two sets with the layout of `G`,
 //! the buffers of the chunks and the lines of the tagged screened
-//! interactions (`channel_objects`).
+//! interactions (`channel_objects`). Since V29 of the v5 plan the four
+//! names with the cross diagram of the `hubbard-holstein` table resolve
+//! the channel with a bond as well: the objects of their electronic part
+//! and, for the Hubbard channel of the cross diagram, one more set with
+//! the layout of `G` (its tagged cross self-energy) and one scalar boson
+//! per q point (its tagged cross polarization).
 //!
 //! Since V23b of the v5 plan a bosonic set written and read within one
 //! step alone is a buffer of the chunks of the k points, and a set that
@@ -116,7 +121,21 @@
 //! `2 (tstp + 1) + (ntau + 1)` for a step `tstp`. The lines of the
 //! second Born are those of one step alone: every evaluation handles one
 //! step.
-//! *Remarks* : *Workspaces*
+//! step.
+//!
+//! Since V27 of the v5 plan a run whose list of observables asks for a
+//! two-particle table (`two_particle` or `equal_time`) keeps what
+//! `auxiliaries` builds at its first call beside the objects of the main
+//! approximation (`auxiliary_objects`): on a lattice under `gw` the two
+//! susceptibilities and the screened interaction, three sets of `SPIN nk`
+//! bosons `n` (V23b); under the ladders one set of their screened blocks,
+//! of the pair basis with `V` bonds or the Kanamori lists, two for a
+//! folded particle-hole ladder (V30 of the v5 plan); under `toa` two
+//! sets; under `flex` the five sets of its channels; a name of a phonon
+//! table keeps those of its electronic part alone, for a selection that
+//! names a channel. A cluster hands out its solution and its screened
+//! blocks as stored, and the phonon polarization is kept by the solve:
+//! nothing more on either.
 //!
 //! A `DysonWorkspace` of the solver order `k` for blocks `s x s` is
 //! `(3 k^2 + 5 k + 19) s^2` blocks of the start-up systems and the
@@ -138,7 +157,7 @@ use crate::model::{BareVertex, Cluster, Lattice};
 use crate::run::execute::{base, one_shot};
 use crate::run::observables::asks_total_double_occupancy;
 use crate::run::probe::{conserving, probe_steps};
-use crate::sigma::{KPointChannel, PairBasis, PairChannel, n_types};
+use crate::sigma::{KPointChannel, PairBasis, PairChannel, n_types, n_types_of_run};
 
 /// The bytes of one block of a contour: one `Complex`.
 const COMPLEX: f64 = 16.0;
@@ -513,7 +532,7 @@ fn lattice_objects(name: &str, lattice: &Lattice, grid: Grid, solver: &Solver) -
     let ladder = |stage: &mut Stage, channel: KPointChannel| {
         cell(stage);
         if lattice.has_v() || lattice.has_kanamori() {
-            let m = n_types(lattice, channel);
+            let m = n_types_of_run(lattice, channel);
             boson(stage, 3, m);
             buffers(stage, nk, 2, m);
             records(stage, nk, m);
@@ -657,7 +676,12 @@ fn lattice_objects(name: &str, lattice: &Lattice, grid: Grid, solver: &Solver) -
 /// screened interactions are buffers of the chunks of the k points, and
 /// their lines are kept per k point and spin: the lines of one step under
 /// `2b`, the step records under `gw`; under the ladders of the pair basis
-/// two step records per k point.
+/// two step records per k point. A name with the cross diagram of the
+/// `hubbard-holstein` table adds the objects of the cross diagram for its
+/// Hubbard channel beside those of its electronic part: one set with the
+/// layout of `G` (the tagged cross self-energy) and one scalar bosonic
+/// contour per q point (the tagged cross polarization;
+/// `docs/theory/channels.md`, section 4).
 fn channel_objects(table: &Table, name: &str, grid: Grid, solver: &Solver, copy: f64) -> f64 {
     let (threads, k) = (solver.threads, solver.order);
     // a bosonic set written and read within one step alone: a buffer per
@@ -679,6 +703,17 @@ fn channel_objects(table: &Table, name: &str, grid: Grid, solver: &Solver, copy:
         }
         Table::Lattice(lattice) if name != "hf" => {
             let (n, nk) = (lattice.n_site_orbitals(), lattice.nk());
+            // the objects of the cross diagram for its Hubbard channel:
+            // the tagged cross self-energy, a set with the layout of `G`,
+            // and the tagged cross polarization, one scalar boson per q
+            // point (`docs/theory/channels.md`, section 4); the name of
+            // the electronic part alone resolves the rest
+            let cross = if name.ends_with("+cross") {
+                copy + grid.contours(nk, 1)
+            } else {
+                0.0
+            };
+            let name = name.strip_suffix("+cross").unwrap_or(name);
             // the lines of the tagged screened interactions, the size of
             // their blocks, and their number per chunk of k points
             let (lines, size, per_chunk) = match name {
@@ -690,31 +725,101 @@ fn channel_objects(table: &Table, name: &str, grid: Grid, solver: &Solver, copy:
                     } else {
                         KPointChannel::Hole
                     };
-                    let m = n_types(lattice, channel);
+                    let m = n_types_of_run(lattice, channel);
                     (grid.records(2 * nk, m, k), m, 2)
                 }
                 // no other name of a lattice table resolves the channel
                 _ => return 0.0,
             };
-            2.0 * copy + lines + buffers(nk, per_chunk, size)
+            2.0 * copy + lines + buffers(nk, per_chunk, size) + cross
         }
         _ => 0.0,
     }
 }
 
+/// The sets `auxiliaries` builds at its first call for the approximation
+/// `name` of a lattice table (V27 of the v5 plan): what the writers of the
+/// two-particle tables keep beside the objects of the solve. The
+/// susceptibilities and the screened interaction of `gw` are three sets of
+/// `SPIN nk` bosons `n` (V23b); a ladder keeps one set of its screened
+/// blocks, of the pair basis with `V` bonds or the Kanamori lists, and a
+/// folded particle-hole ladder two, its solution and its screened ladder
+/// rebuilt on the unfolded types (V30 of the v5 plan); `toa`
+/// its truncated ladder and its screened ladder, two sets; `flex` the five
+/// sets of its channels. A name of a phonon table exposes the blocks of
+/// its electronic part alone, and only for a selection that names a
+/// channel (`channeled`). A cluster hands out its solution and its
+/// screened blocks as stored, and the phonon polarization is kept by the
+/// solve: nothing more on either.
+fn auxiliary_objects(table: &Table, name: &str, grid: Grid, channeled: bool) -> f64 {
+    let Table::Lattice(lattice) = table else {
+        return 0.0;
+    };
+    // the electronic part of a name of a phonon table
+    let (part, phonons) = match name.split_once("+migdal") {
+        Some((part, _)) => (part, true),
+        None => (name, false),
+    };
+    if phonons && !channeled {
+        return 0.0;
+    }
+    let (n, nk) = (lattice.n_site_orbitals(), lattice.nk());
+    match part {
+        "gw" => grid.contours(3 * SPIN * nk, n),
+        "tpp" | "tph" => {
+            if lattice.has_v() || lattice.has_kanamori() {
+                let channel = if part == "tpp" {
+                    KPointChannel::Pair
+                } else {
+                    KPointChannel::Hole
+                };
+                // a folded ladder rebuilds its two sets on the unfolded
+                // types (V30 of the v5 plan)
+                let full = n_types(lattice, channel);
+                let sets = if n_types_of_run(lattice, channel) < full {
+                    2
+                } else {
+                    1
+                };
+                grid.contours(sets * nk, full)
+            } else {
+                grid.contours(SPIN * nk, n)
+            }
+        }
+        "toa" => grid.contours(2 * SPIN * nk, n),
+        "flex" => grid.contours(5 * SPIN * nk, n),
+        // `hf` and `2b` hand out no block, `migdal` its polarization as stored
+        _ => 0.0,
+    }
+}
+
 /// Whether the run resolves the interaction energy by channel
-/// (`docs/theory/channels.md`, section 5): the model has a bond, the list
-/// of observables asks for the total double occupancy and the
-/// approximation carries the channel (the Hubbard-Holstein table without
-/// the cross diagram).
+/// (`docs/theory/channels.md`, section 5): the model has a bond and the
+/// list of observables asks for the total double occupancy. On the
+/// Hubbard-Holstein table the four names with the cross diagram carry the
+/// channel since V29 of the v5 plan; `hf` keeps its Hartree-Fock part
+/// alone (`channel_objects`).
 fn channel(config: &Config, table: &Table) -> bool {
     let bonded = match table {
         Table::Cluster(cluster, kanamori) => !*kanamori && cluster.has_v(),
         Table::Lattice(lattice) => lattice.has_v(),
     };
-    bonded
-        && asks_total_double_occupancy(&config.observables.list)
-        && !config.approximation().ends_with("+cross")
+    bonded && asks_total_double_occupancy(&config.observables.list)
+}
+
+/// Whether the list of observables asks for a two-particle table, whose
+/// rows the approximation hands out through `auxiliaries`, and whether a
+/// selection names a channel: the electronic blocks of `[hubbard-holstein]`
+/// are exposed for it alone (`run::holstein`).
+fn asks_two_particle(config: &Config) -> (bool, bool) {
+    let (mut asked, mut channeled) = (false, false);
+    for spec in &config.observables.list {
+        for selection in [&spec.two_particle, &spec.equal_time].into_iter().flatten() {
+            asked = true;
+            channeled |= !selection.channels.is_empty();
+        }
+    }
+    (asked, channeled)
 }
 
 /// The peak memory of the run of `config`: `None` for a configuration
@@ -739,8 +844,18 @@ pub fn estimate(config: &Config) -> Option<MemoryEstimate> {
     } else {
         0.0
     };
+    // the sets `auxiliaries` builds at the first call of the writers of the
+    // two-particle tables, beside the objects of the main approximation
+    // (V27 of the v5 plan); the base point of the one-shot mode and the
+    // probe solves keep none
+    let (asked, channeled) = asks_two_particle(config);
+    let auxiliary = if asked {
+        auxiliary_objects(&table, name, full, channeled)
+    } else {
+        0.0
+    };
     let mut peak = Stage {
-        payload: 3.0 * copy + main.payload + tagged,
+        payload: 3.0 * copy + main.payload + tagged + auxiliary,
         workspaces: main.workspaces + dyson,
     };
     if one_shot(config) {
@@ -1003,7 +1118,9 @@ mod tests {
         assert_eq!(lattice_objects("tph-full", &lattice, GRID, &solver), None);
         // with bonds: the second Born screens in two buffers more, with
         // their lines (V23b of the v5 plan), the ladders run in the pair
-        // basis, `5` and `10` pairs for one nearest-neighbour bond
+        // basis, `5` pairs for one nearest-neighbour bond in a run: the
+        // particle-hole ladder is folded, `10` types unfolded (V30 of the
+        // v5 plan)
         let bonded = ring(4, true);
         let objects = |name: &str| lattice_objects(name, &bonded, GRID, &solver).unwrap();
         assert_eq!(objects("2b"), with(stage(1.0, 0, 0.0), 2.0 * lines8));
@@ -1017,8 +1134,8 @@ mod tests {
         assert_eq!(
             objects("tph"),
             with(
-                stage(350.0, 0, VIE2 * 100.0),
-                GRID.records(4, 10, solver.order)
+                stage(87.5, 0, VIE2 * 25.0),
+                GRID.records(4, 5, solver.order)
             )
         );
         // `2b+migdal` of the phonon tables takes the bonds through its
@@ -1137,6 +1254,9 @@ mod tests {
                 n_types(&types, KPointChannel::Pair),
                 n_types(&types, KPointChannel::Hole),
             );
+            // the run folds the particle-hole ladder (V30 of the v5 plan)
+            let m_run = n_types_of_run(&types, KPointChannel::Hole);
+            assert_eq!(m_run, m_pair, "n = {n}");
             assert_eq!(
                 (m_pair, m_hole),
                 (n * (2 * n - 1), 2 * n * (2 * n - 1)),
@@ -1171,7 +1291,7 @@ mod tests {
                     }
                     assert_eq!(
                         ptph,
-                        one(3, m_hole) + grid.contours(2 * chunks, m_hole) + records(nk, m_hole),
+                        one(3, m_run) + grid.contours(2 * chunks, m_run) + records(nk, m_run),
                         "tph, n = {n}, nk = {nk}"
                     );
                     assert_eq!(
@@ -1338,7 +1458,8 @@ mod tests {
         let (nk, order) = (lattice.nk(), solver.order);
         let copy = GRID.contours(2 * nk, 1);
         let pairs = n_types(&lattice, KPointChannel::Pair);
-        let holes = n_types(&lattice, KPointChannel::Hole);
+        // the run folds the particle-hole ladder (V30 of the v5 plan)
+        let holes = n_types_of_run(&lattice, KPointChannel::Hole);
         let buffers = |count: usize| count as f64 * SCALAR;
         let sets = 2.0 * copy;
         for (name, expected) in [
@@ -1370,6 +1491,97 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// The sets `auxiliaries` builds at its first call on a lattice
+    /// (`auxiliary_objects`): the ring of four cells keeps three sets of
+    /// `SPIN nk` bosons `n` under `gw`, one under `tpp` and `tph` without
+    /// bonds, two under `toa`, five under `flex`, nothing under `hf` and
+    /// `2b`; with the bond the ladders keep one set of their pair basis; a
+    /// name of a phonon table keeps the sets of its electronic part for a
+    /// selection that names a channel alone; a cluster keeps nothing.
+    #[test]
+    fn l9_auxiliary_objects_on_a_lattice() {
+        let plain = ring(4, false);
+        let bonded = ring(4, true);
+        let nk = plain.nk();
+        let sets = |count: usize| count as f64 * SCALAR;
+        let table = Table::Lattice(plain.clone());
+        for (name, expected) in [
+            ("hf", 0.0),
+            ("2b", 0.0),
+            ("gw", sets(3 * SPIN * nk)),
+            ("tpp", sets(SPIN * nk)),
+            ("tph", sets(SPIN * nk)),
+            ("toa", sets(2 * SPIN * nk)),
+            ("flex", sets(5 * SPIN * nk)),
+        ] {
+            assert_eq!(
+                auxiliary_objects(&table, name, GRID, true),
+                expected,
+                "{name}"
+            );
+        }
+        let table = Table::Lattice(bonded.clone());
+        for (channel, name) in [(KPointChannel::Pair, "tpp"), (KPointChannel::Hole, "tph")] {
+            let m = n_types(&bonded, channel);
+            // a folded ladder rebuilds two sets on the unfolded types (V30
+            // of the v5 plan)
+            let sets = if n_types_of_run(&bonded, channel) < m {
+                2
+            } else {
+                1
+            };
+            assert_eq!(
+                auxiliary_objects(&table, name, GRID, true),
+                GRID.contours(sets * nk, m),
+                "{name}"
+            );
+        }
+        // the phonon tables: the electronic part for a selection that names
+        // a channel alone
+        let table = Table::Lattice(plain);
+        for name in ["gw+migdal", "gw+migdal+cross"] {
+            let expected = sets(3 * SPIN * nk);
+            assert_eq!(
+                auxiliary_objects(&table, name, GRID, true),
+                expected,
+                "{name}"
+            );
+            assert_eq!(auxiliary_objects(&table, name, GRID, false), 0.0, "{name}");
+        }
+        for name in ["migdal", "2b+migdal", "2b+migdal+cross"] {
+            assert_eq!(auxiliary_objects(&table, name, GRID, true), 0.0, "{name}");
+        }
+        // a cluster hands out its blocks as stored
+        let table = Table::Cluster(dimer(true), false);
+        assert_eq!(auxiliary_objects(&table, "gw", GRID, true), 0.0);
+    }
+
+    /// The estimate counts those sets when the list of observables asks for
+    /// a two-particle table: the ring of four cells under `gw` keeps three
+    /// sets of `SPIN nk` bosons more with `two_particle` in the list and
+    /// the same workspaces; a cluster keeps nothing more.
+    #[test]
+    fn l10_estimate_counts_the_auxiliaries() {
+        let table = "[lattice]\napproximation = \"gw\"\nnk = [4]\nhopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\nu = [1.0]\nmu = 0.5\n";
+        let observable = "[observables]\nlist = [\"two_particle\"]\n[observables.two_particle]\nt = [5]\nwindow = 2\nnfft = 64\nquantity = \"chi\"\nchannel = \"charge\"\n";
+        let plain = estimate(&config(Model::Lattice, table, "")).unwrap();
+        let asked = estimate(&config(Model::Lattice, &format!("{table}{observable}"), "")).unwrap();
+        let extra = (3 * SPIN * 4) as f64 * SCALAR;
+        assert_eq!(asked.payload - plain.payload, extra);
+        assert_eq!(asked.workspaces, plain.workspaces);
+        assert_eq!(asked.peak - plain.peak, extra);
+        // a cluster: the blocks are handed out as stored
+        let observable = "[observables]\nlist = [\"two_particle\"]\n[observables.two_particle]\nt = [5]\nwindow = 2\nnfft = 64\nquantity = \"chi\"\nchannel = \"pp\"\n";
+        let plain = estimate(&config(Model::Cluster, &dimer_table("tpp"), "")).unwrap();
+        let asked = estimate(&config(
+            Model::Cluster,
+            &format!("{}{observable}", dimer_table("tpp")),
+            "",
+        ))
+        .unwrap();
+        assert_eq!(asked, plain);
     }
 
     #[test]

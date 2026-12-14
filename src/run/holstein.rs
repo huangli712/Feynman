@@ -18,6 +18,7 @@
 //! (`docs/theory/optical.md`, section 12.5).
 
 use kadanoffbaym::types::MATSUBARA;
+use kadanoffbaym::weights::Integrator;
 
 use kadanoffbaym::observables::correlation_energy;
 
@@ -165,7 +166,8 @@ impl Part {
     ) -> Result<Part, RunError> {
         let part = match (hubbard, name) {
             (false, "migdal") => Part::Migdal(Box::new(KPointMigdal::new(model, nt, dt))),
-            (true, _) => match KPointHubbardHolstein::from_name(name, model, nt, dt) {
+            (true, _) => match KPointHubbardHolstein::from_name_spin_symmetric(name, model, nt, dt)
+            {
                 Some(hh) => Part::HubbardHolstein(Box::new(hh)),
                 None => {
                     return Err(RunError::Unsupported {
@@ -264,7 +266,9 @@ pub(super) fn run(
     // the total double occupancy of a lattice with bonds needs the
     // interaction energy by channel of the second Born part
     // (`docs/theory/channels.md`, section 5)
-    if hubbard && grid.lattice.has_v() && asks_total_double_occupancy(&config.observables.list) {
+    let channel =
+        hubbard && grid.lattice.has_v() && asks_total_double_occupancy(&config.observables.list);
+    if channel {
         part.solver().resolve_channels();
     }
     let approx = part.solver();
@@ -288,6 +292,9 @@ pub(super) fn run(
         Part::HubbardHolstein(hh) => {
             let (electronic, migdal) = (hh.electronic(), hh.migdal());
             let n_m = cell_particle_number(MATSUBARA, &grid.lattice, &g);
+            // the Hubbard channel of the cross diagram per step, for the
+            // rows of the total double occupancy
+            let mut cross_channel = Vec::new();
             let series: Vec<Step> = (0..=nt)
                 .map(|tstp| {
                     let sigma_h: Vec<_> = (0..nk)
@@ -329,11 +336,33 @@ pub(super) fn run(
                             * grid.lattice.weight()
                             - 0.5 * migdal.extra_correlation_at(tstp)
                     });
+                    // the Hubbard channel of the cross diagram
+                    // (`docs/theory/channels.md`, section 4): the Galitskii
+                    // term of its tagged cross self-energy, the on-site `U`
+                    // alone, less one half of the correlation of its tagged
+                    // cross polarization, the record of the Migdal part
+                    if channel && hh.cross().is_some() {
+                        cross_channel.push(cross_channel_at(
+                            tstp,
+                            hh.as_ref(),
+                            &g,
+                            nk,
+                            grid.lattice.weight(),
+                            &grid.grid.integ,
+                            beta,
+                            dt,
+                        ));
+                    }
                     sigma_h_series.push(sigma_h);
                     phonon_field.push(migdal.field_at(tstp));
                     with_part(phonons(tstp, &grid, &model, &g, migdal), e_u + e_cross)
                 })
                 .collect();
+            // the channel of the cross diagram joins the one of the
+            // electronic part for the rows of the total double occupancy
+            if channel && hh.cross().is_some() {
+                hh.add_cross_channel(cross_channel);
+            }
             (n_m, series)
         }
         Part::Migdal(migdal) => {
@@ -545,4 +574,46 @@ pub(super) fn run(
         double_occupancy_total_rows,
         statistics: diagnostics.on.then_some(statistics),
     })
+}
+
+/// The interaction energy of the Hubbard channel of the cross diagram at
+/// the library step `tstp` (`docs/theory/channels.md`, section 4): the
+/// Galitskii term of its tagged cross self-energy, the on-site `U` alone,
+/// summed over the k points and the spins with their weights, less one
+/// half of the correlation of its tagged cross polarization, the record
+/// of the Migdal part.
+///
+/// # Panics
+///
+/// Panics when the approximation has no cross diagram or its channel is
+/// not resolved.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn cross_channel_at(
+    tstp: i64,
+    hh: &KPointHubbardHolstein,
+    g: &GreenSet,
+    nk: usize,
+    weight: f64,
+    integ: &Integrator,
+    beta: f64,
+    dt: f64,
+) -> f64 {
+    let tagged = hh
+        .tagged_sigma_cross()
+        .expect("KPointHubbardHolstein: the channel of the cross diagram is not resolved");
+    (0..nk)
+        .flat_map(|k| (0..SPIN).map(move |spin| (k, spin)))
+        .map(|(k, spin)| {
+            correlation_energy(
+                tstp,
+                g.get(KPointIdx(k), spin),
+                tagged.get(KPointIdx(k), spin),
+                integ,
+                beta,
+                dt,
+            )
+        })
+        .sum::<f64>()
+        * weight
+        - 0.5 * hh.migdal().tagged_correlation_at(tstp)
 }

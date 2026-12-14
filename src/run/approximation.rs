@@ -246,7 +246,11 @@ pub(super) enum LatticeApproximation {
 
 impl LatticeApproximation {
     /// The approximation of `name` for `lattice` on a grid of `nt` steps
-    /// of `hstep`.
+    /// of `hstep`. The run solves from the thermal state of the lattice,
+    /// symmetric in the two spins without a Zeeman field: `tph` is built
+    /// for such a run (`KPointTPH::new_spin_symmetric`), its pair basis
+    /// folded without a field (`docs/theory/kpoint-kanamori.md`, section
+    /// 13).
     pub(super) fn new(
         name: &str,
         lattice: &Lattice,
@@ -262,7 +266,9 @@ impl LatticeApproximation {
             ))),
             "gw" => LatticeApproximation::GW(Box::new(KPointGW::new(lattice, nt, hstep))),
             "tpp" => LatticeApproximation::TMatrixPP(Box::new(KPointTPP::new(lattice, nt, hstep))),
-            "tph" => LatticeApproximation::TMatrixPH(Box::new(KPointTPH::new(lattice, nt, hstep))),
+            "tph" => LatticeApproximation::TMatrixPH(Box::new(KPointTPH::new_spin_symmetric(
+                lattice, nt, hstep,
+            ))),
             "toa" => LatticeApproximation::Toa(Box::new(KPointToa::new(lattice, nt, hstep))),
             "flex" => LatticeApproximation::Flex(Box::new(KPointFlex::new(lattice, nt, hstep))),
             _ => {

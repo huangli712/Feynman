@@ -29,4 +29,7 @@ pub use error::RunError;
 
 pub use execute::{DrudeEstimate, RunReport, execute, execute_with, execute_with_budget};
 
+#[cfg(test)]
+pub(crate) use holstein::cross_channel_at;
+
 pub use statistics::Statistics;
