@@ -20,7 +20,9 @@
 //! one-electron atom, the golden standard
 //! `tests/golden/p12-migdal-ring-quench.txt` (and `-release.txt`), written by
 //! `write_golden_migdal_ring_quench` (ignored), and the combination `2b+migdal`
-//! with a non-local bond through its second Born part (H23).
+//! with a non-local bond through its second Born part (H23), and the
+//! combinations of V25 of the v5 plan with GW and the ladders (H27 to
+//! H30, `docs/theory/migdal.md`, section 9).
 
 // the shared helpers of `util` are used in full by the other test binaries
 #![allow(dead_code, unused_imports)]
@@ -44,12 +46,13 @@ use feynman::greens::{GreenSet, HamiltonianSet, KPointIdx, SPIN, SpinLayout};
 use feynman::kernels::Pair;
 use feynman::model::{Coupling, Drive, DriveShape, Holstein, Lattice, Pulse, Term};
 use feynman::observables::{
-    cell_particle_number, drift, interaction_energy, momentum_fluctuation_matsubara, phonon_energy,
-    phonon_number, potential_energy,
+    cell_particle_number, cell_spin, drift, interaction_energy, momentum_fluctuation_matsubara,
+    phonon_energy, phonon_number, potential_energy,
 };
 use feynman::output::write_table;
 use feynman::sigma::{
-    KPointHartreeFock, KPointHubbardHolstein, KPointMigdal, KPointSecondBorn, SelfEnergy,
+    KPointGW, KPointHartreeFock, KPointHubbardHolstein, KPointMigdal, KPointSecondBorn, KPointTPH,
+    KPointTPP, SelfEnergy,
 };
 
 use feynman::kernels::{bubble1_step, bubble2_lines_step, clear_step};
@@ -670,17 +673,17 @@ fn h6_hubbard_holstein_limits_and_conservation() {
     let mut hh = KPointHubbardHolstein::new(&model, nt, HSTEP);
     let (g, _) = run.solve(&mut hh);
     let s = phonon_series(&run, &g, hh.migdal());
-    let born = hh.born();
+    let electronic = hh.electronic();
     let etot: Vec<f64> = (0..=nt)
         .map(|tstp| {
             let blocks: Vec<DenseMat> = (0..4)
-                .flat_map(|k| (0..SPIN).map(move |spin| born.sigma_at(tstp, k, spin).clone()))
+                .flat_map(|k| (0..SPIN).map(move |spin| electronic.sigma_at(tstp, k, spin).clone()))
                 .collect();
             let e_u = potential_energy(
                 tstp,
                 &lattice,
                 &g,
-                hh.sigma_born(),
+                hh.sigma_electronic(),
                 &blocks,
                 &run.integ,
                 beta,
@@ -741,17 +744,17 @@ fn h23_hubbard_holstein_with_bonds() {
     let mut hh = KPointHubbardHolstein::new(&model, nt, HSTEP);
     let (g, _) = run.solve(&mut hh);
     let s = phonon_series(&run, &g, hh.migdal());
-    let born = hh.born();
+    let electronic = hh.electronic();
     let etot: Vec<f64> = (0..=nt)
         .map(|tstp| {
             let blocks: Vec<DenseMat> = (0..4)
-                .flat_map(|k| (0..SPIN).map(move |spin| born.sigma_at(tstp, k, spin).clone()))
+                .flat_map(|k| (0..SPIN).map(move |spin| electronic.sigma_at(tstp, k, spin).clone()))
                 .collect();
             let e_u = potential_energy(
                 tstp,
                 &lattice,
                 &g,
-                hh.sigma_born(),
+                hh.sigma_electronic(),
                 &blocks,
                 &run.integ,
                 beta,
@@ -996,7 +999,7 @@ fn h10_hubbard_holstein_error_curves() {
         let mut hh = KPointHubbardHolstein::new(&model, nt, hstep);
         let (g, _) = run.solve(&mut hh);
         let s = phonon_series(&run, &g, hh.migdal());
-        let born = hh.born();
+        let electronic = hh.electronic();
         let (model0, model1) = (
             ed_ring(n, t, u0, gc, 1.0, u0 / 2.0, m),
             ed_ring(n, t, u1, gc, 1.0, u0 / 2.0, m),
@@ -1007,13 +1010,15 @@ fn h10_hubbard_holstein_error_curves() {
         for k in 0..=nt {
             let tstp = k;
             let blocks: Vec<DenseMat> = (0..n)
-                .flat_map(|kk| (0..SPIN).map(move |spin| born.sigma_at(tstp, kk, spin).clone()))
+                .flat_map(|kk| {
+                    (0..SPIN).map(move |spin| electronic.sigma_at(tstp, kk, spin).clone())
+                })
                 .collect();
             let e_u = potential_energy(
                 tstp,
                 &lattice,
                 &g,
-                hh.sigma_born(),
+                hh.sigma_electronic(),
                 &blocks,
                 &run.integ,
                 beta,
@@ -1222,16 +1227,16 @@ fn hh_potential_energy(
 ) -> f64 {
     let lattice = &run.lattice;
     let dt = run.contour.tmax() / run.contour.nt as f64;
-    let born = hh.born();
+    let electronic = hh.electronic();
     let blocks: Vec<DenseMat> = (0..lattice.nk())
         .flat_map(|k| (0..SPIN).map(move |spin| (k, spin)))
-        .map(|(k, spin)| born.sigma_at(tstp, k, spin).clone())
+        .map(|(k, spin)| electronic.sigma_at(tstp, k, spin).clone())
         .collect();
     let e_u = potential_energy(
         tstp,
         lattice,
         g,
-        hh.sigma_born(),
+        hh.sigma_electronic(),
         &blocks,
         &run.integ,
         run.contour.beta,
@@ -2313,4 +2318,242 @@ fn h26_cross_diagram_with_bonds_threads() {
         dg <= 1e-13 && ds <= 1e-13 && dc <= 1e-13,
         "threads: G {dg:.3e}, Sigma {ds:.3e}, cross {dc:.3e}"
     );
+}
+
+/// The names of the combination of V25 of the v5 plan: an electronic
+/// approximation of the lattice and the Migdal part, with and without the
+/// cross diagram (`docs/theory/migdal.md`, section 9).
+const COMBINATIONS: [&str; 6] = [
+    "gw+migdal",
+    "tpp+migdal",
+    "tph+migdal",
+    "gw+migdal+cross",
+    "tpp+migdal+cross",
+    "tph+migdal+cross",
+];
+
+/// The electronic approximation `x` of the lattice behind the trait
+/// (`gw`, `tpp`, `tph`).
+fn lattice_approximation(x: &str, lattice: &Lattice, nt: i64, hstep: f64) -> Box<dyn SelfEnergy> {
+    match x {
+        "gw" => Box::new(KPointGW::new(lattice, nt, hstep)),
+        "tpp" => Box::new(KPointTPP::new(lattice, nt, hstep)),
+        "tph" => Box::new(KPointTPH::new(lattice, nt, hstep)),
+        other => panic!("no lattice approximation `{other}`"),
+    }
+}
+
+/// The combination of the name `name` of `[hubbard-holstein]` for `model`.
+fn combination(name: &str, model: &Holstein, nt: i64, hstep: f64) -> KPointHubbardHolstein {
+    KPointHubbardHolstein::from_name(name, model, nt, hstep)
+        .unwrap_or_else(|| panic!("no combination `{name}`"))
+}
+
+/// The density per site of the Hubbard-Holstein ring of `n` sites in the
+/// Matsubara slot of an undriven run under the name `name` of the
+/// combination, on `threads` threads.
+#[allow(clippy::too_many_arguments)]
+fn combination_density(
+    n: usize,
+    t: f64,
+    u: f64,
+    g: f64,
+    mu: f64,
+    name: &str,
+    threads: usize,
+) -> (f64, GreenSet, GreenSet) {
+    let lattice = ring(n, t, Coupling::constant(u), mu);
+    let model = holstein(&lattice, vec![Coupling::constant(g); n], vec![1.0; n]);
+    let mut run = LatticeRun::with_grid(&lattice, 4, 0.5, 10, 64, 5.0, HSTEP);
+    run.solver.threads = threads;
+    let nt = run.contour.nt;
+    let mut hh = combination(name, &model, nt, HSTEP);
+    let (g, sigma) = run.solve(&mut hh);
+    (cell_particle_number(MATSUBARA, &lattice, &g), g, sigma)
+}
+
+/// Case H27 (V25 of the v5 plan): the limits of the combinations on the
+/// ring of `N = 4`: `U = 0` leaves the Migdal run and `g = 0` the run of
+/// the electronic approximation alone, for the six names.
+#[test]
+fn h27_combination_limits() {
+    let (nt, ntau, beta, hstep) = (5, 8, 5.0, 0.05);
+    for name in COMBINATIONS {
+        let x = name.strip_suffix("+cross").unwrap_or(name);
+        let x = x.strip_suffix("+migdal").unwrap();
+        // U = 0: the Migdal run
+        let free = ring(4, -1.0, Coupling::constant(0.0), 1.0);
+        let run = LatticeRun::with_grid(&free, 2, 0.5, nt, ntau, beta, hstep);
+        let model = holstein(&free, vec![Coupling::constant(0.4); 4], vec![1.0; 4]);
+        let (gm, sm) = run.solve(&mut KPointMigdal::new(&model, nt, hstep));
+        let (gh, sh) = run.solve(&mut combination(name, &model, nt, hstep));
+        let (dgm, dsm) = (set_difference(&gh, &gm), set_difference(&sh, &sm));
+        // g = 0: the electronic approximation alone
+        let lattice = ring(4, -1.0, Coupling::driven(1.0, 2.0, Drive::step(0.0)), 1.0);
+        let run_x = LatticeRun::with_grid(&lattice, 2, 0.5, nt, ntau, beta, hstep);
+        let model_x = holstein(&lattice, vec![Coupling::constant(0.0); 4], vec![1.0; 4]);
+        let (gx, sx) = run_x.solve(lattice_approximation(x, &lattice, nt, hstep).as_mut());
+        let (ghx, shx) = run_x.solve(&mut combination(name, &model_x, nt, hstep));
+        let (dgx, dsx) = (set_difference(&ghx, &gx), set_difference(&shx, &sx));
+        eprintln!(
+            "H27: {name}: U = 0: G {dgm:.3e} Sigma {dsm:.3e}; g = 0: G {dgx:.3e} Sigma {dsx:.3e}"
+        );
+        assert!(
+            dgm <= 1e-13 && dsm <= 1e-13,
+            "{name}: U = 0: G {dgm:.3e}, Sigma {dsm:.3e}"
+        );
+        assert!(
+            dgx <= 1e-13 && dsx <= 1e-13,
+            "{name}: g = 0: G {dgx:.3e}, Sigma {dsx:.3e}"
+        );
+    }
+}
+
+/// Case H28 (V25 of the v5 plan): the conservation of the combinations on
+/// the ring of `N = 4` after the quench `U: 1 -> 2` at the constant
+/// `g = 0.4`: `N` and `E_0 + E_U + E_ep + E_ph` per cell stay at their
+/// values at the quench for the six names, at the level of `2b+migdal`
+/// and `2b+migdal+cross`; the same quench from a
+/// polarized state (a Zeeman field switched off with the quench)
+/// conserves `S^z`, which the spin-symmetric quench cannot see.
+#[test]
+fn h28_combination_conserves_the_energy() {
+    let (beta, gc) = (5.0, 0.4f64);
+    for polarized in [false, true] {
+        let zeeman = if polarized {
+            Coupling::driven(0.3, 0.0, Drive::step(0.0))
+        } else {
+            Coupling::constant(0.0)
+        };
+        let lattice = ring(4, -1.0, Coupling::driven(1.0, 2.0, Drive::step(0.0)), 1.0)
+            .with_zeeman(vec![zeeman])
+            .unwrap();
+        let model = holstein(&lattice, vec![Coupling::constant(gc); 4], vec![1.0; 4]);
+        let run = LatticeRun::with_grid(
+            &lattice,
+            profile_order(),
+            0.5,
+            40,
+            profile_ntau(),
+            beta,
+            HSTEP,
+        );
+        let nt = run.contour.nt;
+        for name in COMBINATIONS
+            .into_iter()
+            .chain(["2b+migdal", "2b+migdal+cross"])
+        {
+            let mut hh = combination(name, &model, nt, HSTEP);
+            let (g, _) = run.solve(&mut hh);
+            let s = phonon_series(&run, &g, hh.migdal());
+            let etot: Vec<f64> = (0..=nt)
+                .map(|tstp| {
+                    let e_u = hh_potential_energy(&hh, tstp, &run, &g);
+                    s.e0[tstp as usize] + e_u + s.e_ep[tstp as usize] + s.e_ph[tstp as usize]
+                })
+                .collect();
+            let (dn, de) = (drift(&s.n, 0, s.n[0]), drift(&etot, 0, s.n[0]));
+            let sz: Vec<f64> = (0..=nt).map(|tstp| cell_spin(tstp, &lattice, &g)).collect();
+            let dsz = drift(&sz, 0, s.n[0]);
+            // the polarized state carries a spin: the drift of `S^z` is
+            // measured on a non-zero value
+            if polarized {
+                assert!(
+                    sz[0].abs() > 1.0e-2,
+                    "{name}: S^z {:+.3e} at the quench",
+                    sz[0]
+                );
+            }
+            eprintln!(
+                "H28: {name}, polarized {polarized}: |dN|/N {dn:.3e}, |dE|/N {de:.3e}, |dS^z|/N {dsz:.3e}"
+            );
+            // measured: quick |dN|/N at most 1.19e-3, |dE|/N 3.16e-3,
+            // |dS^z|/N 9.4e-5; release 1.81e-5, 5.76e-5, 1.16e-6 (`2b+migdal`:
+            // 9.0e-6, 5.0e-5, 6.6e-7); the thresholds are three times the
+            // measured values, rounded up
+            let (tol_n, tol_e, tol_sz) = if is_release() {
+                (5.5e-5, 1.75e-4, 3.5e-6)
+            } else {
+                (3.6e-3, 9.5e-3, 3.0e-4)
+            };
+            assert!(dn <= tol_n, "{name}: |dN|/N {dn:.3e}");
+            assert!(de <= tol_e, "{name}: |dE|/N {de:.3e}");
+            assert!(dsz <= tol_sz, "{name}: |dS^z|/N {dsz:.3e}");
+        }
+    }
+}
+
+/// Case H29 (V25 of the v5 plan): the cross diagram is the term of the
+/// order `U g^2` under GW and under the ladders too. On the atom and on
+/// the dimer at `mu = 0.3` the mixed difference of the density error
+/// against the exact diagonalization per `U g^2` has the baseline of H11
+/// without the cross diagram and loses the order `U g^2` with it.
+#[test]
+fn h29_combination_mixed_term() {
+    let (mu, m) = (0.3, 8usize);
+    for x in ["gw", "tpp", "tph"] {
+        let plain = format!("{x}+migdal");
+        let with = format!("{x}+migdal+cross");
+        for (geometry, n, t) in [("atom", 1usize, 0.0), ("dimer", 2, -0.3)] {
+            let error = |u: f64, g: f64, cross: bool| {
+                let name = if cross { &with } else { &plain };
+                combination_density(n, t, u, g, mu, name, 1).0 - hh_exact_density(n, t, u, g, mu, m)
+            };
+            let (mut worst_base, mut worst_cross) = (0.0f64, 0.0f64);
+            for u in [0.1, 0.05] {
+                for g in [0.1, 0.05] {
+                    let mixed = |cross: bool| {
+                        (error(u, g, cross) - error(u, 0.0, cross) - error(0.0, g, cross)
+                            + error(0.0, 0.0, cross))
+                            / (u * g * g)
+                    };
+                    let (base, cross) = (mixed(false), mixed(true));
+                    eprintln!(
+                        "H29: {x} {geometry} U {u:.2} g {g:.2}: E / (U g^2) base {base:+.3e} cross {cross:+.3e}"
+                    );
+                    worst_base = worst_base.max(base.abs());
+                    worst_cross = worst_cross.max(cross.abs());
+                }
+            }
+            eprintln!(
+                "H29: {x} {geometry}: worst |E / (U g^2)| base {worst_base:.3e} cross {worst_cross:.3e}"
+            );
+            // measured (quick and release alike): the atom base 1.570, 1.567,
+            // 1.532 and cross 3.6e-2, 3.4e-2, 6.6e-2 for `gw`, `tpp`, `tph`;
+            // the dimer base 3.3e-2 and cross 9.4e-3, 1.03e-2, 9.4e-3 (H11:
+            // 1.58 and 2.3e-2, 3.3e-2 and 9.8e-3); the thresholds are those
+            // of H11, the atom's cross bound at three times the measured
+            let (base_min, cross_max) = if n == 1 {
+                (1.0, 0.2)
+            } else {
+                (1.0e-2, 0.5 * worst_base)
+            };
+            assert!(
+                worst_base > base_min,
+                "{x} {geometry}: the baseline misses the term ({worst_base:.3e})"
+            );
+            assert!(
+                worst_cross < cross_max,
+                "{x} {geometry}: the cross diagram leaves {worst_cross:.3e}"
+            );
+        }
+    }
+}
+
+/// Case H30 (V25 of the v5 plan): one and four threads give the same `G`
+/// and `Sigma` for the combination with the cross diagram of GW and of
+/// each ladder.
+#[test]
+fn h30_combination_threads() {
+    for x in ["gw", "tpp", "tph"] {
+        let name = format!("{x}+migdal+cross");
+        let (n1, g1, s1) = combination_density(4, -1.0, 1.0, 0.4, 1.0, &name, 1);
+        let (n4, g4, s4) = combination_density(4, -1.0, 1.0, 0.4, 1.0, &name, 4);
+        let (dg, ds) = (set_difference(&g1, &g4), set_difference(&s1, &s4));
+        eprintln!("H30: {name}: n {n1:.9} against {n4:.9}, G {dg:.3e} Sigma {ds:.3e}");
+        assert!(
+            dg <= 1e-13 && ds <= 1e-13,
+            "{name}: threads: G {dg:.3e}, Sigma {ds:.3e}"
+        );
+    }
 }

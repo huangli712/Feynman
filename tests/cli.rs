@@ -1449,6 +1449,107 @@ fn holstein_tables_are_accepted() {
     assert_eq!(exit_code(&out), 0, "{}", text(&out));
 }
 
+/// V25 of the v5 plan: the six names of `[hubbard-holstein]` are admitted
+/// by the binary, and three of them, one per electronic approximation,
+/// run through it; the ladders refuse the nearest-neighbour bond of a
+/// ring of two sites and every name with the cross diagram a bond between
+/// two site-orbitals; an unknown name is reported.
+#[test]
+fn hubbard_holstein_combinations() {
+    let names = [
+        "gw+migdal",
+        "tpp+migdal",
+        "tph+migdal",
+        "gw+migdal+cross",
+        "tpp+migdal+cross",
+        "tph+migdal+cross",
+    ];
+    let body = |name: &str, nk: &str, bonds: &str| {
+        format!(
+            "[hubbard-holstein]\napproximation = \"{name}\"\nnk = {nk}\n{bonds}u = [1.0]\nmu = -1.0\ng = 0.3\nomega = 1.0\n"
+        )
+    };
+    for name in names {
+        let path = scratch(
+            "hubbard-holstein-combination",
+            &format!("{}{SOLVER}", body(name, "[4]", "")),
+        );
+        let out = dry(&["hubbard-holstein", path.as_str(), "--threads", "2"]);
+        assert_eq!(exit_code(&out), 0, "{}", text(&out));
+        assert_eq!(
+            config_summary(&out),
+            expected_summary_with("hubbard-holstein", "base", 2, "out", name)
+        );
+    }
+    // a real run of one name per electronic approximation, on a short grid
+    for name in ["gw+migdal", "tpp+migdal+cross", "tph+migdal+cross"] {
+        let path = scratch(
+            "hubbard-holstein-combination",
+            &format!("{}[solver]\n{SMALL_SOLVER}", body(name, "[4]", "")),
+        );
+        let dir = env::temp_dir().join(format!("feynman-cli-{}-combination", id()));
+        let out = run(&[
+            "hubbard-holstein",
+            path.as_str(),
+            "--output-dir",
+            dir.to_str().unwrap(),
+        ]);
+        assert_eq!(exit_code(&out), 0, "{}", text(&out));
+        let report = stdout(&out);
+        assert!(report.contains("run.drift_sz = "), "{report}");
+        assert!(dir.join("energy.txt").is_file(), "{}", dir.display());
+        let _ = fs::remove_dir_all(&dir);
+    }
+    // the nearest-neighbour bond of a ring of two sites has no pair basis
+    for (name, x) in [("tpp+migdal", "tpp"), ("tph+migdal+cross", "tph")] {
+        let path = scratch(
+            "hubbard-holstein-combination",
+            &format!(
+                "{}{SOLVER}",
+                body(name, "[2]", "v = [{ oi = 0, oj = 0, r = [1], v = 0.5 }]\n")
+            ),
+        );
+        let out = dry(&["hubbard-holstein", path.as_str()]);
+        assert_config_error(
+            &out,
+            &[
+                &format!(
+                    "hubbard-holstein.v (line 4): approximation \"{x}\" takes no bond between a site-orbital and itself"
+                ),
+                "the ring of two sites has no pair basis",
+            ],
+        );
+    }
+    // a bond between two site-orbitals with the cross diagram
+    for name in ["gw+migdal+cross", "tpp+migdal+cross", "tph+migdal+cross"] {
+        let path = scratch(
+            "hubbard-holstein-combination",
+            &format!(
+                "[hubbard-holstein]\napproximation = \"{name}\"\nnk = [2]\norbitals = 2\nv = [{{ oi = 0, oj = 1, r = [0], v = 0.5 }}]\nu = [1.0, 1.0]\ng = 0.3\nomega = 1.0\n{SOLVER}"
+            ),
+        );
+        let out = dry(&["hubbard-holstein", path.as_str()]);
+        assert_config_error(
+            &out,
+            &[&format!(
+                "hubbard-holstein.v (line 5): approximation \"{name}\" takes a bond of a site-orbital to itself alone"
+            )],
+        );
+    }
+    // no other electronic approximation combines
+    let path = scratch(
+        "hubbard-holstein-combination",
+        &format!("{}{SOLVER}", body("flex+migdal", "[4]", "")),
+    );
+    let out = dry(&["hubbard-holstein", path.as_str()]);
+    assert_config_error(
+        &out,
+        &[
+            "hubbard-holstein.approximation (line 2): expected one of 2b+migdal, 2b+migdal+cross, gw+migdal, gw+migdal+cross, tpp+migdal, tpp+migdal+cross, tph+migdal, tph+migdal+cross, found \"flex+migdal\"",
+        ],
+    );
+}
+
 #[test]
 fn holstein_table_errors() {
     // the [lattice] table does not know the phonon keys
