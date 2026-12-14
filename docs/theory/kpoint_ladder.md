@@ -168,7 +168,11 @@ bond types `(a, b, r; s, t)` for the two spins: in the particle-particle
 channel in the order listed, in the particle-hole channel every pair
 also in the reversed order, `(a, a, 0; down, up)` and `(b, a, -r; t, s)`,
 as `PairBasis::bonded` builds them. The rung is diagonal, `U_a(t)` for
-an on-site type and the coupling of the pair for the others.
+an on-site type and the coupling of the pair for the others. In a run
+without a Zeeman field the momentum-space ladder of the particle-hole
+channel solves the types whose first member carries the spin up alone and
+closes the spin down on their flips (`kpoint-kanamori.md`, section 13);
+the cluster basis and the general constructor keep both orientations.
 
 A bond `(a, b, r, v)` of the lattice (`lattice.md`, section 3) joins
 the pairs `(R, a) - (R + r, b)`, the real-space image of `V(q)`: for
@@ -264,4 +268,8 @@ Hartree-Fock does not agree with the cluster there.
 The Zeeman field (`lattice.md`, section 1) enters the two spin blocks of
 the one-particle Hamiltonian alone; the bubbles and the ladders are
 solved per `(q, spin)` as before, with `G_{k up}` differing from
-`G_{k down}`, and the equations of this document are unchanged.
+`G_{k down}`, and the equations of this document are unchanged. The
+ladder in the pair basis of the particle-hole channel then takes every
+type, both orientations of a pair: its folding (`kpoint-kanamori.md`,
+section 13) needs the two spins to be equal and stands without a field
+alone.

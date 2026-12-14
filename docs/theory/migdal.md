@@ -581,7 +581,18 @@ with `D_q` the same self-consistent propagator in every term. The
 code needs no other term: `E_U^{cross}` is the `correlation_energy` of
 the cross self-energy, the exchange term included, minus `1 / 2` of the
 cross phonon energy, and the electron-phonon column is evaluated with
-the total polarization `Pi_q + Pi^{cross, dir}_q + Pi^{x}_q`.
+the total polarization `Pi_q + Pi^{cross, dir}_q + Pi^{x}_q`. The Hubbard
+channel of the diagram, for the total double occupancy with a bond (V29
+of the v5 plan), is the same relation for the on-site vertex alone: the
+cross self-energy under the on-site vertex, `Sigma^{x, U}` (the two
+direct terms at `U`), and the on-site part `Pi^{x, U}` of the
+opposite-spin direct polarization,
+
+```math
+E_U^{x, U} = ( Re Tr[ Sigma^{x, U} G ] - E_ep^{x, U} ) / 2,
+```
+
+(`docs/theory/channels.md`, section 4).
 
 *Conservation*: `N` follows from the phase invariance of the electrons
 and `E`, once the drives have ended, from the time-translation

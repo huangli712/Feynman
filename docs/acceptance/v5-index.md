@@ -3185,6 +3185,419 @@ The commit is the owner's; HEAD `5f12f06` does not compile until the
 repair of the destructure of `KPointHubbardHolstein::write` (16.4) is
 committed.
 
+## 18. The estimator, the cell of two sites and the comment (V27)
+
+### 18.1 What the stage delivers
+
+1. *The estimator counts the blocks of the two-particle observables*
+   (`src/run/memory.rs`). A run whose list of observables asks for
+   `two_particle` or `equal_time` keeps what `auxiliaries` builds at its
+   first call beside the objects of the solve. `auxiliary_objects` counts
+   it for the approximation of a lattice table: `gw` its two
+   susceptibilities and its screened interaction, three sets of `SPIN nk`
+   bosons `n` (V23b); the ladders one set of their screened blocks, of
+   the pair basis with `V` bonds or the Kanamori lists, of `SPIN nk`
+   bosons `n` without; `toa` two sets, `flex` the five sets of its
+   channels. A name of a phonon table keeps the sets of its electronic
+   part alone, and only for a selection that names a channel
+   (`asks_two_particle`). A cluster hands out its solution and its
+   screened blocks as stored, and the phonon polarization is kept by the
+   solve: nothing is added on either. The interface of the estimator is
+   unchanged; the base point of the one-shot mode and the probe solves
+   keep no block and are not changed.
+2. *The case K12* (`tests/lattice_kanamori.rs`): a cell of two sites at
+   the basis positions `0` and `1 / 2`, two orbitals per site, the
+   Kanamori lists on both sites (`kanamori_two_site`), against its
+   real-space cluster for the five approximations on one to three cells,
+   through a Fourier transform with the phases of the basis and the
+   orbital indices (`fourier_to_cluster_basis`, `tests/util/lattice.rs`;
+   the two earlier transforms are its cases of one orbital per site and
+   of one site per cell). This is the first case of a cell with several
+   sites: before it the phases of the gauge between distinct basis
+   positions were exercised by the hoppings alone.
+3. *The comment of T1* (`tests/threading.rs`) says that the runs agree
+   to `1e-12`, as its assertion and the header of the file.
+
+The decision 7 (c) and (d) and the first residue of the decision 9 are
+closed by these.
+
+### 18.2 The review of the amended plan
+
+The amendment (the stages V27 to V31) went through one Momus round on
+blocking problems (R36: the calibration criterion inconsistent with the
+records, the closed form `n (2n - 1)` valid for a cell of one site
+alone, the closing condition of V31) and three restricted confirmation
+rounds on the amended passages: the first left one item, the criterion
+had to be decidable (an upper bound cannot be guaranteed since the
+estimator leaves allocations uncounted, and V23b measured the estimate
+above and below the peak in one boot); the second accepted the band and
+left two clauses (the direction of the diagnosis was reversed, the
+historical range was stated without its scope); the third passed. *The
+criterion of the calibration*, for V27 and for V30: the cases are
+measured back to back within one boot and `measured / estimated` lies in
+`[0.90, 1.10]` on every case; above 1.10 the estimate is low (something
+is not counted), below 0.90 it is high.
+
+### 18.3 The unit tests
+
+`l9_auxiliary_objects_on_a_lattice` and
+`l10_estimate_counts_the_auxiliaries` (`src/run/memory.rs`): the sets of
+every name on the ring of four cells, with the bond, on a phonon table
+with and without a channel, on a cluster; and the estimate of `gw` with
+`two_particle` in the list grows by exactly the three sets with the same
+workspaces, while the estimate of a cluster is unchanged. The eleven
+unit tests of the module pass; the library is clean under clippy.
+
+### 18.4 The calibration
+
+The release binary of 16:50 (the estimator of this stage), one thread,
+`--memory-budget 8`, `/usr/bin/time -v`, ten cases back to back within
+one boot (16:54 to 17:01 on 2026-12-14, the load of the machine 7 to 10
+from other processes). The column *before* is the estimate of the same
+configuration without the observable, what such runs were estimated at
+before this stage.
+
+| case | before | estimated | measured | measured / estimated |
+|---|---|---|---|---|
+| `gw` on `4 x 4`, `two_particle` (`chi`, `charge`) | `100.99 MB` | `132.64 MB` | `124.99 MB` | 0.942 (1.238) |
+| `gw+migdal` on `4 x 4`, `two_particle` (`screened`, `gw`) | `149.38 MB` | `181.02 MB` | `173.18 MB` | 0.957 (1.159) |
+| `gw+migdal` on `4 x 4`, `equal_time` (`charge`) | `149.38 MB` | `181.02 MB` | `172.65 MB` | 0.954 (1.159) |
+| `tpp+migdal` on `4 x 4`, `two_particle` (`pp`) | `117.36 MB` | `127.90 MB` | `119.19 MB` | 0.932 (1.016) |
+| `tpp` on `4 x 4` with a bond, `two_particle` (`pp`) | `454.61 MB` | `586.48 MB` | `579.11 MB` | 0.987 (1.274) |
+| `tpp` on `4 x 4` with the lists, `two_particle` (`pp`) | `733.73 MB` | `923.62 MB` | `886.69 MB` | 0.960 (1.208) |
+| control: `tpp` of the dimer with a bond, `two_particle` | `18.71 MB` | `18.71 MB` | `19.82 MB` | 1.059 |
+| control: `2b+migdal` on `4 x 4`, the polarization | `86.18 MB` | `86.18 MB` | `87.77 MB` | 1.018 |
+| control: the dimer without the observable | - | `18.71 MB` | `20.30 MB` | 1.085 |
+| control: `2b+migdal` with `double_occupancy_total` (the input of V20b) | - | `108.91 MB` | `110.58 MB` | 1.015 |
+
+The lattice cases run at the release preset (`100 / 100`), the dimer on
+the grid of the input of V20b (`nt = 40`, `ntau = 48`). Every ratio lies
+in `[0.90, 1.10]`: the criterion holds. Before the stage four of the six
+cases with a two-particle observable were above the band, the estimate
+low by 16 to 27 percent; `tpp+migdal` was inside already because its
+electronic part keeps one small set. On that case the measured peak
+grows little with the blocks (V25b measured `113.5 MB` without and
+`114.9 MB` with them): they are built after the Matsubara stage, into
+the scratch it leaves, so the estimate that adds them to the main stage
+is conservative there, by 7 percent.
+
+### 18.5 The case K12
+
+The quick profile (the debug build): 126 s for the case, 156 s for the
+suite (K1 to K12, eleven cases).
+
+| approximation | `G`, one to three cells | `Sigma`, one to three cells |
+|---|---|---|
+| `hf` | `7.8e-16`, `3.5e-15`, `4.8e-15` | `0`, `0`, `0` |
+| `2b` | `1.7e-15`, `1.6e-15`, `2.3e-15` | `1.1e-15`, `1.8e-15`, `1.7e-15` |
+| `gw` | `1.1e-15`, `1.6e-15`, `2.7e-15` | `1.0e-15`, `2.2e-15`, `3.0e-15` |
+| `tpp` | `1.2e-15`, `1.9e-15`, `2.1e-15` | `4.7e-16`, `1.4e-15`, `1.4e-15` |
+| `tph` | `1.7e-15`, `1.7e-15`, `2.8e-15` | `1.3e-15`, `1.5e-15`, `3.0e-15` |
+
+`hf`, `2b` and `gw` run with the couplings of K11 (`U`, `J` and `J'`
+quenched), `tpp` with `tph` with those of K3 (`J'` quenched from `0.3`
+to `0.1`, apart from `J`). The threshold is frozen at `1e-13` (three
+times the maxima is `1.4e-14`). The cell alone (`n = 1`) has no
+inter-cell hopping: with one cell the term towards the next cell would
+join the pair of the intra-cell hopping. Three cells are six sites,
+twenty-four spin-orbitals, the limit of the model.
+
+### 18.6 Deviations from the plan and mistakes
+
+- `equal_time` is an observable of the phonon tables alone (on
+  `[lattice]` its sub-table is unknown) and takes no Wigner parameters;
+  its `chi` has the channels `charge` and `spin` alone. Two calibration
+  inputs were wrong on the way (a lattice case with `equal_time`; the
+  keys `t` and `quantity = "screened"` on the phonon table); the case
+  became `gw+migdal` with `equal_time` (`charge`).
+- K12 failed to compile twice on my test code: an array of tuples needs
+  the same type for its two lists of approximations (unsized slices),
+  and `rings` returns a pair of pairs. The first fix kept the lengths of
+  the arrays.
+- The todo list was sent in the same batch as the edits and the Momus
+  round it described, before their results were read, twice; it was
+  corrected at the next call. An expected count of the cases written in
+  it (950) was wrong; the right one is 951.
+- The records of V18 to V23 describe the estimate as never above the
+  measured peak; those records are left as written, and the band is
+  stated from this stage on (18.2).
+
+### 18.7 Gates and the state of the tree
+
+The gates on the final tree, against KadanoffBaym `9ba596d` (clean), on
+2026-12-14: `cargo fmt --check`, `cargo clippy --all-targets -- -D
+warnings` and `cargo doc --no-deps` exit 0 without a warning; the scripts
+workspace passes `cargo check --workspace`, `cargo clippy --workspace
+--all-targets -- -D warnings` and `cargo fmt --all --check`. The quick
+profile passes **934 / 0 / 35** and the release profile **934 / 0 / 35**,
+the library alone 478 / 0 / 1 in both (476 before the stage); both
+carry 951 case names, identical name by name, against the 948 of V26:
+the three added are `k12_two_sites_per_cell_match_the_cluster`,
+`run::memory::tests::l9_auxiliary_objects_on_a_lattice` and
+`run::memory::tests::l10_estimate_counts_the_auxiliaries`, none is gone
+(931 + 3 = 934). The tree: `e382a74` with ten modified files, nothing
+committed; the logs and the name lists are under `.omo/v27/gates/`.
+
+## 19. The `quick` preset of the examples and the notes of the README (V28)
+
+### 19.1 What the stage delivers
+
+1. *A `quick` preset in the 29 example configurations* that define the
+   `release` one (`configs/*.toml`): the table `[profile.quick.solver]`
+   with the four keys `nt`, `ntau`, `tmax` and `order` of the base
+   `[solver]` table of the same file, appended after the release table
+   with a comment of two lines. `--profile quick` runs every example
+   (the A7 of the review) and is the run without the option. The five
+   minimal inputs (`cluster`, `lattice`, `kanamori`, `holstein`,
+   `hubbard-holstein`) and the twelve configurations of `configs/scale/`
+   define no preset and are unchanged.
+2. *The one visible change:* without `--profile` the summary of the 29
+   examples says `profile = quick` instead of `profile = base`
+   (`Preset::Default` selects `quick` when the file defines it). The
+   solver keys, the output and the numbers of the runs are unchanged: the
+   quick preset repeats the base grid.
+3. *The README:* the Examples section states the two presets and the
+   default selection; the comment of the annotated configuration names
+   both presets; the Scale limits section says that the contours per k
+   point are counted at one thread and gives the estimate of `gw+migdal`
+   at one and four threads (`0.085 GB` and `0.089 GB` on `4 x 4` k
+   points at `100 / 100`). The status of the row A7 of the assessment
+   document is updated.
+
+### 19.2 The kickoff check
+
+As the entry of the plan states, verified on the tree before the change:
+29 files define `[profile.release.solver]` with the four keys, as the
+last table of the file; the base `[solver]` table carries the same keys
+(7 cluster examples at `40 / 48`, 13 lattice examples at `20 / 32`, 5
+Kanamori examples at `10 / 48`, `holstein-migdal` and the two
+Hubbard-Holstein examples at `20 / 24` with the order 2,
+`holstein-observables` at `20 / 24`); none defines `quick`; `--profile
+quick` exits 1 on all of them. E1 of `tests/examples.rs` runs the 29
+examples without `--profile` and asserts the approximation, the mode,
+`N^M` and the drifts, not the line of the preset; `tests/cli.rs` reads
+the five minimal inputs alone and keeps `profile = base` there.
+
+### 19.3 The verification
+
+- *The summaries.* The dry run of the 29 configurations with
+  `--threads 1 --memory-budget 8`, before and after the change, with the
+  release binary: the run with `--profile quick` after the change equals
+  the run without the option before it on every line but `profile = quick`
+  in place of `profile = base` (the solver keys, `memory.*` and
+  `output.dir` included); the run without the option after the change
+  equals it; the runs with `--profile release` are unchanged; every exit
+  code is 0. The summaries are under `.omo/v28/before/` and `after/`.
+- *The tests.* The unit test
+  `config::typed::tests::examples_with_a_release_preset_define_the_quick_one`
+  walks `configs/` with the parser of the crate: a file that defines the
+  `release` preset defines the `quick` one with the four keys of its
+  base `[solver]` table. It was checked against a wrong value (the `nt`
+  of `cluster-hf` set to `41`: the test fails on
+  `profile.quick.solver.nt`, `Integer(41)` against `Integer(40)`) and
+  the file was restored from its checkpoint. The case E4
+  `e4_quick_preset_by_name` of `tests/examples.rs` runs every example
+  of the list as a dry run with and without `--profile quick`: the exit
+  code 0, `profile = quick` in both summaries, and the two summaries
+  equal apart from that line (0.08 s). E1 keeps its numbers.
+
+### 19.4 Deviations from the plan and mistakes
+
+- The plan puts the check of the files in a configuration unit test and
+  the binary case on three examples; the binary case covers the 29 of
+  the list instead (dry runs cost nothing).
+- The preset was appended by a script that copies the four values from
+  the base table of each file, not by 29 edits of the hand; the comment
+  above the table is mine (two lines).
+- One format diff of `cargo fmt` in the unit test (a wrapped `assert!`),
+  formatted behind a checkpoint.
+- The todo update after the edit of this section was sent twice in one
+  batch with a read-only wait; once is the rule.
+
+### 19.5 Gates and the state of the tree
+
+On the final tree, against KadanoffBaym `9ba596d` (clean): `cargo fmt
+--check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc
+--no-deps` and the three checks of the scripts workspace exit 0; quick
+and release both **936 passed / 0 failed / 35 ignored** (= 934 + 2: the
+unit test and E4), 953 case names (= 951 + 2) identical in both
+profiles, none removed; the library 479 passed and 1 ignored. The logs
+and the name lists are under `.omo/v28/gates/`. The tree is `e382a74`
+with 41 modified files (the ten of V27, four of them edited again here,
+the 29 configurations, `src/config/typed.rs` and `tests/examples.rs`),
+nothing committed; only the owner commits.
+
+## 20. The channel of the cross diagram with a bond (V29)
+
+### 20.1 What the stage delivers
+
+1. *The total double occupancy of the four names with `+cross` and a
+   self-bond* (the point 6 of "Decisions for the owner"):
+   `2b+migdal+cross`, `gw+migdal+cross`, `tpp+migdal+cross` and
+   `tph+migdal+cross` of `[hubbard-holstein]` accept
+   `double_occupancy_total` with a bond of a site-orbital to itself.
+   The rows are `d_U = (E_U + E_U^x) / U (t)`, the channel of the
+   electronic part of V20b plus the channel of the cross diagram. A
+   bond between two site-orbitals stays refused for `+cross` (V21b).
+2. *The rule of the channel of the cross diagram*
+   (`docs/theory/channels.md`, section 4): the marked self-energy
+   `Sigma^{x, U}` is the cross self-energy under the on-site vertex
+   alone, the two direct terms at `U`; the exchange term `X + X'` and
+   the ring `Pi^x` carry the bond alone and contribute nothing to the
+   Hubbard channel. The sum of the two terms is its own adjoint partner
+   and is contracted as one function (`correlation_energy`); in the
+   code it is the `combined` bracket of `src/sigma/cross.rs`, which
+   never depended on the bond. The second marked object is
+   `Pi^{x, U}`, the on-site part of the opposite-spin direct
+   polarization, correlated with the solved `D_q` as a third record of
+   the Migdal step:
+   `E_U^x = 1 / 2 Re Tr[ Sigma^{x, U} G ] - E_ep^{x, U} / 2`. At `v = 0`
+   it is the on-site relation of `docs/theory/migdal.md`, section 4.1,
+   verified against the exact diagonalization at V21b.
+3. *The code*: `src/sigma/cross.rs` (the tagged objects, built in the
+   second pass of the chunk loop, without a buffer),
+   `src/sigma/migdal.rs` (the third diagonal record, `tagged` in the
+   three entries), `src/sigma/hubbard_holstein.rs` (`resolve_channels`
+   opens the channel for the four names with a bond, `hubbard_channel`
+   adds the two parts), `src/run/holstein.rs` (`cross_channel_at`, the
+   channel of the cross diagram of a step, called only when the cross
+   diagram exists), `src/config/typed.rs` (the refusal removed),
+   `src/run/memory.rs` (`channel_objects` counts the tagged objects of
+   the four names).
+4. *The documents*: `docs/theory/channels.md` (sections 4 to 7),
+   `docs/theory/migdal.md` (section 4.2 points to the channel), the
+   README (the row of the observable, the memory paragraph of the
+   channel, the Scale limits, the Tests section), the contracts
+   (`v5-contracts.md`, section 9) and PLAN.md (section 11).
+
+### 20.2 The review
+
+One Oracle round on the new passages of `docs/theory/channels.md`,
+blocking items only (R37 of the plan file). Five findings, each
+verified against the code and adopted:
+
+1. The formula of the marked self-energy summed over the external
+   orbital indices; `combine` writes the block element and `contract`
+   multiplies it by `G` element by element, so the free indices stay.
+2. The sentence that the pair `(Sigma^L, Sigma^R)` of the on-site terms
+   gives one half does not hold on the real-time diagonal (the adjoint
+   relation exchanges the two time arguments); removed. The relation
+   `E_U^x = 1 / 2 Re Tr[ Sigma^{x, U} G ] - E_ep^{x, U} / 2` itself was
+   confirmed by the closed skeleton at a fixed `G` and `D`.
+3. Section 5 lacked one step: after the solve the channel of `X` and
+   the one of the cross diagram are handed to the writer together.
+4. The acceptance items 9 to 12 would let pass an energy error that
+   appears at `V` different from zero only (a phonon record taken from
+   the total polarization, for instance). The review proposed a local
+   source difference of `Phi^x` on a frozen `G` and `D`; it needs a new
+   evaluator of `Phi^x` on the contour, so the cheaper item 13 closes
+   the gap it named (the marked records checked against their full
+   convolutions on the stored sets, by vertex; the rows of the file
+   recomputed from the stored objects), and the difference of `Phi^x`
+   is recorded as not done. The exact diagonalization of Holstein in
+   the library takes no bond, so no bonded reference exists.
+5. The new resident sets would have bypassed the estimate: section 5
+   now says that the estimate counts them.
+
+### 20.3 The acceptance
+
+* The unit test
+  `sigma::hubbard_holstein::tests::the_tagged_objects_are_the_onsite_cross_diagram`
+  (`src/sigma/hubbard_holstein.rs`; the items 11 and 13), on the ring of
+  four k points, `U = 1`, `V = 0.5`, `g = 0.3`: the tagged cross
+  self-energy against the unbonded cross diagram, the two Migdal
+  records against their full convolutions, the channel of a step; every
+  distance exactly `0`. The two convolutions, with the total vertex and
+  with the on-site one, stand `3.040e-3` apart, so the test tells the
+  two apart. The bounds are frozen at `1e-13`.
+* `n3_5` (`tests/observables.rs`), rewritten: `2b+migdal+cross` with a
+  bond at `g = 0` gives the file of the lattice `2b` with the same
+  bond, byte for byte (411 bytes).
+* `n3_6` (`tests/observables.rs`), new: at `g = 0` with a bond the
+  files of `gw+migdal+cross`, `tpp+migdal+cross` and `tph+migdal+cross`
+  equal those of the lattice `gw`, `tpp` and `tph`, byte for byte (409,
+  408 and 408 bytes); a self-bond of amplitude zero against no bond for
+  the four names, `3.47e-17`, `2.08e-17`, `4.16e-17` and `1.39e-17`
+  (`2b`, `gw`, `tpp`, `tph`), the bound `1e-15`; `energy.txt` with and
+  without the observable equal (1336 bytes).
+* The cases H24 to H26 of `tests/holstein.rs` are unchanged (the
+  conservation and the threads of the bonded cross diagram).
+
+### 20.4 The calibration
+
+The release binary, `4 x 4` k points, `100 / 100`, one thread,
+`--memory-budget 8`, `U = 2`, `v = 0.5`, `g = 0.3`, measured back to
+back within one boot (measured / estimated in MB, then the ratio):
+
+| name | with the observable | without the observable |
+| --- | --- | --- |
+| `2b+migdal+cross` | 232.9 / 248.3, 0.938 | 196.1 / 209.8, 0.935 |
+| `gw+migdal+cross` | 294.0 / 313.0, 0.939 | 256.9 / 273.8, 0.938 |
+| `tpp+migdal+cross` | 648.6 / 692.8, 0.936 | 586.5 / 627.4, 0.935 |
+| `tph+migdal+cross` | 1907.7 / 2033.7, 0.938 | 1760.1 / 1882.8, 0.935 |
+
+Every case lies in `[0.90, 1.10]` (R36). The channel costs 36.8, 37.1,
+62.1 and 147.6 MB measured against 38.5, 39.2, 65.4 and 150.9
+estimated, and no time. Each run with the observable writes its 101
+rows.
+
+An observation, out of the scope of the stage: with a self-bond the
+four names take minutes on this grid at one thread, 3.5 (`2b`, `gw`),
+5 to 6 (`tpp`) and 15 to 17 (`tph`), with and without the observable
+alike (the machine loaded by other tasks, 7 to 15), where
+`2b+migdal` with the same bond runs in about half a minute: the cost
+is the bonded cross diagram itself (V21b), not the channel.
+
+### 20.5 Deviations from the plan and mistakes
+
+* The design of the plan entry was wrong and was corrected before the
+  theory was written: passing the two on-site terms of the direct
+  self-energy as a pair `(Sigma^L, Sigma^R)` to
+  `convolution_density_matrix` contracts the first term alone, one
+  half of the on-site bookkeeping at `v = 0`. The marked self-energy
+  is their sum, contracted as one function.
+* The acceptance items of the plan entry became the items 9 to 13 of
+  the theory; the item 4 of the review is closed by the item 13, and
+  the source difference of `Phi^x` is not done.
+* Mistakes:
+  1. A todo update was sent twice in a batch, once together with an
+     edit and once together with a read-only wait; the rule is alone,
+     right after the edit.
+  2. The first run layer computed the channel of the cross diagram for
+     every name with a bond, `2b+migdal` included, which keeps no cross
+     self-energy: the run panicked in `src/run/holstein.rs` and `n3_5`
+     caught it. The channel of the cross diagram is now computed only
+     when the cross diagram exists.
+  3. One configuration test that pinned the refusal was rewritten on a
+     ring of two sites, where the ladders refuse the self-bond (V15);
+     the panic was the lattice of the test, not the observable. The
+     test keeps `2b` and `gw` there.
+  4. The first version of `cross.rs` ran the convolutions of the marked
+     polarization inside the closure of `for_chunks_with`, which must be
+     `Fn`; they moved to the second pass of the chunk loop.
+  5. Two edit batches were rejected by a wrong anchor (an overlapping
+     anchor in `migdal.rs`, a line break added to the signature of
+     `channel_objects` in `memory.rs`); nothing landed, both were
+     resent.
+  6. `add_step` reached eight arguments (the attribute of its two
+     sisters) and the re-export of `cross_channel_at` was unused in the
+     build without tests (`cfg(test)`); both found by clippy.
+  7. The calibration loop was killed by the limit of thirty minutes of
+     the tool after six cases; the two cases of `tph` were rerun
+     detached, the second under the load of the gates.
+
+### 20.6 Gates and the state of the tree
+
+On the final tree, against KadanoffBaym `9ba596d` (clean): `cargo fmt
+--check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc
+--no-deps` and the three checks of the scripts workspace exit 0; quick
+and release both **938 passed / 0 failed / 35 ignored** (= 936 + 2: the
+unit test and `n3_6`), 955 case names (= 953 + 2) identical in both
+profiles, none removed; the library 480 passed and 1 ignored. The logs
+and the name lists are under `.omo/v29/gates/`. The tree is `e382a74`
+with 50 modified files, nothing untracked, nothing committed; only the
+owner commits.
+
 ## Decisions for the owner
 
 The five points left to the owner after V23, with the two side items
@@ -3241,7 +3654,10 @@ lands (the plan, section 9, points 11 and 12, and its stage table):
    its mixed skeleton at the electronic vertex
    (`docs/theory/channels.md`, section 4), and is not implemented: with a
    bond the observable stays refused for that approximation alone
-   (section 13.6). *Open:* whether it becomes a stage of its own.
+   (section 13.6). *Decided 2026-12-14:* a stage of its own, V29 (the theory
+   of `docs/theory/channels.md` section 4, one Oracle round on the
+   implementation, the acceptance by the limits V = 0 and no bond).
+   *Delivered by V29 (section 20)* for the four names with `+cross`.
 7. *The points left by V24 (section 14.7).* (a) The cost of `2b` under
    the lists, in `n_k^3` (41 min on `4 x 4` k points at `100 / 100`): a
    stage for the factorized density part, or are the grids it allows
@@ -3251,8 +3667,13 @@ lands (the plan, section 9, points 11 and 12, and its stage table):
    fold the orientations into one type? (c) A cell of several sites with
    distinct basis positions under the lists, validated by no case: a case
    against the real-space cluster? (d) The estimator and `two_particle`
-   (the fourth contour not counted, a lack before V24). *Open:* the four;
-   none blocks the stages that follow.
+   (the fourth contour not counted, a lack before V24). *Decided
+   2026-12-14, in the order of the owner, from the simple to the complex:*
+   (d) and (c) in V27 (the estimator takes the list of the observables; a
+   cell of two sites with distinct basis positions against the real-space
+   cluster); then (b) the stage V30 (the orientations folded into one
+   type); (a) the stage V31 (the density part factorized, the mixed terms
+   on three k points). V27 closed (c) and (d) (section 18).
 
 8. *The points left by V25 (section 15.7).* (a) `two_particle` on the
    phonon tables panics since the commit `a9e3adb` (the rows carry `i`
@@ -3263,13 +3684,19 @@ lands (the plan, section 9, points 11 and 12, and its stage table):
    phonon tables (`two_particle` gives the phonon polarization alone):
    expose them, with a channel key? Both are outside the deliverable of
    V25 and block nothing. *Decided 2026-12-14:* fix both, then V26 (the
-   owner's order; V25b, section 16).
+   the owner's order; V25b, section 16).
+9. *The three residues seen at V26 (section 17.3).* *Decided 2026-12-14:*
+   all three done, from the simple to the complex: the comment of the
+   case of `tests/threading.rs` in V27 (done, section 18.1); a `quick` preset in every example
+   config, and the note in the README that its contours per k point are
+   for one thread, in V28 (done, section 19).
 
 The optional measurement of GW on `8 x 8` k points at `400 / 400` (the
-estimate `9.26 GB` after V23) is *not run*: the README keeps the
-estimate and says that the case was not measured. The duplicated
-paragraph of `docs/theory/optical.md` was deleted on the owner's
-instruction (section 5.8).
+estimate `9.26 GB` after V23, `5.97 GB` since V23b) is *not run*: the
+README keeps the estimate and says that the case was not measured.
+*Decided 2026-12-14:* not run. The duplicated paragraph of
+`docs/theory/optical.md` was deleted on the owner's instruction
+(section 5.8).
 
 *The order of work*, decided by the owner: continuous, a report at the
 end of every stage and no stop for acceptance in between. The order of

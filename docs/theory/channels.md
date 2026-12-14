@@ -248,18 +248,80 @@ without bonds. A step with `U = 0` carries no row.
   carries no electronic interaction), the channel of section 3 applies
   to that part, and at `g = 0` its file is the file of the lattice `2b`
   with the same bond.
-- `[hubbard-holstein]`: `2b+migdal+cross` is excluded from this stage
-  by scope, not for want of a definition. Its cross diagram has a
-  channel energy as well: the source derivative of its mixed skeleton
-  `Phi^x` at the electronic vertex. In
-  `e_cross = 1/2 Re Tr[ ( Sigma^x * G )^< ] - 1/2 E_ep^x` the
-  electronic trace carries the cuts whose outer end is the electronic
-  vertex and the subtracted phonon-line term removes the cuts whose
-  outer end is the phonon vertex; extracting the channel needs the
-  tagged vertex inside the cross polarization of `cross.rs` and inside
-  its phonon-line contraction, code this stage does not touch. The
-  observable stays refused for it with a bond; whether to schedule that
-  extraction is a decision for the owner.
+- `[hubbard-holstein]`: the four names `X+migdal+cross`, `X` one of
+  `2b`, `gw`, `tpp` and `tph`, take a bond of a site-orbital to itself
+  (the range of V21b): their `e_u` is the channel of `X` (section 3)
+  plus the Hubbard channel of the cross diagram, below.
+
+*The Hubbard channel of the cross diagram* (V29 of the v5 plan;
+`migdal.md`, sections 4.1 and 4.2). With a self-bond the cross diagram
+has four pieces: the direct self-energy of the two bubbles, the
+exchange self-energy `X + X'`, the direct polarization and the ring
+`Pi^x`. The on-site `U` sits in two of them. In the direct self-energy,
+at the electronic vertex of the bubble of the opposite spin, in the two
+orderings of the vertices on the external line:
+
+```math
+Sigma^{x, U, a b}_{k sigma} (1, 2) = i sum_q w_q G^{a b}_{k - q, sigma} (1, 2)
+    [ U_a (1) sum_c ( P^{-sigma}_q * S_{-q} )^{a c} (1, 2)
+    + sum_c ( S_{-q} * P^{-sigma}_q )^{c b} (1, 2) U_b (2) ],
+```
+
+the element `(a, b)` of the block, the cross self-energy of the on-site
+`U` alone of `migdal.md`, section 4.1, which the bond does not touch
+(the bracket `combined` of `cross.rs`, contracted element by element).
+In the direct polarization of the opposite spins, at the internal
+vertex of the convolution that takes the vertex `V + U` with a bond:
+
+```math
+Pi^{x, U}_q (1, 2) = g_q (1) g_q (2) sum_s J ( P^{s}_{-q} * U * P^{-s}_{-q} ) (1, 2) J,
+```
+
+the on-site part alone. The same-spin terms, the bond vertex `V` in the
+two bubbles, the exchange self-energy and the ring carry the bond
+alone: their channel is the bond channel, not resolved here. Both
+objects are linear in the vertex, so with a self-bond of any amplitude
+they are the cross self-energy and the cross polarization of the same
+`G` without the bond, element by element.
+
+`Sigma^{x, U}` is the cross self-energy of a model, not a tagging at
+one argument like the `Sigma^L` of section 2: the outer time is the
+first argument of the row of the block, where the first ordering
+carries the vertex, and the second argument of its column, where the
+second ordering does. The second ordering is the adjoint of the first,
+the sum obeys the adjoint relation of the self-energy and is its own
+hermitian-conjugate partner: its Galitskii term is the contraction of
+the sum as one function (`correlation_energy` of the library).
+
+The channel energy follows the bookkeeping of `migdal.md`, section 4.1,
+linear in the two objects at fixed `G` and `D`:
+
+```math
+E_U^x (t) = 1 / 2 Re Tr[ Sigma^{x, U} G ] (t, t) - E_ep^{x, U} (t) / 2,
+    \qquad
+E_ep^{x, U} (t) = Re i sum_q w_q ( D_q * Pi^{x, U}_q )^< (t, t),
+```
+
+`D_q` the phonon propagator of the same entry, solved with the total
+polarization `Pi_q + Pi^x_q` (`Pi^{x, U}` replaces `Pi^x` in the
+correlation that the `e_ep` column carries). The derivation at fixed
+`G` and `D`: on the closed skeleton with the vertex at `t` fixed, the
+first ordering has the Hubbard vertex at its outer end and, closed
+with `G`, counts its two electron legs, twice the share of that vertex;
+the second ordering has a phonon vertex at its outer end and, closed,
+gives the phonon energy `D * Pi^{x, U}` of the diagram. Half of the
+first minus half of the second is the share of the Hubbard vertex,
+`U (t) d Phi^x / d U (t)` at fixed `G` and `D`. Both terms take the
+same `D_q`, the one solved with the total polarization: the derivative
+at fixed `D` has no term `d D / d U`. Two limits fix the normalization.
+At `V = 0` the two objects are those of the whole diagram and the
+formula is `E_U^{cross}` of `migdal.md`, section 4.1, the one checked
+against the exact diagonalization: the file of a run with a self-bond
+of amplitude zero is the file without the bond. At `g = 0` the diagram
+vanishes exactly and the channel is the one of `X`. The row is
+`d_U = ( E_U of X + E_U^x ) / U (t)`; the cross diagram has no
+instantaneous part. The channel enters no equation of the solve:
+`energy.txt` does not change with the observable in the list.
 
 ## 5. Implementation notes
 
@@ -292,7 +354,27 @@ without bonds. A step with `U = 0` carries no row.
   `4 x 4` k points, `100 / 100`, `22.56 MB` against `22.73` estimated;
   the dimer `tpp` `6.14` against `6.29`; the dimer `2b` `3.60` against
   `3.87`; `hf` nothing on either side (`docs/acceptance/v5-index.md`,
-  section 13).
+   section 13).
+- `[hubbard-holstein]` with `+cross` and a self-bond: the run resolves
+  the channel of the electronic part and the one of the cross diagram
+  together. From its first entry the cross diagram keeps two more sets,
+  the tagged cross self-energy (the layout of its `sigma`) and the
+  tagged cross polarization (one scalar bosonic contour per q point),
+  and the Migdal part a diagonal record per q point and step of
+  `D_q * Pi^{x, U}_q` beside the record of the extra correlation. The
+  tagged self-energy is the contraction of the bracket `combined`
+  alone, a second `contract` beside the one into `sigma`; the two
+  convolutions of the tagged polarization run in a second pass of the
+  chunks through the forward set of the two spins, after those of the
+  vertex `V + U`, so no buffer is added. The rows are written after
+  the solve, as the `e_u` column is: the Galitskii term on the final
+  `G` and the record of each step. After the solve the run adds the
+  two channels per step and hands the sum to the writer through
+  `hubbard_channel`; `e_pot` keeps its role for a run without the
+  channel. The memory estimate counts, under the same condition, the
+  objects of the channel of `X`, one set with the layout of `sigma` and
+  one scalar bosonic contour per q point (the diagonal records are not
+  counted).
 - A bond of amplitude zero is a bond (`has_v` counts it): the channel
   is resolved and must reproduce the bond-free file to the rounding
   level.
@@ -352,9 +434,40 @@ The thresholds are frozen after the measurement.
     file is byte-identical for one thread and for two threads (`gw`
     with a bond).
 8. `[hubbard-holstein]`: `2b+migdal` with a bond gives at `g = 0` the
-   file of the lattice `2b` with the same bond, byte for byte;
-   `2b+migdal+cross` with a bond and the observable in the list is
-   refused at the configuration layer.
+   file of the lattice `2b` with the same bond, byte for byte.
+9. `X+migdal+cross` with a self-bond and the observable in the list,
+   `X` one of `2b`, `gw`, `tpp`, `tph`: at `g = 0` the file is the file
+   of the lattice `X` with the same bond, byte for byte.
+10. `X+migdal+cross` with a self-bond of amplitude zero: the file is
+    the file of the run without the bond to the rounding level (at
+    `V = 0` the cross channel is the whole cross energy).
+11. The tagged objects of the cross diagram at a fixed `G` and fixed
+    phonon propagators: with a self-bond of amplitude `V` the tagged
+    cross self-energy and the tagged cross polarization equal the cross
+    self-energy and the cross polarization of the same `G` without the
+    bond, element by element (the linearity of the objects in the
+    vertex). The threshold is frozen after the measurement.
+12. `X+migdal+cross` with a self-bond: with the observable in the list
+    `energy.txt` is byte-identical to the run without it, and the
+    cases H24 to H26 of `tests/holstein.rs` (the conservation, the
+    step refinement and the thread equivalence of the bonded diagram)
+    keep their thresholds.
+13. The record and the rows at `V != 0` and `g != 0`, on the final
+    state of a run with a self-bond (independent of the per-step code
+    of the solve): the tagged record of a step equals the diagonal of
+    the full library convolution `D_q * Pi^{x, U}_q` of the stored
+    sets, summed over `q` with the weights; the record of the extra
+    correlation equals the tagged record plus the same diagonal of
+    `D_q * ( Pi^x_q - Pi^{x, U}_q )`, the part of the bond (a record
+    taken from the total polarization fails here); and a row of the
+    file equals `( E_U of X + the Galitskii term of Sigma^{x, U} - the
+    tagged record / 2 ) / U`, the Galitskii term recomputed by
+    `correlation_energy` on the stored sets. The thresholds are
+    frozen after the measurement. The functional `Phi^x` is not
+    evaluated on the contour: the normalization at `V != 0` rests on
+    the derivation of section 4, the exact diagonalization at `V = 0`
+    (H11 of `tests/holstein.rs`) and the conservation of the total
+    cross energy with a bond (H24, H25).
 
 ## 7. Points for the reviewer
 
@@ -377,8 +490,8 @@ Resolved in the Oracle round of 2026-12-13 (R32 of the v5 plan):
     functional at fixed `G` (section 2).
 4. The weak-coupling error against the exact diagonalization is of the
    order `lambda^2`, not `lambda^3` (acceptance item 4).
-5. `2b+migdal+cross` is excluded by scope; its channel is definable
-   (section 4).
+5. `2b+migdal+cross` was excluded by scope in V20b; its channel is
+   defined in section 4 since V29 of the v5 plan.
 6. The exchange term of the second Born is not tagged (section 3): it
    vanishes for a spin-block-diagonal `G`, the only case the cluster
    tables solve.
@@ -400,3 +513,24 @@ Corrections after the measurement (2026-12-13):
    rungs and bubbles, all equivalent, so there is no such term, and the
    probe written for that reading showed the distance falling with the
    Matsubara grid (item 5).
+
+Resolved in the Oracle round of 2026-12-14 (R37 of the v5 plan), before
+the implementation:
+
+9. The formula of the tagged cross self-energy keeps the orbital
+   indices `(a, b)` free, an element of the block and not a trace over
+   them (`combine` and `contract` of `cross.rs`).
+10. That the pair `( Sigma^L, Sigma^R )` of section 2 gives half of the
+    Galitskii term of the sum was asserted from the adjoint relation,
+    which exchanges the two time arguments and says nothing about the
+    real-time diagonal; the assertion is withdrawn. The energy formula
+    stands on the derivation at fixed `G` and `D` of section 4.
+11. The run hands the sum of the channel of `X` and the channel of the
+    cross diagram to the writer (section 5); the estimate counts the
+    two sets.
+12. Items 9 to 12 alone let an error pass that shows at `V != 0`
+    alone; item 13 closes the gap for the record and the rows. The
+    central difference of `Phi^x` at a frozen `G` and `D` that the
+    review proposed is not implemented: it needs an evaluation of the
+    functional on the contour, and the exact diagonalization of the
+    Holstein cluster takes no bond.

@@ -273,7 +273,7 @@
 - 近似名从 25 个增加到 31 个。`[hubbard-holstein]` 新增 `gw+migdal`、`tpp+migdal`、`tph+migdal` 及各自的 `+cross`（V25：电子部分换成 GW 或梯子，声子一侧停在 Migdal 水平）。`[lattice]` 的七个名字另接受 Kanamori 列表 `up`、`j`、`jp` 及其按对列表（V24：每个 k 点上是同一 site 的 Kanamori 顶点，`tpp` 以整个顶点为梯格）。`[hubbard-holstein]` 不再一概拒绝 `V`：不带 `+cross` 的名字按其电子部分在 `[lattice]` 上的规则接受，带 `+cross` 的名字接受 site-orbital 到自身的键（V21、V21b、V25）。
 - 模型层：`[kanamori]` 的 `J'` 可以不等于 `J`（`jp`、`jp_pair`，V21）；`[lattice]` 有了 Kanamori（动量空间，V24）。
 - 观测量从 20 个名字增加到 21 个：`equal_time`（等时两粒子关联，V20）。`self_energy` 与 `tr_pes` 也可用于 cluster 与 kanamori 表（V20）；`double_occupancy_total` 在 `[hubbard-holstein]` 上可用（V20），带键 `v` 时在 cluster、lattice 与不带 `+cross` 的 Hubbard-Holstein 名字上可用（相互作用能按道分解，V20b）；报告行 `run.drift_sz`（全部模型，V20）；`two_particle` 与 `equal_time` 在声子表上给通道即取电子部分的两粒子块（V25b）。
-- 求解器：`--dry-run` 给出峰值内存的估算，`--memory-budget` 做预检（V18）；每个 k 点的轮廓数减少（V23、V23b，README 的 Scale limits 有削减前后的实测峰值）；每个线程一个 `DysonWorkspace`（V23b）。原文列出的其余“不存在的”项（checkpoint 与续算、自适应步长、非均匀网格、卷积缓存、移动窗口与稳态变体）维持范围外。
+- 求解器：`--dry-run` 给出峰值内存的估算，`--memory-budget` 做预检（V18）；每个 k 点的轮廓数减少（V23、V23b，README 的 Scale limits 有削减前后的实测峰值）；每个线程一个 `DysonWorkspace`（V23b）；估算计入两粒子观测量（`two_particle`、`equal_time`）在首次调用时物化的块（V27）。原文列出的其余“不存在的”项（checkpoint 与续算、自适应步长、非均匀网格、卷积缓存、移动窗口与稳态变体）维持范围外。
 
 ### 5.2 原文第二节的问题
 
@@ -285,12 +285,12 @@
 | A4 单 site-orbital、单 q 点的 `.i` 目标不可用 | 接受 | V15（第 1 节） |
 | A5 TOML 拒绝 `u = [0.0, 1]` | 接受（整数与浮点算同一类数值）；PLAN.md 附录 C.1 与 README 的语法段于 V26 对齐 | V15、V26（第 1 节） |
 | A6 `quasiparticle` 的 `omega_max` 限定峰搜索 | 语义写进文档（README 的 `quasiparticle` 行）；代码未改 | V15（第 1 节） |
-| A7 示例配置只定义 `release` 预设 | 未变，不在 v5 范围：`--profile quick` 仍报 `preset quick is not defined in the configuration file`（V26 复测） | – |
+| A7 示例配置只定义 `release` 预设 | V28：29 个带 `release` 预设的示例各加 `quick` 预设（四个键取基础网格的值），`--profile quick` 退出 0，与不带选项的运行相同（摘要为 `profile = quick`）；5 个最小输入与 12 个 `scale/` 配置不加 | V28（第 19 节） |
 | B8 `dos` 与 `dos_t` 是同一个量 | 维持范围外 | – |
 | B9 kernels 的死导出 | 维持范围外 | – |
 | B10 收敛度量未归一 | 维持范围外 | – |
 | B11 Migdal 构造函数不读 `u`/`v` | `KPointMigdal::new` 校验 U 与 `u`、`v` 键 | V15（第 1 节） |
-| B12 线程等价测试的注释与断言不一致 | 文件头注释已对齐（`agree to 1e-12`）；`tests/threading.rs` 第 190 行一处用例的注释仍写 “bit for bit”，断言是 `<= 1e-12`（V26 复查发现，未改） | V15（第 1 节） |
+| B12 线程等价测试的注释与断言不一致 | 文件头注释已对齐（`agree to 1e-12`）；`tests/threading.rs` 第 190 行一处用例的注释仍写 “bit for bit”，断言是 `<= 1e-12`；V27 把该用例的注释对齐为同一措辞（第 18 节） | V15、V27（第 1、18 节） |
 | B13 热路径 | 维持范围外（`exchange_bonds` 的 `O(nk³)` 即 G29）；V23b 让 `screen_bonds` 只构造用到的屏蔽块，是内存削减，不改复杂度 | – |
 | C14 README 的玻色轮廓数过期 | 已对齐；V26 用当前二进制的 dry run 复核：GW 18、梯子 12、Migdal 13、`2b+migdal` 15、带交叉图 29（含驱动的 6 个，单线程） | V15，其后 V23、V23b、V25、V26 |
 | C15 README 的 “12 x 12 … > 1 h … 13.1 GB” 未说明未完成 | 已写明 “not completed（step 195 of 400 after 34.5 min）” | V15（第 1 节） |

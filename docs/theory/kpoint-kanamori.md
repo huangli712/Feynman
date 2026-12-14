@@ -115,7 +115,11 @@ m_{p p} = n_{orb} + 4 C(n_{orb}, 2) = n_{orb} (2 n_{orb} - 1),
 ```
 
 `m_{p h} = 12` and `m_{p p} = 6` for two orbitals, `30` and `15` for
-three, `56` and `28` for four.
+three, `56` and `28` for four. These are the counts of the cluster basis
+and of the general constructor of the momentum-space ladders; since V30
+a run without a Zeeman field solves the particle-hole ladder on the
+types of one spin alone, `m_{p p}` types, and rebuilds its two-particle
+blocks on the `m_{p h}` labels (section 13).
 
 The rung is diagonal in the types, as today: it takes the density
 elements of the interaction between the two members of a pair alone. The
@@ -280,47 +284,52 @@ objects a step writes and reads alone are buffers per thread, and the
 ones the self-energy of every k point reads in the step are kept as the
 lines of their steps): against the table after V23 every peak fell by a
 quarter to two fifths; the tables of V22 and of V23 are in
-`docs/acceptance/v5-index.md`, sections 8.4 and 9.6.
+`docs/acceptance/v5-index.md`, sections 8.4 and 9.6. Since V30 the `tph`
+of a run without a Zeeman field solves `m_{p p}` types, the count of
+`tpp`, and the two columns are equal; the table before V30 is that of
+`docs/acceptance/v5-index.md`, section 14 (the rows of the lists).
 
 *The grid `nt = 400`, `ntau = 400`*
 
-| `n_orb` | `m_{p p} / m_{p h}` | k points | `2b` | `gw` | `tph` | (`tpp`) |
-|---|---|---|---|---|---|---|
-| 1 | 1 / 2 | 1 | 0.046 | 0.113 | 0.077 | 0.077 |
-| 1 | 1 / 2 | 64 | 1.998 | 5.970 | 3.984 | 3.984 |
-| 2 | 6 / 12 | 1 | 0.211 | 0.439 | 3.859 | 1.061 |
-| 2 | 6 / 12 | 4 | 0.584 | 1.555 | 10.941 | 3.110 |
-| 2 | 6 / 12 | 16 | 2.073 | 6.018 | 39.268 | 11.306 |
-| 2 | 6 / 12 | 64 | 8.030 | 23.868 | 152.579 | 44.091 |
-| 3 | 15 / 30 | 1 | 0.470 | 0.983 | 23.597 | 6.112 |
-| 3 | 15 / 30 | 4 | 1.308 | 3.493 | 66.373 | 17.433 |
-| 4 | 28 / 56 | 1 | 0.832 | 1.744 | 81.733 | 20.809 |
+| `n_orb` | `m_{p p} / m_{p h}` | k points | `2b` | `gw` | `tph`, `tpp` |
+|---|---|---|---|---|---|
+| 1 | 1 / 2 | 1 | 0.046 | 0.113 | 0.077 |
+| 1 | 1 / 2 | 64 | 1.998 | 5.970 | 3.984 |
+| 2 | 6 / 12 | 1 | 0.211 | 0.439 | 1.061 |
+| 2 | 6 / 12 | 4 | 0.584 | 1.555 | 3.110 |
+| 2 | 6 / 12 | 16 | 2.073 | 6.018 | 11.306 |
+| 2 | 6 / 12 | 64 | 8.030 | 23.868 | 44.091 |
+| 3 | 15 / 30 | 1 | 0.470 | 0.983 | 6.112 |
+| 3 | 15 / 30 | 4 | 1.308 | 3.493 | 17.433 |
+| 4 | 28 / 56 | 1 | 0.832 | 1.744 | 20.809 |
 
 *The grid `nt = 100`, `ntau = 100`*
 
-| `n_orb` | k points | `2b` | `gw` | `tph` | (`tpp`) |
-|---|---|---|---|---|---|
-| 2 | 1 | 0.018 | 0.033 | 0.254 | 0.073 |
-| 2 | 4 | 0.042 | 0.104 | 0.712 | 0.205 |
-| 2 | 16 | 0.138 | 0.390 | 2.541 | 0.734 |
-| 2 | 64 | 0.521 | 1.536 | 9.861 | 2.848 |
-| 3 | 1 | 0.035 | 0.068 | 1.532 | 0.400 |
-| 3 | 4 | 0.088 | 0.229 | 4.297 | 1.131 |
-| 3 | 16 | 0.304 | 0.873 | 15.354 | 4.056 |
-| 3 | 64 | 1.167 | 3.449 | 59.582 | 15.753 |
-| 4 | 1 | 0.058 | 0.117 | 5.297 | 1.352 |
-| 4 | 4 | 0.154 | 0.403 | 14.838 | 3.808 |
-| 4 | 16 | 0.537 | 1.548 | 53.001 | 13.634 |
-| 4 | 64 | 2.071 | 6.129 | 205.653 | 52.936 |
+| `n_orb` | k points | `2b` | `gw` | `tph`, `tpp` |
+|---|---|---|---|---|
+| 2 | 1 | 0.018 | 0.033 | 0.073 |
+| 2 | 4 | 0.042 | 0.104 | 0.205 |
+| 2 | 16 | 0.138 | 0.390 | 0.734 |
+| 2 | 64 | 0.521 | 1.536 | 2.848 |
+| 3 | 1 | 0.035 | 0.068 | 0.400 |
+| 3 | 4 | 0.088 | 0.229 | 1.131 |
+| 3 | 16 | 0.304 | 0.873 | 4.056 |
+| 3 | 64 | 1.167 | 3.449 | 15.753 |
+| 4 | 1 | 0.058 | 0.117 | 1.352 |
+| 4 | 4 | 0.154 | 0.403 | 3.808 |
+| 4 | 16 | 0.537 | 1.548 | 13.634 |
+| 4 | 64 | 2.071 | 6.129 | 52.936 |
 
 *Remarks* :
 
 * `gw` holds three stacked sets of `2 n_{orb} x 2 n_{orb}`,
   `12 n_{orb}^2` scalar contours per k point, its polarization and its
   screened interaction being buffers per thread and lines of the steps
-  since V23b; `tph` three bosons of the pair basis (the kernel, its
-  partner and the solution), `3 m_{p h}^2` per k point; `tpp` the same
-  with `m_{p p}`, a quarter of `tph`. The row `n_orb = 1`, 64 k points,
+   since V23b; `tph` and `tpp` three bosons of the pair basis (the
+   kernel, its partner and the solution), `3 m_{p p}^2` per k point since
+   V30 (`tph` unfolded: `3 m_{p h}^2`); with a two-particle table `tph`
+   keeps two sets more, of `m_{p h}^2` contours per k point, on the
+   unfolded types. The row `n_orb = 1`, 64 k points,
   GW, is the `5.97 GB` of the README.
 * The column `2b` is the density part alone: no contour of its own per k
   point since V23b (its polarization and the screened blocks of the bonds
@@ -677,7 +686,11 @@ of `J` and refuses `toa` and the total double occupancy (K10). On cells of
 three and four orbitals `hf`, `2b` and `gw` equal their cluster
 approximations on the rings of one to three cells, and `tpp` with `tph`
 on the atom, `J` and `J'` quenched apart (K11: `G` below `3e-15` and
-`Sigma` below `7e-15` over the twenty-two comparisons).
+`Sigma` below `7e-15` over the twenty-two comparisons). On a cell of two
+sites at the basis positions `0` and `1 / 2`, two orbitals per site and
+the lists on both sites, the five approximations equal their cluster
+approximations on one to three cells (K12 since V27: `G` below `4.8e-15`
+and `Sigma` below `3.0e-15`).
 
 *The deviations from the plan of section 10.*
 
@@ -694,10 +707,12 @@ on the atom, `J` and `J'` quenched apart (K11: `G` below `3e-15` and
 3. The energies need no row of their own: the potential energy of the run
    is the Galitskii form of the whole self-energy, the Hartree-Fock block
    of the whole vertex included.
-4. A cell of several sites with distinct basis positions is validated by
-   no case: the rings of the acceptance have one site per cell, so the
-   phases of the gauge are exercised by the hoppings alone and the
-   Hartree-Fock block was compared in the coincident gauge alone.
+4. A cell of several sites with distinct basis positions was validated by
+   no case when the stage closed: the rings of the acceptance have one
+   site per cell, so the phases of the gauge were exercised by the
+   hoppings alone and the Hartree-Fock block was compared in the
+   coincident gauge alone. The case K12 of V27 closes the point (the
+   acceptance above).
 
 *Measured* (the release build, one thread, a cell with two orbitals,
 `U = 1`, `U' = 0.6`, `J = 0.3`, `mu = 1`; the estimate of the dry run in
@@ -717,7 +732,9 @@ The table of section 8 holds for `tph` (two orbitals, sixteen k points,
 `100 / 100`: `2.5 GB` estimated there, `2.54 GB` here) and for `tpp`
 (about a quarter of it). The time of `tph` is that of a ladder on a
 `12 x 12` pair basis; folding the two orientations of a pair into one
-type, where the symmetry of the Green's function allows it, was not done.
+type, where the symmetry of the Green's function allows it, was not done
+at V24: since V30 a run without a Zeeman field takes the folded ladder of
+section 13, at the cost of `tpp`.
 The time of `2b` grows with the cube of the number of k points and with
 the square of `nt`: it decides the k grids in practice, as section 10
 says, and the factorized density part is the remedy if larger grids are
@@ -744,10 +761,185 @@ The estimates of the runs are those of the table of section 8 for `gw`,
 `1.532` and `5.297 GB`): the table is measured for the first time. For
 `2b` the runs report the memory of `hf` (no bosonic set), where the table
 counts the density part. The four-orbital atom is the limit of `tph`
-under the line of `7 GB` (`5.07 GB` measured); `tpp` is a quarter of it.
+under the line of `7 GB` (`5.07 GB` measured before V30, a quarter of it
+since V30); `tpp` was a quarter of it.
 The time of `tph` on the four-orbital atom is an upper bound: its last
 twenty-eight steps ran under the load of the test gates. The estimate lies
 `1.7` to `7.1` percent above every measured peak of the stage.
 
 *Status*: V24 closed on 2026-12-14 (`docs/acceptance/v5-index.md`,
 section 14); what stays open is listed there.
+
+## 13. The two orientations of a pair in the particle-hole channel (V30)
+
+*Why.* In the particle-hole channel a pair enters the basis with both
+orientations (section 3): `m_{p h} = 2 n_{orb} (2 n_{orb} - 1)` types,
+twice the count of the particle-particle channel, and the ladder costs
+`m^2` in memory and in time per step (sections 8 and 12: `tph` takes
+about four times the memory and seven times the time of `tpp` on the
+same grid). The cluster basis has the same pairs (`PairBasis::bonded`),
+so the reference of section 9 keeps them. This section folds the two
+orientations in the momentum-space ladder alone, where the Green's
+function is symmetric in the two spins.
+
+*The blocks of the ladder.* Write a type `tau = (a, b, r; s, t)` with
+the spin `s` of its first member and the spin `t` of its second one. The
+bubble couples two types when their spins agree pair by pair
+(`kpoint_ladder.md`, section 6.2: `delta_{s s'} delta_{t t'}`), and the
+rung is on the diagonal (section 3). So `Phi_Q`, `T_Q` and `W_Q` are
+block diagonal in the spin pair `(s, t)` of the types, four blocks:
+`(0, 0)`, `(0, 1)`, `(1, 0)` and `(1, 1)`. The on-site pairs belong to
+`(0, 1)` and `(1, 0)`; every bond kind gives two types to each block,
+the pair `(a, b, r)` and its reverse `(b, a, -r)` under one spin pair.
+Nothing couples the block `(1, 0)` to the block `(0, 1)`.
+
+*The symmetry.* Let `theta tau = (a, b, r; 1 - s, 1 - t)` be the type
+with both spins flipped and the orientation kept. In a run without a
+Zeeman field the two spin blocks of every Green's function are equal,
+`G_{k up} = G_{k down}`, at every time: the one-particle Hamiltonian and
+the interaction (`U`, `U'`, the spin flip `- J`, the pair hopping `J'`,
+the bonds) are invariant under the flip of every spin, and the
+self-consistent solution that starts from the symmetric initial state
+keeps the symmetry under every drive of the couplings. The two lines of
+the pair `(tau, tau')` of the bubble are then the same functions as
+those of `(theta tau, theta tau')`, the phases are carried by `d` and
+`d'` alone, and the rung of the density part depends on the spins
+through `delta_{s t}` alone:
+
+```math
+Phi_{theta tau, theta tau'} (Q) = Phi_{tau tau'} (Q),   V_{theta tau} = V_{tau},
+```
+
+hence, the ladder equation being linear and its kernel the same in the
+two blocks,
+
+```math
+T_{theta tau, theta tau'} (Q) = T_{tau tau'} (Q),   W_{theta tau, theta tau'} (Q) = W_{tau tau'} (Q).
+```
+
+The block `(1, 1)` is the block `(0, 0)`, and the block `(1, 0)` the
+block `(0, 1)`, type by type.
+
+*The folded equations.* Keep the types whose first member has the spin
+up, `s = 0`: the on-site pairs `(a, a, 0; up, down)` and, per bond kind
+and per spin `t` of the second member, the two orientations
+`(a, b, r; up, t)` and `(b, a, -r; up, t)`. The count is the one of the
+particle-particle channel,
+
+```math
+m_F = n_{orb} + 4 n_{bonds},
+```
+
+with `n_{bonds}` the number of bond kinds, the pairs of two site-orbitals
+of one site included; on a cell of one site `m_F = n_{orb} (2 n_{orb} - 1)`,
+`six` for two orbitals against `12` unfolded. The types whose first
+member has the spin down are the flips `theta F`. The ladder is solved on
+`F` alone, on blocks `m_F x m_F`:
+
+```math
+T^F_Q = Phi^F_Q - Phi^F_Q V^F T^F_Q,   W^F_Q = V^F T^F_Q V^F.
+```
+
+*The self-energy.* The external line of spin up is the first member of
+the types of `F` alone (the closing of `kpoint_ladder.md`, section 6.4,
+takes the types whose first member carries the spin of the external
+line), so its self-energy is the closing of the folded ladder:
+
+```math
+Sigma^{a a'}_{k up} (1, 2) = i sum_{tau, tau' in F} sum_Q w_Q W^F_{tau tau'} (Q) (1, 2) e^{i (k - Q) . (d - d')} G^{b b'}_{k - Q, t} (1, 2),
+```
+
+over the pairs of types of `F` whose second members share the spin `t`.
+The external line of spin down is the first member of the types of
+`theta F`: for `tau = theta mu` and `tau' = theta nu` the screened ladder
+is `W^F_{mu nu}`, the phases are those of `mu` and `nu`, and the partner
+line carries the spin `1 - t`, the flip of the spin `t` of the partner
+of `mu`:
+
+```math
+Sigma^{a a'}_{k down} (1, 2) = i sum_{mu, nu in F} sum_Q w_Q W^F_{mu nu} (Q) (1, 2) e^{i (k - Q) . (d_mu - d_nu)} G^{b b'}_{k - Q, 1 - t} (1, 2).
+```
+
+In the code the closing of spin down is the closing of spin up with the
+spin of the partner line flipped, `t -> 1 - t`: the same groups on the
+same screened ladder. Under the symmetry `G_{k - Q, 1 - t} = G_{k - Q, t}`
+and the two self-energies are equal. The flipped label is kept because it
+is the formula of the unfolded ladder under the one copy
+`W_{theta mu, theta nu} = W^F_{mu nu}`: nothing is assumed about the
+Green's function in the formula itself. The Hartree-Fock block is
+computed for each spin as before.
+
+*The channel of the interaction energy.* The tagged screened ladders of
+`channels.md`, section 3, `U T V` and `V T U` with the on-site part of
+the rung, are treated alike: the on-site part is diagonal and carries
+`U_a` on the on-site pair of either orientation, so it is invariant under
+the flip, and the channel of spin down closes on the flipped labels.
+
+*What is equal and what is not.* The folded path is the unfolded ladder
+with the two blocks of spin down replaced by copies of the blocks of spin
+up. Its result equals the unfolded one to the rounding level: the sums
+run in another order and the bubble of a block is evaluated once, not
+twice. The two paths are not bit-identical. The thread equivalence of
+the folded path is that of the unfolded one (the k points of the ladder
+and the `(k, spin)` of the closing in parallel as before).
+
+*The two-particle output.* `auxiliaries` hands out `chi` and `screened`
+on the unfolded basis of the `m_{p h}` labels: at the first call the two
+blocks of every q point are rebuilt from the folded solution, the row of
+a type of spin down being the row of its flip in `F`, and the elements
+between two blocks zero, as the unfolded solve leaves them. The tables
+`two_particle.txt` and `equal_time.txt` keep their rows and their
+columns.
+
+*The gate.* The symmetry needs a Green's function that is symmetric in
+the spins at every time, and the entries of an approximation take the
+Green's function the caller hands in (`SelfEnergy`): the object alone
+cannot know it. The general constructor `KPointTPH::new` therefore keeps
+the full solve of section 6 for every lattice, unchanged. The folded
+path is taken by the constructor of a spin-symmetric run
+(`KPointTPH::new_spin_symmetric`), which the run layer uses: the solve
+of the driver starts from the thermal state of the one-particle
+Hamiltonian, symmetric without a Zeeman field, and keeps the symmetry
+under every drive of the couplings. A lattice whose Zeeman couplings are
+not all identically zero (`v0 = v1 = 0` for every site-orbital) takes
+the unfolded path there as well (`kpoint_ladder.md`, section 7), so a
+field loses nothing. The `tph` of the phonon tables builds the same
+approximation through the same two constructors. The tests compare the
+two paths by building both.
+
+*The estimate.* The count of the memory estimate (`run::memory`)
+follows the run layer, which folds without a field. The three bosonic
+sets, the buffers, the lines and the
+tagged records of the ladder are counted with the types of `F`, read
+from the type table and not from a closed form (`m_F = n_{orb} (2 n_{orb} - 1)`
+holds on a cell of one site alone). The two sets that the two-particle
+output rebuilds are counted with the unfolded count when the list of
+observables asks for them. Without the two-particle observables the
+objects of the ladder fall to a quarter.
+
+*Not folded.* The particle-particle channel keeps one orientation per
+pair already. The on-site ladder of `tph` runs outside the pair basis. A
+rung that is not diagonal in the types or not invariant under the flip,
+or a bubble with an exchange term, would break the argument: no such
+particle-hole ladder is built in momentum space.
+
+*The acceptance route.*
+
+1. The folded and the unfolded ladder on the same lattice without a
+   field: `G` and `Sigma` equal to the rounding level, on a cell with the
+   lists and on one with bonds, at one thread and at several. The block
+   size of the solve is asserted directly, six on the folded path and
+   twelve on the unfolded one for two orbitals: the comparisons alone
+   would pass a run that solved the unfolded ladder twice.
+2. A lattice with a Zeeman field: the files of the run are those of the
+   run before the stage, byte for byte.
+3. The cluster equivalence of the folded ladder: the cases K3, K5, K11
+   and K12 of `tests/lattice_kanamori.rs` and B1 to B3 of
+   `tests/lattice_bonds.rs` within their bounds, frozen again after the
+   measurement; the conservation and the threads (K8, K9).
+4. The two-particle blocks of the folded ladder against those of the
+   unfolded one to the rounding level; T16 on the phonon tables and the
+   cases of V20b within their bounds.
+5. The peaks and the times before and after the stage on the `tph` cases
+   of section 12, the estimate within `[0.90, 1.10]` of the measured
+   peak.

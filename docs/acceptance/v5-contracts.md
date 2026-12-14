@@ -358,13 +358,11 @@ is `docs/theory/channels.md`; the measured values and the gates are in
 * `[hubbard-holstein]` `2b+migdal` with a bond gives at `g = 0` the file
   of the lattice `2b` with the same bond, byte for byte (`n3_5` of
   `tests/observables.rs`, 411 bytes).
-* `2b+migdal+cross` with a bond and the observable in the list is refused
-  at the configuration layer (`observables.list.<n>`: `not available with
-  a non-local V term for 2b+migdal+cross: the Hubbard channel of the cross
-  diagram is not resolved (docs/theory/channels.md, section 4)`). The
-  channel of the cross diagram is definable and is not implemented;
-  whether it becomes a stage is left to the owner (`v5-index.md`, section
-  13.6).
+* `2b+migdal+cross` with a bond and the observable in the list was refused
+  at the configuration layer until V29 of the v5 plan; the four names
+  with `+cross` are admitted with a bond of a site-orbital to itself
+  since then, the channel of the cross diagram added to the one of the
+  electronic part (section 9; `v5-index.md`, sections 13.6 and 20).
 * The library: `SelfEnergy::resolve_channels` lets a run ask an
   approximation for the channel before the solve, and
   `SelfEnergy::hubbard_channel` returns `E_U` per library step, then the
@@ -500,12 +498,13 @@ section 15.
     `hubbard-holstein.v`: `approximation "<name>" takes a bond of a
     site-orbital to itself alone: the bond of the site-orbitals <a> and <b>
     joins two site-orbitals (<X>+migdal takes it)`.
-  - `double_occupancy_total` with a bond and `+cross`, at
-    `observables.list.<n>`: `not available with a non-local V term for
-    <name>: the Hubbard channel of the cross diagram is not resolved
-    (docs/theory/channels.md, section 4)`. Without `+cross` the observable
-    is admitted with a bond for every name: the channel is resolved
-    through the electronic part.
+  - `double_occupancy_total` with a bond and `+cross` was refused at
+    `observables.list.<n>` (`not available with a non-local V term for
+    <name>: the Hubbard channel of the cross diagram is not resolved`)
+    until V29 of the v5 plan; since then the observable is admitted with
+    a bond of a site-orbital to itself for every name, the channel
+    resolved through the electronic part and, with `+cross`, the cross
+    diagram (section 9).
 * The library: `KPointHubbardHolstein::from_name(name, model, nt, hstep)`
   builds any of the eight names (`None` for any other), `parts(name)`
   splits a name into its electronic approximation and its cross flag, and
@@ -589,3 +588,114 @@ of `[hubbard-holstein]`, which were not exposed.
   electronic blocks at `g = 0` equal those of the lattice, file for
   file), T17 (the diagnostics through the binary); the unit test
   `config::typed::tests::two_particle_selections_of_the_phonon_tables`.
+
+## 9. The channel of the cross diagram with a bond (V29)
+
+* The decision: the point 6 of "Decisions for the owner"
+  (`v5-index.md`), decided on 2026-12-14. The channel of the cross
+  diagram with a bond is definable (`docs/theory/channels.md`, section
+  4; the formulas written in this stage and reviewed in one Oracle
+  round, R37) and is implemented in this stage.
+* The names: `2b+migdal+cross`, `gw+migdal+cross`, `tpp+migdal+cross`
+  and `tph+migdal+cross` of `[hubbard-holstein]` accept
+  `double_occupancy_total` with a bond of a site-orbital to itself; a
+  bond between two site-orbitals stays refused for `+cross` (V21b). The
+  rows are `d_U = (E_U + E_U^x) / U (t)`: the channel of the electronic
+  part of section 5 plus the channel of the cross diagram,
+  `E_U^x = 1 / 2 Re Tr[ Sigma^{x, U} G ] - E_ep^{x, U} / 2`. The marked
+  self-energy `Sigma^{x, U}` is the cross self-energy under the on-site
+  vertex alone (the two direct terms at `U`; the exchange term and the
+  ring carry the bond alone), contracted as one function because their
+  sum is its own adjoint partner; `Pi^{x, U}` is the on-site part of
+  the opposite-spin direct polarization, correlated with the solved
+  `D_q` as a third record of the Migdal step. At `v = 0` the relation
+  is the on-site one of `docs/theory/migdal.md`, section 4.1.
+* The configuration layer: no diagnostic for `double_occupancy_total`
+  with a self-bond under any name of the phonon tables; the refusal of
+  section 7 for `+cross` is gone (the unit tests that pinned it are
+  rewritten).
+* The library: `KPointHubbardHolstein::resolve_channels` opens the
+  channel for the four names with `+cross` when the model carries a
+  bond; `hubbard_channel` adds the two parts; `cross_channel_at`
+  (`src/run/holstein.rs`) evaluates the channel of the cross diagram of
+  a step, and the run layer calls it only when the cross diagram exists.
+* The estimate: `channel_objects` (`src/run/memory.rs`) counts for the
+  four names the tagged cross self-energy (a set with the layout of
+  `G`), one scalar bosonic contour per q point for the tagged ring and
+  the buffers of its convolution.
+* The acceptance: the unit test
+  `sigma::hubbard_holstein::tests::the_tagged_objects_are_the_onsite_cross_diagram`
+  (the items 11 and 13 of `docs/theory/channels.md`, section 6: the
+  tagged cross self-energy against the unbonded cross diagram, the two
+  Migdal records against their full convolutions, the channel of a
+  step; every distance exactly `0`, the two convolutions `3.040e-3`
+  apart; the bounds `1e-13`); `n3_5` of `tests/observables.rs` (the
+  second Born at `g = 0` with a bond: the file of the lattice `2b`,
+  byte for byte, 411 bytes); `n3_6` (`gw`, `tpp`, `tph` at `g = 0`
+  with a bond: the files of the lattice, byte for byte, 409, 408 and
+  408 bytes; a self-bond of amplitude zero against no bond for the
+  four names: at most `4.16e-17`, the bound `1e-15`; `energy.txt` with
+  and without the observable equal, 1336 bytes); the cases H24 to H26
+  of `tests/holstein.rs` unchanged.
+* Not done: the local source difference of `Phi^x` on a frozen `G` and
+  `D` proposed by the review (the item 13 above closes the gap it
+  named); the exact diagonalization of Holstein in the library takes
+  no bond, so no bonded reference exists.
+* The calibration (the release binary, `4 x 4` k points, `100 / 100`,
+  one thread, `--memory-budget 8`, `U = 2`, `v = 0.5`, `g = 0.3`,
+  measured back to back within one boot; measured / estimated in MB,
+  then the ratio):
+
+  | name | with the observable | without the observable |
+  | --- | --- | --- |
+  | `2b+migdal+cross` | 232.9 / 248.3, 0.938 | 196.1 / 209.8, 0.935 |
+  | `gw+migdal+cross` | 294.0 / 313.0, 0.939 | 256.9 / 273.8, 0.938 |
+  | `tpp+migdal+cross` | 648.6 / 692.8, 0.936 | 586.5 / 627.4, 0.935 |
+  | `tph+migdal+cross` | 1907.7 / 2033.7, 0.938 | 1760.1 / 1882.8, 0.935 |
+
+  Every case lies in `[0.90, 1.10]`. The channel costs 36.8, 37.1,
+  62.1 and 147.6 MB measured against 38.5, 39.2, 65.4 and 150.9
+  estimated, and no time: with and without the observable a run of one
+  thread takes 3.5 min (`2b`, `gw`), 5 to 6 min (`tpp`) and 15 to 17
+  min (`tph`) on this machine, loaded by other tasks.
+
+## 10. The two orientations of a pair in the particle-hole channel (V30)
+
+* The decision: the point 7 (b) of "Decisions for the owner"
+  (`v5-index.md`), decided on 2026-12-14. The particle-hole ladder in the
+  pair basis solves the types whose first member carries the spin up
+  alone when the run is symmetric in the two spins
+  (`docs/theory/kpoint-kanamori.md`, section 13; reviewed in one Oracle
+  round, R38).
+* The constructors: `KPointTPH::new` keeps the full solve for every
+  lattice, as before the stage, and is the constructor of the library
+  API; `KPointTPH::new_spin_symmetric` is the constructor of a run whose
+  Green's function is symmetric in the spins, and the run layer uses it
+  (`[lattice]` through `LatticeApproximation::new`, the `tph` part of the
+  names of `[hubbard-holstein]` through
+  `KPointHubbardHolstein::from_name_spin_symmetric`). In it a lattice
+  without a Zeeman field folds the pair basis, a lattice with a field
+  takes the full solve. `KPointTPH::block_size` gives the number of types
+  solved.
+* The gate: every Zeeman coupling of the lattice is identically zero
+  (`v0 = v1 = 0` on every site-orbital, `Lattice::zeeman_is_zero`). The
+  particle-particle channel and the on-site ladder are not folded.
+* The result: the blocks of the ladder are `m_F x m_F` with
+  `m_F = n_orb + 4 n_bonds` (six types for two orbitals against twelve,
+  five on the ring with a bond against ten); `G` and `Sigma` of the run
+  equal those of the full solve to the rounding level, not bit for bit;
+  one thread and four threads give the same result. The two-particle
+  tables (`two_particle.txt`, `equal_time.txt`) keep the rows and the
+  columns of the unfolded labels: the solution and the screened ladder
+  are rebuilt on the unfolded types at the first call.
+* The estimate: the objects of the ladder are counted with the types of
+  the solve (`n_types_of_run`), the two rebuilt sets with the unfolded
+  count when the list of observables asks for a two-particle table.
+* The acceptance: `tests/lattice_kanamori.rs` K13 to K15 (the folded
+  ladder against the general one, the threads, the two-particle blocks,
+  the field), the cluster equivalence through the folded path (K3, K5,
+  K8, K9, K11, K12; B1 to B3 of `tests/lattice_bonds.rs`), the channel of
+  the interaction energy (V20b) through the folded path; the unit tests
+  `sigma::kpoint_pairs::tests::the_folded_ladder_solves_the_types_of_spin_up`
+  and
+  `sigma::kpoint_tph::tests::the_spin_symmetric_approximation_folds_without_a_field`.
