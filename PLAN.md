@@ -50,7 +50,7 @@ Feynman 是一个独立的 Rust 库，做非平衡多体微扰论计算：在 Ka
 - 自动费曼图生成。
 - checkpoint 与断点续算；后处理或绘图脚本。
 - 矩形（非方阵）分量。
-- v4 确认维持范围外的条目见第 10 节：杂质/库模型、复跳跃/SOC、多轨道晶格的 `U'/J`（v5 的 V24 起在动量空间交付 `hf`、`2b`、`gw`、`tph`、`tpp`，见 `docs/theory/kpoint-kanamori.md`）、Hubbard-Holstein 扩展、声子顶角修正、声子与 GW/梯子组合、ED 扩展、带 `V` 的 k 空间 2B 交换项降阶、Kanamori FLEX 的独立密度道。
+- v4 确认维持范围外的条目见第 10 节：杂质/库模型、复跳跃/SOC、多轨道晶格的 `U'/J`、Hubbard-Holstein 扩展、声子顶角修正、声子与 GW/梯子组合、ED 扩展、带 `V` 的 k 空间 2B 交换项降阶、Kanamori FLEX 的独立密度道。v5 的范围决定（第 11 节）：多轨道晶格的 `U'/J`（动量空间）与声子与 GW/梯子的组合两项转为范围内并已交付（V24：`hf`、`2b`、`gw`、`tph`、`tpp`，`docs/theory/kpoint-kanamori.md`；V25：`gw+migdal`、`tpp+migdal`、`tph+migdal` 及各自的 `+cross`，`docs/theory/migdal.md` 第 9 节）；Hubbard-Holstein 交付了带键的部分（`2b+migdal` 与 `2b+migdal+cross` 接受 `v`，总双占据数带键），其余扩展仍在外面。v5 维持范围外的还有：动量空间 Kanamori 的 `tph-full`/`flex`/`toa`，B 与 C 档的其余项（实空间团簇上的 Holstein、电荷刚度、轨道分辨的电声耦合、对称约化的 k 网格），以及 v5 方案第 2 节列出的其余条目。
 
 ### 2.3 目标规模
 
@@ -476,6 +476,40 @@ P15 收尾后的只读审计发现 5 处交付物缺口、文档漂移和 2 组�
 - 执行记录（2026-12-09）：V14 完成——负责人对 D11、D12 都选 B。(a) D11：`tests/multi_orbital.rs` 的 M6 取 Matsubara 元素的三阶系数（差对二阶 Born 对精确对），实测两个差是精确对范数的 `0.286 / 0.415` 与 `0.138 / 0.170`，`l0` 减半缩小 `27.3` 与 `32.1` 倍。(b) D12：`[observables.optical_conductivity]` 的 `response = "conserving"` 与 `eps`（缺省 `1e-3`）给出守恒响应——矢势探测的有限差分（`docs/theory/optical.md` 第 12 节；只在自洽模式下，不与 `drude = true` 同用，探针步 `t >= window + order + 1`），核取相邻两个起点的原始响应的组合以抵消隐式配置让台阶提前的半步（每一阶都是 1/2），文件在其余输出之后写。按设计原则 4：理论先行，Oracle 一轮的五条阻塞项逐条对代码核实后采纳。实测（快速档）：守恒文件对泡文件在 U = 0 二阶收敛（`1.716e-4` 在 h 上，`4.311e-5` 在 h/2 上）；hf 的守恒响应按 U² 逼近精确 Lehmann 核（指数 `2.030`、`2.015`），泡按 U（`1.201`、`1.333`）；U = 1/16 的二阶差分：2b 守恒偏差 `4.827e-6`，hf 守恒偏差 `1.123e-2`（精确系数 `1.122e-2`）；团簇与 Γ 点晶格逐位相同。门禁（HEAD `0413659` 加未提交的 V14 改动，对照 KadanoffBaym `9ba596d`，都在仓库根目录运行）：fmt、clippy、`cargo doc` 干净，快速档与 release 档各 812 / 0 / 31。细节与出入（2b 的三阶改用对 U 的二阶差分检验；探测网格的步长舍入内相同；内存与 `eps` 为手工实测）见 `docs/acceptance/v4-index.md` 第 14 节与方案文件第 10 节；键与诊断见 `docs/acceptance/v4-contracts.md` 第 11 节。
 - 本文件的现状（V14 之后）：2.1 与 2.2 已按 v2–v4 及其追加阶段 V14 的实际交付修订，附录 C 已登记 v2–v4 的配置键（含 V14 的 `response` 与 `eps`）；第 1、3–9 节与附录 A、B 是 v1 的记录，没有改动。
 
+## 11. v5 稳健性与补全（2026-12-09）
+
+2026-12-09 对 `1c5d646` 做了第二次只读的能力评审（以代码为准，不依赖记忆与可能过时的文档），结论编号 N1–N15 与 A、B、C 三档的补全项在方案文件 `.omo/plans/feynman-v5-robustness-and-fills.md` 的附录 A（完整的能力矩阵与改进方向；负责人同意后另落盘为 `docs/assessment/2026-12-09-capability-matrix-and-directions.md`）。负责人定了顺序：优先级 1（静默空操作与校验前移）、优先级 2（性质测试）、优先级 3（内存估算与预检；削减轮廓数挪到后面）、A 档、动量空间的 `U'/J`（前面加可行性阶段，第一期只做 `2b`、`gw`、`tph`）、声子与 GW/梯子的组合；2026-12-11 又定了九个待决点，在 V24 之前插入四个阶段（V15b、V23b、V21b、V20b），并给 V24 增加 `hf` 与 `tpp`；2026-12-14 命令修复声子表上的 `two_particle` 并暴露电子部分的两粒子块（V25b）。阶段细节、评审记录（阻塞项 R1–R35）与执行记录都在方案文件里；本节只登记摘要。代码与门禁规则不变。
+
+- 范围内（v5）：配置期的校验（重复的驱动目标、超限的团簇、`.i` 单目标、数值数组里的整数字面量）；关联平衡态的 FDT、时间平移不变性与谱求和规则作为可回归的性质测试，谱观测量与带 `V` 的弱耦合指数对精确对角化；`--dry-run` 的内存估算与 `--memory-budget` 预检；声子表上的守恒光学响应；cluster 表与 kanamori 表的 `self_energy`、`tr_pes`，等时两粒子关联 `equal_time`，报告行 `run.drift_sz`，Hubbard-Holstein 的 `double_occupancy_total`；Kanamori 的 `J'`（`jp`、`jp_pair`）与 `[hubbard-holstein]` 的键 `v`；动量空间的 Kanamori 列表（`hf`、`2b`、`gw`、`tph`、`tpp`）；每个 k 点更少的轮廓（V23、V23b）；带键的 `2b+migdal+cross` 的同自旋交换图；带键的 `double_occupancy_total`（相互作用能按道分解，`docs/theory/channels.md`）；声子与 GW/梯子的组合（`gw+migdal`、`tpp+migdal`、`tph+migdal` 及 `+cross`）；声子表上的两粒子观测量（V25b）。
+- 范围的决定：多轨道晶格的 `U'/J`（动量空间）与声子与 GW/梯子的组合由范围外转为范围内并已交付（V24、V25）；Hubbard-Holstein 交付了带键的部分，其余扩展仍在外面（2.2）。维持范围外（方案第 2 节）：移动窗口、稳态、checkpoint 与续算、HDF5/Python、CI、非平衡初态、自适应步长、开放体系、MPI/GPU、杂质/bath、复跳跃/SOC、声子顶角修正与被屏蔽的声子极化、k 空间带 `V` 的 2B 交换项降阶、用库替换手写线性代数、线程池、动量空间 Kanamori 的 `tph-full`/`flex`/`toa`、B 与 C 档的其余项、ED 扩展、补充观测量（熵、热流、`k` 分辨电流、晶格 continuity、`dos` 与 `dos_t` 的合并）、kernels 死导出的清理、收敛度量的归一化。
+- 不改：`NFIXPOINT` 的修正次数规则；现有 `flex`、`toa` 的方程；one-shot 在 `base = "free"` 下的结果；KadanoffBaym（`9ba596d`）。
+
+| 阶段 | 内容 | 依赖 |
+|---|---|---|
+| V15 | 静默空操作、校验前移、数值数组、文档对齐 | – |
+| V16 | 性质测试第一期：关联平衡态的 FDT、时间平移不变性、求和规则；带 `V` 的弱耦合指数 | V15 |
+| V17 | 性质测试第二期：谱观测量对 ED、自能的 FDT、外部参照可复跑、已容忍的不收敛登记 | V16 |
+| V18 | `--dry-run` 的内存估算与预检 | V17 |
+| V19 | 声子表上的守恒光学响应 | V18 |
+| V20 | 观测量补缺：`self_energy`、`tr_pes`、`equal_time`、`run.drift_sz`、Hubbard-Holstein 的 `double_occupancy_total` | – |
+| V21 | 模型补缺：Kanamori 的 `J'`、带 `v` 的 Hubbard-Holstein | V19、V20 |
+| V22 | 动量空间 Kanamori 的可行性阶段（只出文档） | V18 |
+| V23 | 削减每个 k 点的轮廓数 | V22 |
+| V15b | 两处小修：`check_targets` 的形参顺序、`docs/theory/kanamori.md` 第 5 节的一句话 | – |
+| V23b | 更大的内存削减：步内临时集每线程一个缓冲、求解后生成的磁化率、每线程一个 `DysonWorkspace` | V23 |
+| V21b | 带键的交叉图：同自旋交换图（阶 `V g^2`） | V21、V23b |
+| V20b | 带键的 `double_occupancy_total`：相互作用能按道分解 | V20、V21b、V23b |
+| V24 | 动量空间的 Kanamori 列表 | V22、V23、V20b |
+| V25 | 声子与 GW/梯子的组合 | V19、V21、V21b、V23 |
+| V25b | 声子表上的两粒子观测量 | V25、V23b |
+| V26 | 收尾：README、本文件第 2 节与附录 C、新增本节、`v5-index.md` 的汇总、评审落盘 | 全部 |
+
+- 执行顺序即表序；每阶段的验收是四门禁之外再满足方案文件里该阶段的条目。负责人 2026-12-09 验收本方案（方案文件第 9 节），并指示阶段之间自动推进、报告而不等待批准。
+- 评审记录：方案文件经三轮评审，Oracle 与 Momus 只报阻塞项（方案文件第 8 节）。第一轮 Momus [REJECT]、Oracle 七项，合并为九个阻塞项（R1–R9）；第二轮 Momus [OKAY]，Oracle 指出 R1 未完全解决并新增一处（R10、R11）；第三轮只审 R10、R11 的段落，Oracle “no blocking issues”，Momus [OKAY]。推翻了初稿物理判断的三处：总动量在晶格上不是守恒律（Umklapp 与电声动量交换，撤回，只留 `S^z`）；有限窗的逐点 FDT 恒等式不成立（残差对先做 FDT 再采样加窗的参考谱定义）；带键时 `gw` 与 `tph` 缺二阶交换项，一致的三阶误差要求不成立。插入四个阶段的计划修订另经 Momus 一轮（R30）。此后按设计原则 4（先写理论文档、一轮 Oracle 评审、再实现）执行的新理论：V16（FDT 参考谱）、V19、V20、V21、V21b、V20b、V24（`tpp` 的 pp 横格）、V25，阻塞项与修订记为 R12–R35（其中 R23–R29 是可行性文档 V22 的 Oracle 一轮，R30 即上述 Momus 的一轮）；逐条对照代码核实后采纳。
+- 执行记录：十七个阶段的记录在 `docs/acceptance/v5-index.md` 第 1–16 节（V15b 在第 10 节，V23b 在第 11 节，V21b 在第 12 节，V20b 在第 13 节，V25b 在第 16 节）与方案文件第 10 节。测试数从 v4 收尾时的 812 通过 / 31 忽略（文档值）起，各阶段依次为 823、843、849、857、866、881、889、890、890、890、892、895、902、919、927、931（均为 0 失败；忽略数 31 至 V18、32 于 V19、35 自 V20），V26 不新增用例。每阶段的四门禁都在该阶段的最终树上通过，对照 KadanoffBaym `9ba596d`。
+- 负责人的决定：2026-12-11 的九个待决点全部决定（`v5-index.md` “Decisions for the owner” 第 1–5 点及两个侧项）；2026-12-14 命令修复声子表上的 `two_particle` 并暴露电子部分的两粒子块（第 8 点，V25b）。仍开着的（都不阻塞后续）：带键交叉图的能量通道是否另立阶段（第 6 点）；V24 留下的四点（第 7 点：`2b` 在列表下的 `n_k³` 代价、空穴道对基的两种取向、多格点胞的用例、估算器不计 `two_particle` 物化的块）；各阶段记录里的非阻塞观察。
+- 本文件的现状（V26 之后）：2.1 与 2.2 已按 v5 的实际交付修订，附录 C 登记 v5 的配置键与 C.1 的数值数组规则；第 1、3–10 节与附录 A、B 是 v1–v4 的记录，没有改动。
+
 ## 附录 A：HODLR 与 QTT 调研结论
 
 - **HODLR**：保留因果时间步进，内存 `O(r·N log N)`，时间 `O(r·N² log N + r²·N²)`。文献中 `N > 1200` 才比稠密快。换算到 `nt ≤ 2000` 时时间没有收益，内存只降 4–7 倍；`nt = 400` 时没有收益。只有二阶 Born 有自洽计算的先例，GW、T 矩阵、玻色函数都没有秩数据。零依赖 Rust 自写约 3000–4500 行。
@@ -502,7 +536,7 @@ P15 收尾后的只读审计发现 5 处交付物缺口、文档漂移和 2 组�
 
 ## 附录 C：TOML 配置契约（P0 的最小契约，键已由 P7–P15 与 v2–v4 补全）
 
-本契约是 P0 的开工条件，只规定 P0 要实现的部分：语法子集、配置的信封结构、预设与覆盖顺序、命令行用法、错误行为和 P0 的验收层次。各子命令模型表里的数值字段由负责阶段补齐，补齐时沿用同样的规则。v2–v4 新增的键按同一规则登记在下面各表里，并注明来源的阶段（2026-12-09，v4 的 V13）。
+本契约是 P0 的开工条件，只规定 P0 要实现的部分：语法子集、配置的信封结构、预设与覆盖顺序、命令行用法、错误行为和 P0 的验收层次。各子命令模型表里的数值字段由负责阶段补齐，补齐时沿用同样的规则。v2–v4 新增的键按同一规则登记在下面各表里，并注明来源的阶段（2026-12-09，v4 的 V13）；v5 的键与 C.1 的数值数组规则于 2026-12-14 登记（v5 的 V26）。
 
 ### C.1 语法子集
 
@@ -510,7 +544,7 @@ P15 收尾后的只读审计发现 5 处交付物缺口、文档漂移和 2 组�
 - 裸键只允许 ASCII 字母、数字、`-`、`_`。
 - 整数：可选正负号加十进制数字，不允许前导零（`0` 本身除外）。浮点数：小数点两侧都要有数字（`.5`、`1.` 不合法），可以带指数部分 `e` 或 `E` 加带可选符号的整数。整数字面量可以填进浮点字段，反过来不行；非有限值拒绝。
 - 基本字符串只支持转义 `\\`、`\"`、`\n`、`\t`、`\r`。
-- 数组允许为空，允许尾逗号；数组内元素的类型必须相同。行内表允许尾逗号。
+- 数组允许为空，允许尾逗号；数组内元素的类型必须相同，整数与浮点数算同一类数值（v5 的 V15 起：`u = [0.0, 1]` 合法，每个元素保留自己的类型，浮点字段里的整数字面量读作浮点数；整数字段里的浮点字面量由该键的读取器报告，如 `lattice.nk.0: expected integer, found float`）。行内表允许尾逗号。
 - 同一个 `[a]` 表头重复出现、`[a]` 与 `[[a]]` 不论先后混用，都报错；冲突按解析后的完整路径判定（含点分键定义的表）；`[[a]]` 每出现一次追加一个元素。
 - 不支持：多行字符串、字面量字符串、日期时间、十六进制等进制整数、数字里的下划线、跨行数组。
 
@@ -635,11 +669,11 @@ k 网格是均匀网格，`k = Σ_i m_i b_i / N_i`（`m_i = 0..N_i − 1`，Γ �
 
 ```toml
 [holstein]
-approximation = "migdal"                       # 可选，唯一取值 migdal；缺省 migdal（P15）；[hubbard-holstein] 表的取值为 2b+migdal | 2b+migdal+cross（交叉图为 v3）；`2b+migdal` 自 v5 的 V21 起接受键 `v`；`2b+migdal+cross` 自 V21b 起接受 site-orbital 到自身的键，轨道间的键仍拒绝
+approximation = "migdal"                       # 可选，唯一取值 migdal；缺省 migdal（P15）；[hubbard-holstein] 表的取值为 2b+migdal | 2b+migdal+cross（交叉图为 v3）；`2b+migdal` 自 v5 的 V21 起接受键 `v`；`2b+migdal+cross` 自 V21b 起接受 site-orbital 到自身的键，轨道间的键仍拒绝；v5 的 V25 起另有 gw+migdal | tpp+migdal | tph+migdal 及各自的 +cross（电子部分换成 GW 或梯子，声子一侧停在 Migdal 水平）
 nk = [4]                                    # 可选，同 [lattice]
 hopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]
 u = [1.0]                                   # 可选，同 [lattice]；hubbard-holstein 的在位 Hubbard 相互作用
-v = [{ oi = 0, oj = 0, r = [1], v = 0.5 }]  # 可选，同 [lattice]；仅 2b+migdal 接受（v5 的 V21）
+v = [{ oi = 0, oj = 0, r = [1], v = 0.5 }]  # 可选，同 [lattice]；不带 +cross 的名字都接受，规则同其电子部分在 [lattice] 上（2b、gw 取每个键；tpp、tph 取键并拒绝二格点环的最近邻键）；带 +cross 的名字只接受 site-orbital 到自身的键（v5 的 V21、V21b、V25）
 mu = 1.0
 g = 0.3                                     # 可选，浮点或每个 q 点一个浮点；缺省 0
 omega = 1.0                                 # 可选，浮点 > 0 或每个 q 点一个 > 0 的浮点；缺省 1
@@ -656,7 +690,7 @@ shape = "linear"                            # 可选：step（缺省）| linear 
 
 `g`、`omega` 的列表长度是 1 或 q 点总数 `N_k`，否则报错；`g` 与 `omega` 都可以驱动，`omega` 的驱动自 v4 的 V8a 起：每一步都要求 `Ω_q(t) = Ω_{−q}(t) > 0`，初态也在内，所以驱动 `omega.i` 时 q 点 `-q` 的 `omega.j` 要一起驱动，除非该 q 点自逆（否则是配置错误）。
 
-`[observables]` 表（v2、v4 登记；可选，不写时只有模型文件。需要探针步的观测量取谱学参数 `t`、`window`、`nfft`、`omega_max`、`window_shape`，其中 `t` 是一个值或数组，满足 `window <= t <= nt - window`；各文件的列集见 README 的 Observables 一节与 `docs/acceptance/v4-contracts.md`）：
+`[observables]` 表（v2、v4、v5 登记；可选，不写时只有模型文件。需要探针步的观测量取谱学参数 `t`、`window`、`nfft`、`omega_max`、`window_shape`，其中 `t` 是一个值或数组，满足 `window <= t <= nt - window`；各文件的列集见 README 的 Observables 一节与 `docs/acceptance/v4-contracts.md`）：
 
 ```toml
 [observables]
@@ -683,7 +717,7 @@ n_omega = 400                    # 可选，缺省 400
 [observables.optical_conductivity] # 光学电导（v4 的 V11、V14）：谱学参数之外另有下面四个键
 axis = [0, 1]                    # 观察的笛卡尔轴：整数或数组；lattice 类缺省只有第一轴；团簇与 Kanamori 表必填，且跃迁要带 r
 # drude = true                   # 可选，缺省 false：报告里给出未验证的 Drude 估计 run.drude_estimate
-# response = "conserving"        # 可选，缺省 "bubble"：守恒响应（v4 的 V14），矢势探测的有限差分；只在自洽模式下、不与 drude = true 同用，且 t >= window + order + 1
+# response = "conserving"        # 可选，缺省 "bubble"：守恒响应（v4 的 V14），矢势探测的有限差分；只在自洽模式下、不与 drude = true 同用，且 t >= window + order + 1；v5 的 V19 起声子表也可用
 # eps = 1e-3                     # 可选，探测台阶的幅度，缺省 1e-3；只在 response = "conserving" 下合法
 
 [observables.two_particle]       # 近似保留的辅助两时块的 Wigner 谱（v4 的 V6e）
@@ -691,12 +725,15 @@ t = [10]
 window = 8
 nfft = 64
 quantity = ["chi", "screened"]   # 可选：chi | screened，缺省只有 chi
-channel = ["pp", "ph"]           # 电子表必填：gw | pp | ph | charge | spin，取该近似保留的道；声子极化不写
+channel = ["pp", "ph"]           # 电子表必填：gw | pp | ph | charge | spin，取该近似保留的道；声子极化不写；声子表上给了通道即取电子部分的两粒子块（v5 的 V25b）
 # q = [0, 1]                     # 可选，lattice 的 q 点，缺省全部
 # elements = [{ i = 0, j = 1 }]  # 可选，块的元素，缺省全部对角元
+
+[observables.equal_time]          # 等时两粒子关联（v5 的 V20）：选择键同 two_particle（channel、q、elements），没有谱学参数，量只有 chi
+channel = ["gw"]                  # 电子表必填；声子极化不写
 ```
 
-`list` 的名字：`spin_density`、`double_occupancy`、`double_occupancy_total`、`momentum_density`、`continuity`、`ldos`、`dos`、`quasiparticle`、`fdt_temperature`、`tr_arpes`、`dos_t`、`self_energy`、`tr_pes`、`phonon_occupation`、`phonon_spectrum`、`phonon_fluctuation`、`energy_terms`、`optical_conductivity`、`matsubara_spectrum`、`two_particle`；各模型支持哪些见 README 的表。一个算不出的观测量使运行以 3 退出并说明原因；FDT 拟合无解的探针步是例外，它没有 `fdt.txt` 的行，列在报告的 `run.fdt_failed` 里（v4 的 V2d）。
+`list` 的名字：`spin_density`、`double_occupancy`、`double_occupancy_total`、`momentum_density`、`continuity`、`ldos`、`dos`、`quasiparticle`、`fdt_temperature`、`tr_arpes`、`dos_t`、`self_energy`、`tr_pes`、`phonon_occupation`、`phonon_spectrum`、`phonon_fluctuation`、`energy_terms`、`optical_conductivity`、`matsubara_spectrum`、`two_particle`、`equal_time`（v5 的 V20）；`double_occupancy_total` 带键 `v`（v5 的 V20b）与在 `[hubbard-holstein]` 上（v5 的 V20）自 v5 起；各模型与近似支持哪些见 README 的表与 `docs/acceptance/v5-contracts.md`。一个算不出的观测量使运行以 3 退出并说明原因；FDT 拟合无解的探针步是例外，它没有 `fdt.txt` 的行，列在报告的 `run.fdt_failed` 里（v4 的 V2d）。
 
 - 每个子命令必须带自己的模型表，不允许出现别的子命令的模型表：`cluster` 用 `[cluster]`，`lattice` 用 `[lattice]`，`holstein` 用 `[holstein]`，`hubbard-holstein` 用 `[hubbard-holstein]`，`kanamori` 用 `[kanamori]`。P0 阶段模型表可以为空。
 - 联合校验（P1，在合并后的有效配置上做）：`nt >= order`（启动块需要 `order` 个实时间步）；`ntau` 为偶数且 `ntau >= max(4, order)`（Matsubara 种子、启动块、时间步进与三种 Matsubara 求解方法共同的下界）。诊断指向合并后取值所在的行。
@@ -704,7 +741,7 @@ channel = ["pp", "ph"]           # 电子表必填：gw | pp | ph | charge | spi
 - 混合的定义：`g_new = mix * g_solved + (1 - mix) * g_old`，对 Matsubara 分量用 `mix`、对传播行用 `step_mix`；`mix = 1` 回新迭代，`mix = 0` 留旧迭代。
 - Anderson 加速（P8，只作用于 Matsubara 段）：`anderson > 0` 时每次迭代在线性步 `g_old + mix * (g_solved - g_old)` 之上，用最近 `anderson` 次迭代的残差差分做最小二乘修正（Walker–Ni 第二型，`src/driver/anderson.rs`）；收敛判据不变，仍是被接受迭代（线性步的残差），所以被接受的解不依赖加速；`anderson = 0` 即纯线性混合。
 - 必填项（含 `order`）必须写在基础配置文件里；预设只能覆盖已有的键，或提供 schema 声明的可选键。
-- 其余键由 P7–P15 与 v2–v4 补齐，已登记在上面；未登记的键一律视为未知键。
+- 其余键由 P7–P15 与 v2–v5 补齐，已登记在上面；未登记的键一律视为未知键。
 
 ### C.3 配置预设与覆盖顺序
 
@@ -739,7 +776,7 @@ order = 5
 
 - 用法：`feynman <子命令> <配置文件> [--profile quick|release] [--threads N] [--output-dir DIR] [--memory-budget GiB] [--dry-run] [--diagnostics]`。v5 的 V18 起新增 `--memory-budget <GiB>`（内存预检的预算，缺省取 `/proc/meminfo` 的 `MemAvailable`）。v4 的 V3 起 `--opt=value` 与 `--opt value` 等价；`--help`（`-h`）打印用法，`--version`（`-V`）打印版本，退出码都是 0。
 - 五份最小输入分别把模型表换成与命令同名的表。它们不写预设，按 C.3 生效的是基础配置，摘要里的预设名为 `base`。
-- 子命令解析后打印的摘要包括：模型表名、预设名、近似名（`approximation`，P15）、覆盖和缺省值生效后的 `[solver]` 的全部键（`solver.nt`、`ntau`、`tmax`、`beta`、`order`、`threads`、`mode`、`base`、`method`、三个阈值、三个最大迭代次数、`mix`、`anderson`、`step_mix`、`residual_tol`、`residual_stride`、`step_anderson`；v4 的 V3 起）和 `output.dir`；摘要在运行之前打印并刷新，同时作为第一个文件 `summary.txt` 写进 `output.dir`。P15 起二进制在摘要之后执行运行并把输出写到 `output.dir`（见 README）。v5 的 V18 起摘要末尾还有内存估算的四行：`memory.payload`、`memory.workspaces`、`memory.estimated_peak`（单位 GB，`1e9` 字节；峰值为前两者之和加进程本身）和 `memory.budget`（读不到预算时没有这一行）；估算超过预算时在 stderr 打一行警告，只警告不拒绝（`src/run/memory.rs`）。
+- 子命令解析后打印的摘要包括：模型表名、预设名、近似名（`approximation`，P15）、覆盖和缺省值生效后的 `[solver]` 的全部键（`solver.nt`、`ntau`、`tmax`、`beta`、`order`、`threads`、`mode`、`base`、`method`、三个阈值、三个最大迭代次数、`mix`、`anderson`、`step_mix`、`residual_tol`、`residual_stride`、`step_anderson`；v4 的 V3 起）和 `output.dir`；摘要在运行之前打印并刷新，同时作为第一个文件 `summary.txt` 写进 `output.dir`。P15 起二进制在摘要之后执行运行并把输出写到 `output.dir`（见 README）。v5 的 V18 起摘要末尾还有内存估算的四行：`memory.payload`、`memory.workspaces`、`memory.estimated_peak`（单位 GB，`1e9` 字节；峰值为前两者之和加进程本身）和 `memory.budget`（读不到预算时没有这一行）；估算超过预算时在 stderr 打一行警告，只警告不拒绝（`src/run/memory.rs`）。运行之后的报告行（`run.*`）见 README 的 The binary 一节；v5 的 V20 起新增 `run.drift_sz`，总双占据数另有 `run.double_occupancy_total_rows`。
 
 ### C.7 P0 的验收层次
 

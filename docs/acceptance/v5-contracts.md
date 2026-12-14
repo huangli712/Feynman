@@ -522,9 +522,10 @@ section 15.
   part counts two buffers per chunk of the threads since V25 (its screened
   propagator and the scratch of its correlation terms), one before: the
   estimates of the phonon tables rise by one scalar contour per chunk.
-* Not exposed: the two-particle blocks of the electronic part on the
-  phonon tables (`two_particle` and `equal_time` give the phonon
-  polarization alone, as before).
+* The two-particle observables on the phonon tables: section 8 (V25b).
+  Until V25 the blocks of the electronic part were not exposed
+  (`two_particle` and `equal_time` gave the phonon polarization alone,
+  and `two_particle` panicked on it).
 * The acceptance: `tests/holstein.rs`, H27 to H30;
   `tests/cli.rs`, `hubbard_holstein_combinations`; the unit tests
   `sigma::hubbard_holstein::tests::every_combination_is_its_parts` and
@@ -532,3 +533,59 @@ section 15.
   `config::typed::tests::hubbard_holstein_combinations_are_reported`, and
   the rows of
   `run::memory::tests::l1_lattice_objects_match_the_constructors`.
+
+## 8. The two-particle observables on the phonon tables (V25b)
+
+The two fixes the owner ordered on 2026-12-14 after the report of V25
+(`v5-index.md`, sections 15.7 and 16): the panic of `two_particle` on
+the phonon tables, and the two-particle blocks of the electronic part
+of `[hubbard-holstein]`, which were not exposed.
+
+* The selection decides what a two-particle observable writes on a
+  phonon table, for `two_particle` and for `equal_time` alike: a
+  selection without a channel takes the phonon polarization of every
+  q point (a scalar), a selection with a channel the two-particle
+  blocks of the electronic part. On `[holstein]` and under the second
+  Born names of `[hubbard-holstein]` the polarization is all there is:
+  the channel is reported (`observables.{label}.channel (line L): the
+  phonon polarization has no channel` on `[holstein]`, on the key;
+  `observables.{label}.channel.{i} (line L): the `2b+migdal`
+  approximation of the hubbard-holstein table keeps no `gw` channel`
+  under the second Born names, which names the approximation).
+* The channels under `gw+migdal`, `tpp+migdal` and `tph+migdal`, with
+  `+cross`, are those of `gw`, `tpp` and `tph` of `[lattice]`
+  (`gw`: `charge`, `spin`, `gw`; `tpp`: `pp`; `tph`: `ph`), and the
+  rules are those of the lattice: the susceptibility rule of `gw`
+  (`chi` has `charge` and `spin` alone), the elements, the q points.
+  The blocks are those of section 5.3 of `v4-contracts.md` for the
+  three approximations: at `g = 0` the files equal those of `[lattice]`
+  file for file.
+* The columns are those of the lattice when a channel is named
+  (`# t quantity channel q spin i j omega re im`, and without the
+  frequency for `equal_time`) and those of the polarization otherwise
+  (`# t quantity q omega re im`): the rows of the polarization carry
+  neither a channel nor `i` and `j` (they carried `i` and `j` against
+  the six-column header since the commit `a9e3adb`, and the writer
+  panicked at `src/output/table.rs:72`, the exit code 101).
+* The polarization is the selection without a channel under every name
+  of the phonon tables: `chi` alone, no elements.
+* The library: `KPointHubbardHolstein::auxiliaries` hands out the
+  phonon polarization and, once `expose_electronic_blocks` was called,
+  the blocks of its electronic part (`Electronic` forwards
+  `auxiliaries`); the run layer calls it when a two-particle observable
+  of the list names a channel. The default stays the polarization
+  alone: GW and the ladders build their susceptibilities and their
+  screened blocks at the first call (V23b), so the polarization
+  selection costs nothing beyond the run without the observable
+  (measured on `4 x 4` k points at `100 / 100`: the peak of `gw+migdal`
+  `145.5 MB` without the observable, `145.1 MB` with the polarization,
+  `167.9 MB` with the electronic blocks; `tpp+migdal` `113.5`, `113.5`
+  and `114.9 MB`), and the built blocks are not counted by the
+  estimate, as on the lattice.
+* The acceptance: `tests/two_particle.rs`, T15 (the polarization: the
+  header, the shape, the rows against the Wigner transform of the
+  blocks of the same solve through the library, `3.1e-16`; the file of
+  `[holstein]` under `[hubbard-holstein]` at `U = 0`), T16 (the
+  electronic blocks at `g = 0` equal those of the lattice, file for
+  file), T17 (the diagnostics through the binary); the unit test
+  `config::typed::tests::two_particle_selections_of_the_phonon_tables`.

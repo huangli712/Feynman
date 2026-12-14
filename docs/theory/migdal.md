@@ -880,18 +880,20 @@ probe stage alike, and is compared with the measured peak
 
 *The limits* :
 
-* `two_particle` and `equal_time` on `[hubbard-holstein]` expose the
-  phonon polarization alone (`chi`): the two-particle blocks of `X` are
-  not exposed on the phonon tables.
+* `two_particle` and `equal_time` on `[hubbard-holstein]`: a selection
+  without a channel exposes the phonon polarization alone (`chi`), a
+  selection with a channel the two-particle blocks of `X` in the columns
+  of `[lattice]` (`gw+migdal` those of `gw`, `tpp+migdal` and `tph+migdal`
+  those of the ladders; `docs/acceptance/v5-contracts.md`, section 8). The
+  blocks are built at the first call of `auxiliaries` (V23b): the run
+  exposes them only when a two-particle observable names a channel.
 * Bonds: `gw+migdal` takes every bond; `tpp+migdal` and `tph+migdal` take
   them in the pair basis and refuse a bond whose cell vector and its
   reverse join the same two cells, the ring of two sites
   (`kpoint_ladder.md`, section 6); with `+cross` a bond of a site-orbital
   to itself alone (section 4.2). The configuration reports both refusals
   for the approximation of the table and for the base point of the
-  one-shot mode before anything is constructed (today the phonon tables
-  validate neither against their lattice: `check_electronic` receives no
-  lattice for them, and the pair ladder asserts instead). The Kanamori
+   one-shot mode before anything is constructed (V25). The Kanamori
   lists stay refused on the phonon tables.
 * The conserving optical response (`optical.md`, section 12.5) covers the
   names: the probe rebuilds the approximation by its name.

@@ -180,7 +180,9 @@ design in the one-shot mode.
 
 ## Configuration
 
-The configuration is a TOML subset (no multi-line arrays, no quoted keys);
+The configuration is a TOML subset (no multi-line arrays, no quoted keys;
+an array mixes integer and float literals, `u = [0.0, 1]` is read as
+`[0.0, 1.0]`, while a float literal in an integer field is reported);
 appendix C of `PLAN.md` is the reference. The essentials:
 
 ```toml
@@ -355,7 +357,7 @@ t = [10]
 window = 8
 nfft = 64
 quantity = ["chi", "screened"]  # chi alone when absent
-channel = ["pp", "ph"]          # required for an electronic table: gw, pp, ph, charge, spin as the approximation keeps them; absent for the phonon polarization
+channel = ["pp", "ph"]          # required for an electronic table: gw, pp, ph, charge, spin as the approximation keeps them; absent for the phonon polarization; on hubbard-holstein a channel selects the two-particle blocks of the electronic part (gw+migdal, tpp+migdal, tph+migdal)
 # q = [0, 1]                     # the q points of a lattice (every one when absent)
 # elements = [{ i = 0, j = 1 }]  # the elements of a block (every diagonal one when absent)
 
@@ -380,8 +382,8 @@ channel = ["gw"]                # the selection keys of two_particle (channel, q
 | `energy_terms` | `kinetic_site.txt` or `kinetic_k.txt`, `energy_split.txt` | `t site e_kin` (cluster), `t k e_kin` (lattice-type), `t e_h e_corr` | the kinetic energy per site (the terms of a bond split between its two ends) or per k point, and the potential energy split into its Hartree-Fock part `1/2 Re Tr[Sigma^HF rho]` and the correlation part (every model but Holstein) |
 | `optical_conductivity` | `optical_conductivity.txt` | `t axis omega ReSigma ImSigma` | the optical conductivity at the RPA level: the Kubo bubble of the paramagnetic current and the diamagnetic term, no vertex correction, or with `response = "conserving"` the conserving response of the solved approximation by finite differences of a probe of the vector potential (`docs/theory/optical.md` section 12; every table, the phonon tables included (`docs/theory/optical.md` section 12.5); written after every other file); one block of rows per axis of `axis` at every probe step; a lattice-type model (several orbitals per site included, the first axis by default) or a cluster or Kanamori table (`axis` required, the hoppings carry `r`: the real-space kernel, `docs/theory/optical.md` section 10); the Drude row for the stationary free lattice with decoupled bands alone, and `drude = true` adds the unverified estimate `run.drude_estimate` |
 | `matsubara_spectrum` | `matsubara_spectrum.txt` | `site orb spin omega A` (cluster), `k orb omega A` (lattice-type) | the equilibrium spectral function of the Matsubara component by Pade continuation: `A = - Im G (omega + i eta) / pi`, `G` the Vidberg-Serene continued fraction of the lowest 64 Matsubara frequencies of the Fourier transform of `G^M (tau)`, `eta` four output spacings; the two spins of every site-orbital apart on a cluster, the spin sum on a lattice-type model; every model |
-| `two_particle` | `two_particle.txt` | `t quantity channel i j omega re im` (a cluster, Kanamori included), `t quantity channel q spin i j omega re im` (the electronic blocks of a lattice-type model), `t quantity q omega re im` (the phonon polarization) | the Wigner transform of the retarded component of the auxiliary two-time blocks the approximation keeps: `chi` (`quantity` 0), the solution of its ladder or GW equation (the truncated ladder of TOA, the phonon polarization of Migdal), and `screened` (`quantity` 1), the dynamic screened interaction `V chi V` without the bare vertex; `channel` is the code of `gw` (0), `pp` (1), `ph` (2), `charge` (3) or `spin` (4); `q` and `spin` are `-1` where the model has no such index or the block does not depend on it; `quantity`, `channel`, `q` and `elements` select the rows; every model, the channels of the approximation (`docs/acceptance/v4-contracts.md`, section 5) |
-| `equal_time` | `equal_time.txt` | `t quantity channel i j re im` (a cluster, Kanamori included), `t quantity channel q spin i j re im` (the electronic blocks of a lattice-type model), `t quantity q re im` (the phonon polarization) | the lesser component of the auxiliary two-time blocks of `two_particle` on the equal-time diagonal, at every step of the real axis (no Matsubara row), as stored: `i chi^< (t, t)` is the equal-time value of the correlation function of the channel (`docs/theory/spectrum.md`, section 7), a diagnostic of an instability alone; `quantity` is `0` (`chi` alone: `screened` is not a correlation function), `channel` and `q` are the codes of `two_particle`; `channel`, `q` and `elements` select the rows and there is no Wigner parameter; the approximations of `two_particle` (`docs/acceptance/v5-contracts.md`, section 2) |
+| `two_particle` | `two_particle.txt` | `t quantity channel i j omega re im` (a cluster, Kanamori included), `t quantity channel q spin i j omega re im` (the electronic blocks of a lattice-type model, those of the electronic part of `[hubbard-holstein]` included), `t quantity q omega re im` (the phonon polarization) | the Wigner transform of the retarded component of the auxiliary two-time blocks the approximation keeps: `chi` (`quantity` 0), the solution of its ladder or GW equation (the truncated ladder of TOA, the phonon polarization of Migdal), and `screened` (`quantity` 1), the dynamic screened interaction `V chi V` without the bare vertex; `channel` is the code of `gw` (0), `pp` (1), `ph` (2), `charge` (3) or `spin` (4); `q` and `spin` are `-1` where the model has no such index or the block does not depend on it; `quantity`, `channel`, `q` and `elements` select the rows; every model, the channels of the approximation (`docs/acceptance/v4-contracts.md`, section 5) |
+| `equal_time` | `equal_time.txt` | `t quantity channel i j re im` (a cluster, Kanamori included), `t quantity channel q spin i j re im` (the electronic blocks of a lattice-type model, those of the electronic part of `[hubbard-holstein]` included), `t quantity q re im` (the phonon polarization) | the lesser component of the auxiliary two-time blocks of `two_particle` on the equal-time diagonal, at every step of the real axis (no Matsubara row), as stored: `i chi^< (t, t)` is the equal-time value of the correlation function of the channel (`docs/theory/spectrum.md`, section 7), a diagnostic of an instability alone; `quantity` is `0` (`chi` alone: `screened` is not a correlation function), `channel` and `q` are the codes of `two_particle`; `channel`, `q` and `elements` select the rows and there is no Wigner parameter; the approximations of `two_particle` (`docs/acceptance/v5-contracts.md`, section 2) |
 
 The files are written after the model files; an observable that cannot be
 evaluated fails the run with the code 3 and names the cause. A probe step
@@ -415,11 +417,16 @@ susceptibility `chi^{sigma sigma}` (`charge`), the opposite-spin one
 `chi^{sigma -sigma}` (`spin`) and the screened interaction `W^{sigma sigma}`
 of the channel `gw`, `tpp` and `tph` keep their ladder per
 `(q, spin)` block (per q point on the pair basis with bonds `v`), and the
-phonon tables keep the polarization of every mode, a scalar without a
-channel. `channel` is required for an electronic table and must be one the
-approximation keeps (`chi` on a lattice has `charge` and `spin`, `gw` is
-the screened interaction alone), the phonon polarization has no
-`screened` part, no channel and no elements; a `q` point is in range and
+phonon tables keep the polarization of every mode, a scalar, and, on
+`[hubbard-holstein]`, the two-particle blocks of their electronic part
+(`gw+migdal` those of `gw`, `tpp+migdal` and `tph+migdal` those of the
+ladders; since V25b of the v5 plan). `channel` is required for an
+electronic table and must be one the approximation keeps (`chi` on a
+lattice has `charge` and `spin`, `gw` is the screened interaction alone);
+on the phonon tables a selection without a channel takes the phonon
+polarization, which has no `screened` part, no channel and no elements,
+and a selection with a channel the blocks of the electronic part; a `q`
+point is in range and
 a cluster has none; `hf` and `2b` keep no block. The acceptance is
 `tests/two_particle.rs` and `docs/acceptance/v4-contracts.md`, section 5.
 
@@ -649,9 +656,10 @@ the mixed order `U g^2`, which `+cross` adds; with a bond `gw+migdal` and
 `tph+migdal` lack the exchange term of the order `V^2` that `2b+migdal`
 and `tpp+migdal` carry, so the exactness to the second order holds for the
 latter two alone. With a bond the total double occupancy is admitted for
-the names without `+cross` and refused for the others; the two-particle
-blocks of the electronic part are not exposed on the phonon tables
-(`two_particle` gives the phonon polarization). The cost is that of the
+the names without `+cross` and refused for the others; on the phonon tables
+`two_particle` and `equal_time` give the phonon polarization without a
+channel and the two-particle blocks of the electronic part with one (the
+columns of `[lattice]`; since V25b of the v5 plan). The cost is that of the
 electronic approximation plus five scalar sets per q point for the Migdal
 part (the table of measured configurations below); the combinations were
 not measured on a lattice of several orbitals.
@@ -712,8 +720,11 @@ counts them (`memory.*`, `src/run/memory.rs`): per k point of a one-orbital
 model the driver keeps `G`, `Sigma` and the buffer of the previous iterate
 (six contours) and the approximation its own objects, `18` contours for GW,
 `12` for the on-site ladders, `13` for Migdal, `15` for
-Hubbard-Holstein and `29` with the cross diagram, the six of the driver
-included (since V23 of the v5 plan an approximation reads `G` itself
+Hubbard-Holstein, `29` with the cross diagram and `14` contours more for
+the combinations with GW and the ladders than their electronic part on the
+lattice table (`21` for `tpp+migdal` and `tph+migdal`, `27` for
+`gw+migdal`; checked against the dry run of the binary of 2026-12-14),
+the six of the driver included at one thread (since V23 of the v5 plan an approximation reads `G` itself
 instead of a cell-periodic copy when every site of the basis has the same
 position; since V23b the objects a step writes and reads alone are buffers
 per thread, and the ones the self-energy of every k point reads in the
@@ -790,6 +801,18 @@ iteration (`docs/acceptance/p7-cases.md`, section 3, and `p8-cases.md`,
 section 5, where the four-site Kanamori chains with 24 and 48 pairs take
 18.5 s and 110 s on the quick grid); the inputs of these rows are the
 files of `configs/scale/`.
+
+Three limits found in v5 are not lifted. The second Born under the
+Kanamori lists contracts three k points, so its time grows as the cube of
+their number: `41 s` on `2 x 2` k points and 41 min on `4 x 4` at
+`100 / 100`, where the other approximations of the lists take seconds to
+minutes; the particle-hole basis of the lists counts both orientations of
+a pair, so `tph` takes four times the memory of `tpp`. And `two_particle`
+and `equal_time` build the susceptibilities and the screened blocks of GW
+and of the ladders at their first call, which the estimate does not
+count: `127.5 MB` measured against `101.0 MB` estimated for `gw` on
+`4 x 4` k points at `100 / 100`, `167.9` against `144.8 MB` for
+`gw+migdal` (`docs/acceptance/v5-index.md`, sections 14.7 and 16.3).
 
 The first target of the plan, 16 x 16 k points at `nt` about 1000, needs
 about 99 GB for the ladders, 107 GB for Migdal and 148 GB for GW
@@ -885,7 +908,14 @@ third-order coefficient of the multi-orbital FLEX and TOA (`multi_orbital`,
 M6), the Kanamori lists of the lattice against its Kanamori cluster image,
 the bond route and the exact diagonalization, with a quench and the
 threads (`lattice_kanamori`; `docs/acceptance/v5-index.md`, section 14),
-the scale inputs (`scale`),
+the property tests of the correlated equilibrium state and the spectra
+against the exact diagonalization (`properties`, `spectral_ed`;
+`docs/acceptance/v5-index.md`, sections 2 and 3), the independent `J'`,
+the bonds of Hubbard-Holstein with the exchange diagram of the cross
+term, the total double occupancy with a bond, the combinations with GW
+and the ladders and the two-particle observables of the phonon tables
+(`kanamori`, `holstein`, `observables`, `two_particle`; sections 7, 12,
+13, 15 and 16), the scale inputs (`scale`),
 the golden standards
 (`tests/golden/`, regenerated only with the consent of the owner), the thread equivalence (`threading`), the binary (`cli`,
 `examples`) and the unit tests of every module.
@@ -908,7 +938,10 @@ the golden standards
   (`v2-observables.md`, `v2-flex.md`, `v2-optical.md`, `v2-toa.md`) and v3:
   the index of the capability stages (`v3-index.md`) and v4: the index
   with the decisions of the owner (`v4-index.md`) and the contracts
-  (`v4-contracts.md`).
+  (`v4-contracts.md`), and v5: the index with the decisions of the owner
+  (`v5-index.md`) and the contracts (`v5-contracts.md`).
 - `docs/assessment/`: the capability reviews and the decision rounds
   (`2026-12-07-capability-matrix-and-decisions.md` selected the stages
-  of v4).
+  of v4; `2026-12-09-capability-matrix-and-directions.md`, the second
+  review, with the status of each of its items after v5 in its section 5,
+  selected the stages of v5).

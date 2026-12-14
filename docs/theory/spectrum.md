@@ -270,6 +270,11 @@ and element:
 | a lattice-type model, the electronic blocks | `# t quantity channel q spin i j re im` |
 | a lattice-type model, the phonon polarization | `# t quantity q re im` |
 
+On a phonon table the selection decides between the last two rows:
+without a channel the phonon polarization, with a channel the blocks of
+the electronic part of `[hubbard-holstein]` (the rule of `two_particle`,
+`v5-contracts.md`, section 8; V25b of the v5 plan).
+
 with the codes of section 5.2 of the contract (`quantity` is `0`, `chi`
 alone: `screened` is not a correlation function), `t = j hstep` on the
 library steps `j = 0 .. nt` like `phonon_occupation.txt`, and the order
@@ -282,7 +287,10 @@ row. The blocks are read after the main solve, at the entry of
 the whole history, so no callback of the driver is needed. The
 approximations available are those of `two_particle`, the table costs
 the reading of the stored blocks alone, and the memory estimate of the
-run is unchanged.
+run is unchanged (GW and the ladders build their susceptibilities and
+their screened blocks at the first call since V23b, which the estimate
+does not count; on the phonon tables the run exposes the blocks of the
+electronic part only when a channel is named, V25b).
 
 *Remarks* : *The component and its normalization*
 

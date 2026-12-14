@@ -146,8 +146,11 @@ selection:
   the key is absent.
 * `channel`: `gw`, `pp`, `ph`, `charge` or `spin`, a name or an array.
   Required for an electronic table (a cluster, a Kanamori vertex, a
-  lattice); absent for the phonon tables, whose polarization has no
-  channel.
+  lattice). On the phonon tables the key selects the polarization of the
+  phonons when absent (`[holstein]`, and every name of `[hubbard-holstein]`)
+  and the two-particle blocks of the electronic part when given (the names
+  of GW and the ladders of `[hubbard-holstein]` alone;
+  `v5-contracts.md`, section 8).
 * `q`: an array of q points, a lattice-type model alone (every q point
   when absent).
 * `elements`: an array of `{ i = .., j = .. }`, the elements of a block
@@ -189,6 +192,7 @@ other), then the elements, then the frequencies.
 | `tpp`, `tph` | lattice | `chi`, `screened` | `pp`, `ph` | one block per `(q, spin)` on the site-orbitals of the cell; with bonds `v` one block per q point on the pair types of `kpoint_pairs.rs` |
 | `flex`, `toa` | lattice | `chi`, `screened` | `charge`, `spin`, `gw` (`flex`), `pp`, `ph` | the blocks of the GW part and of the two ladders |
 | `migdal`, `2b+migdal`, `2b+migdal+cross` | Holstein, Hubbard-Holstein | `chi` | none | one scalar per q point: the polarization `Pi_q` as stored, scaled by the coupling `g_q (t) g_q (t')` |
+| `gw+migdal`, `tpp+migdal`, `tph+migdal` (with `+cross`) | Hubbard-Holstein, a selection with a channel | as `gw`, `tpp`, `tph` of the lattice | as `gw`, `tpp`, `tph` of the lattice | the blocks of the electronic part, those of the three rows of the lattice above (`v5-contracts.md`, section 8) |
 
 * `chi` is the solution of the ladder or GW equation as the approximation
   keeps it (the VIE2 solution of `solve_vie2_mat`); for TOA it is the
@@ -221,10 +225,14 @@ labels are those of `AuxBasis::Pairs`.
   the channels `charge` and `spin` alone; `gw` selects the screened
   interaction` (`gw` without `charge` or `spin` while `chi` is selected).
 * `observables.two_particle.quantity.{i} (line L): `screened` is not
-  defined for the phonon polarization`.
-* `observables.two_particle.channel (line L): the phonon polarization has
-  no channel`; `observables.two_particle.elements (line L): a phonon
-  mode is a scalar, its element (0, 0) alone`.
+  defined for the phonon polarization`; `observables.two_particle.channel
+  (line L): the phonon polarization has no channel` (`[holstein]`);
+  `observables.two_particle.elements (line L): a phonon mode is a scalar,
+  its element (0, 0) alone` (the selection without a channel).
+* `observables.two_particle.channel.{i} (line L): the `2b+migdal`
+  approximation of the hubbard-holstein table keeps no `gw` channel` (a
+  channel on a phonon table whose electronic part keeps no block;
+  `v5-contracts.md`, section 8).
 * `observables.two_particle.q (line L): a cluster has no q points`;
   `observables.two_particle.q.{i} (line L): q point {q} out of range:
   the model has {nk} q point(s)`.

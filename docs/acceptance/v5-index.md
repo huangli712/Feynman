@@ -2923,6 +2923,9 @@ lattice under the combinations was not measured.
 
 ### 15.7 Open points for the owner, and observations outside the stage
 
+Points 1 and 2 were fixed on the owner's order of 2026-12-14 (V25b,
+section 16).
+
 1. *`two_particle` on the phonon tables panics* (found by a reference
    input of this stage, on the binary before any V25 change): for
    `migdal`, `2b+migdal` and `2b+migdal+cross` the run ends with the exit
@@ -2962,6 +2965,225 @@ Working tree: 33 modified files and 2 new (those of V24), nothing
 committed. `.omo/v25/` keeps the reference outputs of the eight inputs
 (`ref/`), the logs of every step, the gate logs, the name lists and the
 inputs and outputs of the calibration (`cal/`).
+
+## 16. The two-particle observables on the phonon tables (V25b)
+
+The two fixes the owner ordered on 2026-12-14 after the report of V25
+(point 8 of the decisions below): the panic of `two_particle` on the
+phonon tables, and the two-particle blocks of the electronic part of
+`[hubbard-holstein]`, which were not exposed. The stage is not in the
+plan's table; its entry was added to the plan file (section 9 and the
+record in section 10). The contracts are in
+`docs/acceptance/v5-contracts.md`, section 8, with the amendments of
+section 5 of `v4-contracts.md`.
+
+### 16.1 What the stage delivers
+
+* Fix 1: `two_particle.txt` of a phonon table is written. The rows of a
+  phonon mode carry neither a channel nor `i` and `j`, as the
+  six-column header `# t quantity q omega re im` says; before, the rows
+  carried `i` and `j` and the writer panicked (the exit code 101) under
+  every name that reaches the writer.
+* Fix 2: a selection with a channel takes the two-particle blocks of
+  the electronic part of `[hubbard-holstein]`, for `two_particle` and
+  for `equal_time` alike: `gw+migdal` those of `gw` (`charge`, `spin`,
+  `gw`), `tpp+migdal` and `tph+migdal` those of the ladders (`pp`,
+  `ph`), with `+cross`; in the columns of `[lattice]`, under the rules
+  of the lattice (the susceptibility rule of `gw`, the elements, the q
+  points). A selection without a channel stays the phonon polarization,
+  under every name of the phonon tables. A channel under the second
+  Born names and on `[holstein]` is a configuration error that names
+  the approximation (`[holstein]`: the message of before, on the key).
+* The library: `KPointHubbardHolstein::expose_electronic_blocks` turns
+  on the blocks of the electronic part in `auxiliaries`; the run layer
+  calls it when a two-particle observable of the list names a channel.
+  Off by default: GW and the ladders build their susceptibilities at
+  the first call (V23b), so the polarization selection costs nothing.
+* The name of the approximation of a phonon table reaches
+  `check_two_particle` (it was empty before: the lattice of the table
+  was not looked at), so the diagnostics of the two-particle selection
+  name `2b+migdal` and not the empty string.
+
+### 16.2 The acceptance
+
+| check | case | result |
+|---|---|---|
+| the polarization of `[holstein]`: the header, six cells, one row per q point and frequency | T15 | `# t quantity q omega re im`, `2 x 512` rows |
+| the rows against the Wigner transform of the polarization of the same solve through the library | T15 | `3.130e-16` (the threshold `1e-9` of T2) |
+| `[hubbard-holstein]` at `U = 0` under `2b+migdal`, `2b+migdal+cross` and `gw+migdal` | T15 | the file of `[holstein]`, byte for byte |
+| the electronic blocks at `g = 0`: `two_particle.txt` and `equal_time.txt` against `[lattice]` | T16 | `gw+migdal`, `tpp+migdal`, `tph+migdal`: six files byte-identical |
+| the diagnostics on the phonon tables, through the binary | T17 | the exit code 1: the key of the channel on `[holstein]`, the approximation named under `2b+migdal` and `tpp+migdal`, the susceptibility rule under `gw+migdal`, an element on the polarization |
+| the rules of the selection | `two_particle_selections_of_the_phonon_tables` | the polarization under four names, the channels under three, six diagnostics |
+| the binary end to end (a probe on `2 x 2` k points, after the fix) | - | `2b+migdal`, `2b+migdal+cross`, `gw+migdal+cross` with the polarization: the exit code 0 (101 before), `# t quantity q omega re im`, 256 rows; `gw+migdal`, `tpp+migdal`, `tph+migdal+cross` with a channel: the exit code 0, `# t quantity channel q spin i j omega re im`, the row counts of their channels; `equal_time` with `pp` on `tpp+migdal`: 84 rows |
+
+The thresholds: the `1e-9` of T15 is that of T2 for the same comparison
+(the measured value is `3.1e-16`); the byte identities have none.
+
+### 16.3 The memory
+
+The release binary, the lattice of the calibration of V25 (`4 x 4` k
+points), the release preset, one thread, `/usr/bin/time -v`, 2026-12-14:
+
+| name | without the observable | the polarization | the electronic blocks |
+|---|---|---|---|
+| `gw+migdal` | `145.5 MB` | `145.1 MB` | `167.9 MB` |
+| `tpp+migdal` | `113.5 MB` | `113.5 MB` | `114.9 MB` |
+
+The polarization selection costs nothing beyond the run without the
+observable; the electronic selection costs the blocks the approximation
+builds at the first call (the estimate, `144.8 MB` and `112.8 MB`, does
+not count them, as on the lattice: point 7 (d) of the decisions).
+
+### 16.4 Mistakes and process lapses
+
+* The first edit of the stage (the field `electronic_blocks` of
+  `KPointHubbardHolstein`) was made before a pause of the session and
+  was committed half done with V24 and V25 (`f602631`): the
+  destructuring in `write()` lacked the new field, so the crate did not
+  compile at `5f12f06`. Repaired first (the first edit of the resumed
+  stage).
+* Two mistakes of the resumed edits, caught by the existing
+  `two_particle` suite (six failures): the arm patterns of the header
+  match were not swapped with the flag (the lattice got the six-column
+  header), and the channel diagnostic of `[holstein]` moved from the key
+  to its index. Both restored; the suite passes as before.
+* The todo list was sent twice in one batch at the start; a batch was
+  rolled back on an anchor typed from memory (`);` for `));`); my first
+  probe inputs were malformed (the table declared twice, a lost trailing
+  newline); the first memory probe ran without `--profile release`; a
+  continuation line of `docs/theory/migdal.md` lost its indentation in
+  the documentation batch (restored).
+* I stopped to ask whether to continue after the rolled-back batch: the
+  order to do the work was already given.
+* A stale parenthesis of V25 in `docs/theory/migdal.md` section 9 (the
+  bond checks of the phonon tables "today" not run) was removed with the
+  documentation of this stage: V25 had implemented the checks and left
+  the sentence.
+
+### 16.5 Open points
+
+None new. The estimator's lack for the blocks built at the first call
+now also applies to the electronic selection on the phonon tables:
+point 7 (d) of the decisions.
+
+### 16.6 Gates and the state of the tree
+
+On `5f12f06` plus the uncommitted V25b, against KadanoffBaym `9ba596d`,
+whose tree is clean. `cargo fmt --check` clean after nine format
+differences in three files (`cargo fmt` run alone behind a checkpoint);
+`cargo clippy --all-targets -- -D warnings`, `cargo doc --no-deps` and
+the scripts workspace (`cargo check --workspace`, `cargo clippy
+--workspace --all-targets -- -D warnings`, `cargo fmt --all --check`)
+clean; the quick profile 931 passed / 0 failed / 35 ignored (11:50 to
+12:03), the release profile 931 / 0 / 35 (12:04 to 12:18), 948 case
+names in each, the difference 0: `927 + 4` against the lists of V25
+(`two_particle_selections_of_the_phonon_tables`, T15, T16, T17; the
+library 476 = 475 + 1), none removed. The gates ran on the final source
+tree; the documentation followed without a source change.
+
+Working tree: 11 modified files, nothing committed. The logs, the name
+lists and the gate logs are under `.omo/v25b/`; the inputs of the probes
+under `/tmp/opencode/v25b/`.
+
+## 17. The summary of v5 and the wrap-up (V26)
+
+V26 closes v5. This section summarizes the seventeen stages and records
+what V26 delivered; the record of each stage is in its own section above.
+
+### 17.1 The stages
+
+| stage | what it delivered | section | gates (quick and release) |
+|---|---|---|---|
+| V15 | the validations moved into the configuration layer (the duplicate drive targets, the cluster size, the `.i` targets of a single site-orbital, `KPointMigdal::new`), integer literals in float arrays, the documentation aligned with the code | 1 | 823 / 0 / 31 |
+| V16 | the property tests of the correlated equilibrium state: the pointwise FDT residual, the time-translation invariance, the spectral sum rule (`tests/properties.rs`); the weak-coupling exponents with a bond `V` | 2 | 843 / 0 / 31 |
+| V17 | the spectral observables against the exact diagonalization (`tests/spectral_ed.rs`), the self-energy FDT, the `--check` mode of the three comparison scripts, the tolerated non-convergence registered | 3 | 849 / 0 / 31 |
+| V18 | the memory estimate of the dry run (`memory.*`) and `--memory-budget` | 4 | 857 / 0 / 31 |
+| V19 | the conserving optical response on the phonon tables | 5 | 866 / 0 / 32 |
+| V20 | `self_energy` and `tr_pes` on the cluster and Kanamori tables, `equal_time`, `run.drift_sz`, `double_occupancy_total` on `[hubbard-holstein]` | 6 | 881 / 0 / 35 |
+| V21 | the Kanamori `J'` (`jp`, `jp_pair`); `[hubbard-holstein]` with the bonds `v` through the second Born | 7 | 889 / 0 / 35 |
+| V22 | the feasibility document of the Kanamori vertex in momentum space (`docs/theory/kpoint-kanamori.md`) with the memory table | 8 | 890 / 0 / 35 |
+| V23 | fewer contours per k point: the cell-periodic copy skipped, the Migdal sets, the bonded second Born, the cross scratch (the peaks 6 to 24 percent lower) | 9 | 890 / 0 / 35 |
+| V15b | `check_targets` aligned with its two calls; one sentence of `kanamori.md` section 5 | 10 | 890 / 0 / 35 |
+| V23b | the step-local sets as one buffer per thread, the susceptibilities of GW built after the solve, one `DysonWorkspace` per thread (the peaks re-measured, section 11) | 11 | 892 / 0 / 35 |
+| V21b | the exchange diagram of the cross term with a bond (the order `V g^2`); `2b+migdal+cross` takes a self-bond | 12 | 895 / 0 / 35 |
+| V20b | `double_occupancy_total` with a bond: the interaction energy resolved by channel (`docs/theory/channels.md`) | 13 | 902 / 0 / 35 |
+| V24 | the Kanamori lists of the lattice in momentum space: `hf`, `2b`, `gw`, `tph`, `tpp` | 14 | 919 / 0 / 35 |
+| V25 | the combinations with GW and the ladders: `gw+migdal`, `tpp+migdal`, `tph+migdal` and each with `+cross` | 15 | 927 / 0 / 35 |
+| V25b | the two-particle observables on the phonon tables: the panic of `two_particle` gone, the blocks of the electronic part with a channel | 16 | 931 / 0 / 35 |
+| V26 | the wrap-up (17.2) | 17 | 931 / 0 / 35 |
+
+Before V15 the count was 812 passed / 31 ignored (the documented value);
+at V26 the two profiles carry 948 case names each.
+
+### 17.2 What V26 delivered
+
+* `README.md`: the syntax paragraph states the array rule of V15 (an
+  array mixes integer and float literals); the contours per k point of
+  the combinations (`21` for `tpp+migdal` and `tph+migdal`, `27` for
+  `gw+migdal`, `14` more with `+cross`), checked against the dry run of
+  the binary, and the counts of the earlier names re-checked the same
+  way (`18.28`, `12.22`, `13.17`, `15.32` and `29.32` with the six of the
+  driver); a paragraph on the three limits found in v5 (the second Born
+  under the lists in `n_k^3`, both orientations of a pair in the
+  particle-hole basis of the lists, the blocks `two_particle` and
+  `equal_time` build outside the estimate); the Tests section lists
+  `properties`, `spectral_ed` and the suites of the stages 7, 12, 13, 15
+  and 16; the Documentation section lists v5 and the assessment of
+  2026-12-09.
+* `PLAN.md`: section 2.2 carries the scope decisions of v5 (the
+  momentum-space `U'`/`J` and the combinations with GW and the ladders
+  delivered, the bonded part of Hubbard-Holstein delivered, the rest
+  kept out); appendix C registers the keys of v5 (the names of
+  `[hubbard-holstein]`, the rule of `v`, `equal_time`, the channel rule
+  on the phonon tables, the conserving response on the phonon tables,
+  the report lines) and C.1 the array rule of V15, which section 1.3 of
+  V15 had left to this stage; the new section 11 is the summary of v5.
+* `docs/assessment/2026-12-09-capability-matrix-and-directions.md`: the
+  review of 2026-12-09 in full (sections 1 to 4), recovered from the
+  record of the session since appendix A of the plan holds its fifteen
+  numbered conclusions alone, and the section 5 the owner chose with the
+  question tool: the status of every item of the review, with the stage
+  that delivered it or the decision that keeps it out.
+* This section.
+
+### 17.3 Observations of V26, none changed
+
+* `tests/threading.rs`: the comment of the file says `agree to 1e-12`
+  since V15, the comment of one case (line 190) still "bit for bit"
+  against an assertion of `1e-12`.
+* `--profile quick` fails on every example: the example files define
+  the `release` preset alone (item A7 of the review, never in the scope
+  of v5).
+* The paragraph of the contours in README counts at one thread; the
+  buffers per chunk of the threads grow with their number
+  (`gw+migdal`: `0.1448 GB` at one thread, `0.1497 GB` at four).
+
+### 17.4 What stays open for the owner
+
+The decisions list below: point 6 (the channel of the cross diagram with
+a bond) and point 7 (a) to (d), and the non-blocking observations of
+sections 11.8, 12.6, 13.6 and 14.7. None blocks a stage; v5 is complete
+without them.
+
+### 17.5 Gates and the state of the tree
+
+On `5f12f06` plus the uncommitted V25b and V26, against KadanoffBaym
+`9ba596d`, whose tree is clean: V26 changes no source. `cargo fmt
+--check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc
+--no-deps` without a warning and the scripts workspace (`cargo check
+--workspace`, `cargo clippy --workspace --all-targets -- -D warnings`,
+`cargo fmt --all --check`) exit 0; the quick profile 931 passed / 0
+failed / 35 ignored and the release profile 931 / 0 / 35 (12:40 to
+12:59 of 2026-12-14), 948 case names in each, the difference 0, against
+the lists of V25b none added and none removed.
+
+Working tree: 12 modified files and one new (the assessment), nothing
+committed. The logs and the name lists are under `.omo/v26/`.
+
+v5 is complete: its seventeen stages are closed with their four gates.
+The commit is the owner's; HEAD `5f12f06` does not compile until the
+repair of the destructure of `KPointHubbardHolstein::write` (16.4) is
+committed.
 
 ## Decisions for the owner
 
@@ -3040,7 +3262,8 @@ lands (the plan, section 9, points 11 and 12, and its stage table):
    two-particle blocks of the electronic part are not exposed on the
    phonon tables (`two_particle` gives the phonon polarization alone):
    expose them, with a channel key? Both are outside the deliverable of
-   V25 and block nothing.
+   V25 and block nothing. *Decided 2026-12-14:* fix both, then V26 (the
+   owner's order; V25b, section 16).
 
 The optional measurement of GW on `8 x 8` k points at `400 / 400` (the
 estimate `9.26 GB` after V23) is *not run*: the README keeps the
