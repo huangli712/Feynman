@@ -34,3 +34,11 @@ nt = 200
 ntau = 200
 tmax = 10.0
 order = 5
+
+# The quick preset repeats the base grid, so that `--profile quick`
+# selects it by name.
+[profile.quick.solver]
+nt = 40
+ntau = 48
+tmax = 2.0
+order = 4
