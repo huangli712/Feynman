@@ -1650,8 +1650,9 @@ fn n3_4_model_support() {
 /// and with a bond `v` the total double occupancy of `2b+migdal` comes
 /// from the channel of its second Born part (V20b of the v5 plan,
 /// `docs/theory/channels.md`, section 4): at `g = 0` the file is the file
-/// of the lattice table under the second Born with the same bond, while
-/// `2b+migdal+cross` is refused for the observable with a bond.
+/// of the lattice table under the second Born with the same bond, and so
+/// is the file of `2b+migdal+cross`, whose cross diagram vanishes there
+/// (V29 of the v5 plan).
 #[test]
 fn n3_5_hubbard_holstein_total_double_occupancy() {
     let solver = "[solver]\nnt = 10\nntau = 32\ntmax = 0.5\nbeta = 10.0\norder = 4\n";
@@ -1733,23 +1734,21 @@ fn n3_5_hubbard_holstein_total_double_occupancy() {
         file == reference
     );
     assert_eq!(file, reference);
-    // `2b+migdal+cross`: refused for this observable with a bond, the
-    // channel of its cross diagram not being resolved
+    // `2b+migdal+cross` with a bond (V29 of the v5 plan): at `g = 0` the
+    // file is the file of the lattice `2b` with the same bond as well, the
+    // cross diagram vanishing there
     let text =
-        table("2b+migdal+cross", 0.3).replacen("u = [1.5]\n", &format!("u = [1.5]\n{bond}"), 1);
-    let diags = resolve(
-        &parse(&text).unwrap(),
-        Model::HubbardHolstein,
-        Preset::Default,
-        &Overrides::default(),
-    )
-    .unwrap_err();
-    assert!(
-        diags.iter().any(|d| d.path == "observables.list.0"
-            && d.message
-                .contains("not available with a non-local V term for 2b+migdal+cross")),
-        "{diags:?}"
+        table("2b+migdal+cross", 0.0).replacen("u = [1.5]\n", &format!("u = [1.5]\n{bond}"), 1);
+    let phonons = run_into(Model::HubbardHolstein, &text, "n3-5-bond-cross", 1);
+    let crossed = fs::read_to_string(phonons.join("double_occupancy_total.txt")).unwrap();
+    let _ = fs::remove_dir_all(&phonons);
+    eprintln!(
+        "N3-5: a bond, g = 0: the file of 2b+migdal+cross against the lattice 2b: {} and {} bytes, equal {}",
+        crossed.len(),
+        reference.len(),
+        crossed == reference
     );
+    assert_eq!(crossed, reference);
 }
 
 // --- N4: thread equivalence over every enabled file ---
@@ -3103,7 +3102,7 @@ impl LatticeApprox {
             "2b" => LatticeApprox::SecondBorn(KPointSecondBorn::new(lattice, nt, hstep)),
             "gw" => LatticeApprox::Gw(KPointGW::new(lattice, nt, hstep)),
             "tpp" => LatticeApprox::Tpp(KPointTPP::new(lattice, nt, hstep)),
-            "tph" => LatticeApprox::Tph(KPointTPH::new(lattice, nt, hstep)),
+            "tph" => LatticeApprox::Tph(KPointTPH::new_spin_symmetric(lattice, nt, hstep)),
             other => panic!("V20b: no lattice approximation {other}"),
         }
     }
@@ -3504,4 +3503,114 @@ fn v20b_3_hellmann_feynman_at_fixed_g() {
         assert!(cluster <= bound, "{name}: cluster {cluster:.3e}");
         assert!(lattice <= bound, "{name}: lattice {lattice:.3e}");
     }
+}
+
+/// The bound of the case N3-6 on the rows with a self-bond of amplitude
+/// zero against the rows without a bond. Measured on the ring of four
+/// k points: `3.47e-17` (`2b`), `2.08e-17` (`gw`), `4.16e-17` (`tpp`)
+/// and `1.39e-17` (`tph`); the bound leaves a margin of rounding above
+/// three times the largest value.
+const N3_6_ZERO_BOND_BOUND: f64 = 1e-15;
+
+/// Case N3-6 (V29 of the v5 plan): the total double occupancy of the
+/// names with the cross diagram with a self-bond
+/// (`docs/theory/channels.md`, section 6). On the ring of four k points
+/// at `g = 0` the file of `X+migdal+cross` with the bond is the file of
+/// the lattice table under `X` with the same bond, byte for byte, for
+/// `gw`, `tpp` and `tph` (the second Born is the case N3-5); a self-bond
+/// of amplitude zero leaves the file of the run without the bond to the
+/// bound `N3_6_ZERO_BOND_BOUND` for the four names; and `energy.txt`
+/// does not change with the observable in the list.
+#[test]
+fn n3_6_bonded_cross_channel() {
+    let solver = "[solver]\nnt = 10\nntau = 32\ntmax = 0.5\nbeta = 10.0\norder = 4\n";
+    let observables = "[observables]\nlist = [\"double_occupancy_total\"]\n";
+    let phonons = |name: &str, g: f64, bond: &str, list: &str| {
+        format!(
+            "[hubbard-holstein]\napproximation = \"{name}\"\nnk = [4]\n\
+             hopping = [{{ oi = 0, oj = 0, r = [1], t = -1.0 }}]\nu = [1.5]\n\
+             mu = -1.0\ng = {g}\nomega = 1.0\n{bond}{solver}{list}"
+        )
+    };
+    let lattice = |name: &str, bond: &str, list: &str| {
+        format!(
+            "[lattice]\napproximation = \"{name}\"\nnk = [4]\n\
+             hopping = [{{ oi = 0, oj = 0, r = [1], t = -1.0 }}]\nu = [1.5]\n\
+             mu = -1.0\n{bond}{solver}{list}"
+        )
+    };
+    let bond = "v = [{ oi = 0, oj = 0, r = [1], v = 0.3 }]\n";
+    let zero = "v = [{ oi = 0, oj = 0, r = [1], v = 0.0 }]\n";
+    let read = |dir: &Path, file: &str| fs::read_to_string(dir.join(file)).unwrap();
+    // `g = 0` with the bond: the file of the lattice table under `X`
+    for x in ["gw", "tpp", "tph"] {
+        let text = phonons(&format!("{x}+migdal+cross"), 0.0, bond, observables);
+        let crossed = run_into(Model::HubbardHolstein, &text, "n3-6-cross", 1);
+        let plain = run_into(
+            Model::Lattice,
+            &lattice(x, bond, observables),
+            "n3-6-lattice",
+            1,
+        );
+        let (file, reference) = (
+            read(&crossed, "double_occupancy_total.txt"),
+            read(&plain, "double_occupancy_total.txt"),
+        );
+        let _ = fs::remove_dir_all(&crossed);
+        let _ = fs::remove_dir_all(&plain);
+        eprintln!(
+            "N3-6: {x}: a bond, g = 0: the file of {x}+migdal+cross against the lattice {x}: {} and {} bytes, equal {}",
+            file.len(),
+            reference.len(),
+            file == reference
+        );
+        assert_eq!(file, reference, "{x}");
+    }
+    // a self-bond of amplitude zero: the file of the run without the bond
+    for x in ["2b", "gw", "tpp", "tph"] {
+        let text = phonons(&format!("{x}+migdal+cross"), 0.3, "", observables);
+        let plain = run_into(Model::HubbardHolstein, &text, "n3-6-free", 1);
+        let text = phonons(&format!("{x}+migdal+cross"), 0.3, zero, observables);
+        let keyed = run_into(Model::HubbardHolstein, &text, "n3-6-zero", 1);
+        let (a, b) = (
+            read_table(&plain.join("double_occupancy_total.txt")),
+            read_table(&keyed.join("double_occupancy_total.txt")),
+        );
+        let _ = fs::remove_dir_all(&plain);
+        let _ = fs::remove_dir_all(&keyed);
+        assert_eq!(a.len(), b.len(), "{x}");
+        let worst = a
+            .iter()
+            .zip(&b)
+            .map(|(p, q)| (p[0] - q[0]).abs().max((p[1] - q[1]).abs()))
+            .fold(0.0f64, f64::max);
+        eprintln!(
+            "N3-6: {x}: a self-bond of amplitude zero against no bond: {} rows, |d d_U| {worst:.3e}",
+            a.len()
+        );
+        assert!(worst <= N3_6_ZERO_BOND_BOUND, "{x}: {worst:.3e}");
+    }
+    // the observable does not change the energy file
+    let with = run_into(
+        Model::HubbardHolstein,
+        &phonons("2b+migdal+cross", 0.3, bond, observables),
+        "n3-6-observed",
+        1,
+    );
+    let without = run_into(
+        Model::HubbardHolstein,
+        &phonons("2b+migdal+cross", 0.3, bond, ""),
+        "n3-6-plain",
+        1,
+    );
+    let (a, b) = (read(&with, "energy.txt"), read(&without, "energy.txt"));
+    let _ = fs::remove_dir_all(&with);
+    let _ = fs::remove_dir_all(&without);
+    eprintln!(
+        "N3-6: energy.txt with and without the observable: {} and {} bytes, equal {}",
+        a.len(),
+        b.len(),
+        a == b
+    );
+    assert_eq!(a, b);
 }

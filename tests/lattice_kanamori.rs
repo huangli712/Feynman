@@ -13,7 +13,9 @@
 //! at `J = J' = 0` against the inter-orbital bond `v`, K6 the second Born
 //! against the exact diagonalization of the atom, K7 (a unit test of
 //! `kpoint_pairs.rs`) the rung of `tpp`, K8 a quench, K9 the threads and
-//! K10 the binary.
+//! K10 the binary, K11 and K12 the cells of three and four orbitals and
+//! of two sites (V27), K13 to K15 the folded particle-hole ladder of a
+//! run symmetric in the spins (V30).
 
 // the shared helpers of `util` are used in full by the other test binaries
 #![allow(dead_code, unused_imports)]
@@ -35,12 +37,12 @@ use feynman::model::{Cluster, Coupling, Drive, Lattice, Term};
 use feynman::observables::cell_spin;
 use feynman::sigma::{
     KPointGW, KPointHartreeFock, KPointSecondBorn, KPointTPH, KPointTPP, KanamoriGW,
-    KanamoriHartreeFock, KanamoriSecondBorn, KanamoriTPH, KanamoriTPP,
+    KanamoriHartreeFock, KanamoriSecondBorn, KanamoriTPH, KanamoriTPP, SelfEnergy,
 };
 
 use util::{
-    HSTEP, K, LatticeRun, Run, cluster_run, dense_difference, energy_series,
-    fourier_to_cluster_orbitals,
+    HSTEP, K, LatticeRun, Run, cluster_run, dense_difference, energy_series, fixed,
+    fourier_to_cluster_basis, fourier_to_cluster_orbitals,
 };
 
 /// The instantaneous block `Sigma^HF(tstp, k, spin)` of a solved
@@ -134,7 +136,9 @@ impl Approx {
                 (g, sigma, blocks)
             }
             Approx::Tph => {
-                let mut a = KPointTPH::new(lattice, nt, dt);
+                // the run of the driver is symmetric in the spins: the
+                // pair basis is folded (V30 of the v5 plan)
+                let mut a = KPointTPH::new_spin_symmetric(lattice, nt, dt);
                 let (g, sigma) = run.solve(&mut a);
                 let blocks: Blocks = Box::new(move |t, k, s| a.sigma_at(t, k, s).clone());
                 (g, sigma, blocks)
@@ -826,4 +830,351 @@ fn k11_cells_of_three_and_four_orbitals_match_the_cluster() {
         worst.0,
         worst.1
     );
+}
+
+/// The lattice of `n` cells with two sites at the basis positions `0` and
+/// `1 / 2` and two orbitals per site, with its real-space cluster (the
+/// geometry of `two_site_cell` with two orbitals per site): the on-site
+/// energy `0.1 (2 alpha + o)` of the site `alpha` and the orbital `o`;
+/// inside a cell the hopping `- 0.4 - 0.1 o` between the orbital `o` of
+/// the site 0 and the orbital `o` of the site 1, and `- 0.2` between the
+/// orbital 0 of the site 0 and the orbital 1 of the site 1; between a
+/// cell and the next one the hopping `- 0.3 - 0.1 o` between the orbital
+/// `o` of the site 1 and the orbital `o` of the site 0 of the next cell;
+/// the Kanamori couplings `kanamori` of every site-orbital and `mu`. The
+/// cluster site is `cell * 2 + site`; the cell `n = 1` alone has no
+/// inter-cell hopping.
+fn kanamori_two_site(n: usize, kanamori: Kanamori, mu: f64) -> (Lattice, Cluster) {
+    let c = Coupling::constant;
+    let Kanamori { u, up, j, jp } = &kanamori;
+    let (inside, cross, between) = (
+        |o: usize| -0.4 - 0.1 * o as f64,
+        -0.2,
+        |o: usize| -0.3 - 0.1 * o as f64,
+    );
+    // the site-orbital of the site `alpha` and the orbital `o` of a cell
+    let so = |alpha: usize, o: usize| alpha * 2 + o;
+    // the site-orbital of the site `alpha` of the cell `cell` of the cluster
+    let at = |cell: usize, alpha: usize, o: usize| (cell * 2 + alpha) * 2 + o;
+    let eps = |alpha: usize, o: usize| c(0.1 * (2 * alpha + o) as f64);
+    let mut hopping: Vec<Term> = Vec::new();
+    let mut cluster_hopping = Vec::new();
+    for o in 0..2 {
+        hopping.push(Term {
+            a: so(0, o),
+            b: so(1, o),
+            r: vec![0],
+            c: c(inside(o)),
+        });
+        if n > 1 {
+            hopping.push(Term {
+                a: so(1, o),
+                b: so(0, o),
+                r: vec![1],
+                c: c(between(o)),
+            });
+        }
+    }
+    hopping.push(Term {
+        a: so(0, 0),
+        b: so(1, 1),
+        r: vec![0],
+        c: c(cross),
+    });
+    for cell in 0..n {
+        for o in 0..2 {
+            cluster_hopping.push((at(cell, 0, o), at(cell, 1, o), c(inside(o))));
+            if n > 1 {
+                cluster_hopping.push((at(cell, 1, o), at((cell + 1) % n, 0, o), c(between(o))));
+            }
+        }
+        cluster_hopping.push((at(cell, 0, 0), at(cell, 1, 1), c(cross)));
+    }
+    let lattice = Lattice::new(
+        vec![n],
+        vec![vec![1.0]],
+        vec![vec![0.0], vec![0.5]],
+        2,
+        (0..4).map(|i| eps(i / 2, i % 2)).collect(),
+        hopping,
+        vec![u.clone(); 4],
+        vec![],
+        c(mu),
+    )
+    .unwrap()
+    .with_kanamori(vec![j.clone(); 4], vec![up.clone(); 4])
+    .unwrap()
+    .with_pair_hopping(vec![jp.clone(); 4], vec![])
+    .unwrap();
+    let cluster = Cluster::new(
+        2 * n,
+        2,
+        (0..2 * n)
+            .flat_map(|site| (0..2).map(move |o| eps(site % 2, o)).collect::<Vec<_>>())
+            .collect(),
+        cluster_hopping,
+        vec![u.clone(); 4 * n],
+        vec![],
+        c(mu),
+    )
+    .unwrap()
+    .with_kanamori(vec![j.clone(); 4 * n], vec![up.clone(); 4 * n])
+    .unwrap()
+    .with_pair_hopping(vec![jp.clone(); 4 * n], vec![])
+    .unwrap();
+    (lattice, cluster)
+}
+
+/// Case K12 (the decision of the owner of 2026-12-14, V27 of the v5 plan:
+/// a cell of several sites with distinct basis positions was validated by
+/// no case): the lattice of `kanamori_two_site`, the Kanamori lists on
+/// both sites, on one to three cells; `hf`, `2b` and `gw` with the
+/// couplings of K11, `tpp` with `tph` with those of K3, each against its
+/// Kanamori cluster one as in K1 to K4, after the Fourier transform with
+/// the phases of the basis (`fourier_to_cluster_basis`). Three cells are
+/// six sites, the limit of the model (`24` spin-orbitals). The measured
+/// maxima (2026-12-14): `G 4.8e-15` (`hf`, three cells) and `Sigma
+/// 3.0e-15` (`gw`, three cells); the threshold `1e-13` leaves room for the
+/// rounding of another machine (three times the maxima is `1.4e-14`).
+#[test]
+fn k12_two_sites_per_cell_match_the_cluster() {
+    let c = Coupling::constant;
+    let cases = [
+        (
+            Kanamori {
+                u: quench(1.0, 1.2),
+                up: c(0.6),
+                j: quench(0.3, 0.4),
+                jp: quench(0.3, 0.2),
+            },
+            &[Approx::HartreeFock, Approx::Born, Approx::Gw][..],
+        ),
+        (
+            Kanamori {
+                u: c(1.0),
+                up: c(0.6),
+                j: c(0.3),
+                jp: quench(0.3, 0.1),
+            },
+            &[Approx::Tpp, Approx::Tph][..],
+        ),
+    ];
+    let mut worst = (0.0f64, 0.0f64);
+    for (kanamori, approxs) in cases {
+        for approx in approxs {
+            for n in [1, 2, 3] {
+                let (lattice, cluster) = kanamori_two_site(n, kanamori.clone(), 1.0);
+                let run = LatticeRun::with_grid(&lattice, 2, 0.5, NT, NTAU, BETA, HSTEP);
+                let crun = cluster_run(&run, &cluster, 0.5);
+                let ((gk, sk), (gc, sc)) = approx.rings(&run, &crun, &lattice, &cluster);
+                let (dg, ds) = (
+                    dense_difference(&fourier_to_cluster_basis(&run, &gk), single(&gc)),
+                    dense_difference(&fourier_to_cluster_basis(&run, &sk), single(&sc)),
+                );
+                eprintln!(
+                    "K12: {}, N = {n}: G {dg:.3e}, Sigma {ds:.3e}",
+                    approx.name()
+                );
+                worst = (worst.0.max(dg), worst.1.max(ds));
+            }
+        }
+    }
+    assert!(
+        worst.0 <= 1e-13 && worst.1 <= 1e-13,
+        "G {}, Sigma {}",
+        worst.0,
+        worst.1
+    );
+}
+
+/// The ring of `n` cells with one orbital, the nearest-neighbour hopping
+/// `t`, the on-site `u` and the nearest-neighbour bond `v`.
+fn bonded_ring(n: usize, t: f64, u: f64, v: f64) -> Lattice {
+    let c = Coupling::constant;
+    Lattice::new(
+        vec![n],
+        vec![vec![1.0]],
+        vec![vec![0.0]],
+        1,
+        vec![c(0.0)],
+        vec![Term {
+            a: 0,
+            b: 0,
+            r: vec![1],
+            c: c(t),
+        }],
+        vec![c(u)],
+        vec![Term {
+            a: 0,
+            b: 0,
+            r: vec![1],
+            c: c(v),
+        }],
+        c(0.0),
+    )
+    .unwrap()
+}
+
+/// The Kanamori couplings of the cases K13 to K15: `J` and `J'` apart,
+/// `J` quenched.
+fn folded_kanamori() -> Kanamori {
+    let c = Coupling::constant;
+    Kanamori {
+        u: c(1.0),
+        up: c(0.6),
+        j: quench(0.3, 0.5),
+        jp: c(0.2),
+    }
+}
+
+/// The bound of K13: the folded ladder against the general one, `G` and
+/// `Sigma`. The measured maxima (2026-12-14): `G 6.7e-16` (two cells with
+/// the lists) and `Sigma 5.6e-16`; one and four threads give `0`. The
+/// threshold `1e-13` leaves room for the rounding of another machine
+/// (three times the maxima is `2.0e-15`).
+const K13: (f64, f64) = (1e-13, 1e-13);
+
+/// Case K13 (V30 of the v5 plan; `docs/theory/kpoint-kanamori.md`,
+/// section 13): the particle-hole ladder of a run symmetric in the two
+/// spins folds the two orientations of a pair. On the rings with the
+/// Kanamori lists the folded ladder solves six types against twelve, on
+/// the ring with the nearest-neighbour bond five against ten; its `G` and
+/// `Sigma` equal those of the general ladder to the rounding level, and
+/// one thread and four threads agree on the folded path.
+#[test]
+fn k13_the_folded_ladder_is_the_ladder() {
+    let kanamori = folded_kanamori();
+    let mut cases: Vec<(Lattice, &str, usize, usize)> = Vec::new();
+    for n in [1, 2] {
+        let (lattice, _) = kanamori_ring(n, 2, kanamori.clone(), 1.0, 0.0);
+        cases.push((lattice, "lists", 6, 12));
+    }
+    cases.push((bonded_ring(3, -1.0, 2.0, 0.5), "bond", 5, 10));
+    // the maxima: the folded ladder against the general one, then the
+    // threads on the folded path; `G` and `Sigma`
+    let mut worst = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for (lattice, name, m_folded, m_full) in &cases {
+        let run = LatticeRun::with_grid(lattice, 2, 0.5, NT, NTAU, BETA, HSTEP);
+        let (nt, dt) = (run.contour.nt, run.contour.tmax() / run.contour.nt as f64);
+        let mut folded = KPointTPH::new_spin_symmetric(lattice, nt, dt);
+        let mut full = KPointTPH::new(lattice, nt, dt);
+        assert_eq!(
+            (folded.block_size(), full.block_size()),
+            (Some(*m_folded), Some(*m_full)),
+            "{name}"
+        );
+        let (gf, sf) = run.solve(&mut folded);
+        let (gu, su) = run.solve(&mut full);
+        let (dg, ds) = (
+            dense_difference(
+                &fourier_to_cluster_orbitals(&run, &gf),
+                &fourier_to_cluster_orbitals(&run, &gu),
+            ),
+            dense_difference(
+                &fourier_to_cluster_orbitals(&run, &sf),
+                &fourier_to_cluster_orbitals(&run, &su),
+            ),
+        );
+        let (mut one, mut four) = (
+            LatticeRun::with_grid(lattice, 2, 0.5, NT, NTAU, BETA, HSTEP),
+            LatticeRun::with_grid(lattice, 2, 0.5, NT, NTAU, BETA, HSTEP),
+        );
+        (one.solver.threads, four.solver.threads) = (1, 4);
+        let (g1, s1) = one.solve(&mut KPointTPH::new_spin_symmetric(lattice, nt, dt));
+        let (g4, s4) = four.solve(&mut KPointTPH::new_spin_symmetric(lattice, nt, dt));
+        let (tg, ts) = (
+            dense_difference(
+                &fourier_to_cluster_orbitals(&one, &g1),
+                &fourier_to_cluster_orbitals(&four, &g4),
+            ),
+            dense_difference(
+                &fourier_to_cluster_orbitals(&one, &s1),
+                &fourier_to_cluster_orbitals(&four, &s4),
+            ),
+        );
+        eprintln!("K13: {name}: G {dg:.3e}, Sigma {ds:.3e}; threads: G {tg:.3e}, Sigma {ts:.3e}");
+        worst = (
+            worst.0.max(dg),
+            worst.1.max(ds),
+            worst.2.max(tg),
+            worst.3.max(ts),
+        );
+    }
+    assert!(
+        worst.0 <= K13.0 && worst.1 <= K13.1 && worst.2 <= 1e-12 && worst.3 <= 1e-12,
+        "G {}, Sigma {}; threads: G {}, Sigma {}",
+        worst.0,
+        worst.1,
+        worst.2,
+        worst.3
+    );
+}
+
+/// The bound of K14: the two-particle blocks of the folded ladder. The
+/// measured maximum (2026-12-14) is `2.3e-16`; the threshold `1e-13`
+/// leaves room for the rounding of another machine.
+const K14: f64 = 1e-13;
+
+/// Case K14: the two-particle blocks of the folded ladder are those of
+/// the general one to the rounding level, `chi` and `screened` of every
+/// q point of one evaluation over a fixed free `G`, on the labels of the
+/// unfolded types.
+#[test]
+fn k14_the_two_particle_blocks_of_the_folded_ladder() {
+    let c = Coupling::constant;
+    let zero = Kanamori {
+        u: c(0.0),
+        up: c(0.0),
+        j: c(0.0),
+        jp: c(0.0),
+    };
+    let (free, _) = kanamori_ring(2, 2, zero, 1.0, 0.0);
+    let (lattice, _) = kanamori_ring(2, 2, folded_kanamori(), 1.0, 0.0);
+    let run = LatticeRun::with_grid(&free, 2, 0.5, NT, NTAU, BETA, HSTEP);
+    let (nt, dt) = (run.contour.nt, run.contour.tmax() / run.contour.nt as f64);
+    let g = run.solve(&mut KPointHartreeFock::new(&free, nt)).0;
+    let ctx = run.ctx();
+    let mut folded = KPointTPH::new_spin_symmetric(&lattice, nt, dt);
+    let mut full = KPointTPH::new(&lattice, nt, dt);
+    let _ = fixed(&ctx, &mut folded, &g);
+    let _ = fixed(&ctx, &mut full, &g);
+    let (a, b) = (folded.auxiliaries(), full.auxiliaries());
+    assert_eq!((a.len(), b.len()), (4, 4));
+    let mut worst = 0.0f64;
+    for (x, y) in a.iter().zip(&b) {
+        assert_eq!(x.basis, y.basis);
+        assert_eq!((x.q, x.quantity), (y.q, y.quantity));
+        worst = worst.max(dense_difference(x.green, y.green));
+    }
+    eprintln!("K14: chi and screened: {worst:.3e}");
+    assert!(worst <= K14, "chi and screened: {worst:.3e}");
+}
+
+/// Case K15: under a Zeeman field the approximation of a spin-symmetric
+/// run is the general one: twelve types solved, and the self-energy of
+/// one evaluation over a fixed `G` equal to it to the last bit.
+#[test]
+fn k15_under_a_field_the_ladder_is_the_general_one() {
+    let c = Coupling::constant;
+    let (lattice, _) = kanamori_ring(2, 2, folded_kanamori(), 1.0, 0.0);
+    let field = lattice.clone().with_zeeman(vec![c(0.2); 2]).unwrap();
+    let run = LatticeRun::with_grid(&field, 2, 0.5, NT, NTAU, BETA, HSTEP);
+    let (nt, dt) = (run.contour.nt, run.contour.tmax() / run.contour.nt as f64);
+    // the Hartree-Fock solution in the field, the two spins apart
+    let g = run.solve(&mut KPointHartreeFock::new(&field, nt)).0;
+    let ctx = run.ctx();
+    let mut symmetric = KPointTPH::new_spin_symmetric(&field, nt, dt);
+    let mut full = KPointTPH::new(&field, nt, dt);
+    assert_eq!(
+        (symmetric.block_size(), full.block_size()),
+        (Some(12), Some(12))
+    );
+    let a = fixed(&ctx, &mut symmetric, &g);
+    let b = fixed(&ctx, &mut full, &g);
+    let mut worst = 0.0f64;
+    for (x, y) in a.as_slice().iter().zip(b.as_slice()) {
+        worst = worst.max(dense_difference(x, y));
+    }
+    eprintln!("K15: Sigma in the field: {worst:.3e}");
+    assert_eq!(worst, 0.0, "Sigma in the field: {worst:.3e}");
 }

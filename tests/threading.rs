@@ -187,7 +187,7 @@ fn make(lattice: &Lattice, approx: &str, nt: i64, hstep: f64) -> Box<dyn SelfEne
 }
 
 /// Case T1: the k-space HF, 2B, GW, TPP, TPH, Migdal and Hubbard-Holstein
-/// with `threads = 1` and `threads = 4` agree bit for bit in `G` and
+/// with `threads = 1` and `threads = 4` agree to `1e-12` in `G` and
 /// `Sigma` and take the same iterations, on the ring of `4` k points, the
 /// `4 x 4` square lattice and the two-site basis.
 #[test]

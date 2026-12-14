@@ -505,6 +505,25 @@ fn run(example: &Example, dir: &Path, profile: Option<&str>) -> Output {
     command.output().unwrap()
 }
 
+/// Runs the binary on `example` with the preset `profile` (`None` for
+/// the default one) as a dry run: the summary alone, under a fixed memory
+/// budget so that the `memory.*` lines do not depend on the machine.
+fn dry(example: &Example, profile: Option<&str>) -> Output {
+    let mut command = Command::new(BIN);
+    command
+        .arg(example.model)
+        .arg(config(example.config))
+        .arg("--threads")
+        .arg(THREADS)
+        .arg("--memory-budget")
+        .arg("8")
+        .arg("--dry-run");
+    if let Some(profile) = profile {
+        command.arg("--profile").arg(profile);
+    }
+    command.output().unwrap()
+}
+
 fn stdout(out: &Output) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()
 }
@@ -674,4 +693,32 @@ fn e3_selected_components_read_back() {
     }
     eprintln!("E3: the Matsubara table against the block: {worst:.3e}");
     assert!(worst <= 1e-11, "{worst:.3e}");
+}
+
+/// Case E4: `--profile quick` names the quick preset of an example, which
+/// repeats the base grid, so the summary of the dry run is that of the run
+/// without the option; that run selects the preset by its default rule.
+#[test]
+fn e4_quick_preset_by_name() {
+    for example in &examples() {
+        let quick = dry(example, Some("quick"));
+        let plain = dry(example, None);
+        let text = stdout(&quick);
+        assert_eq!(quick.status.code(), Some(0), "{}: {text}", example.config);
+        assert!(has_line(&quick, "profile = quick"), "{text}");
+        assert!(has_line(&plain, "profile = quick"), "{}", example.config);
+        let without_preset = |out: &Output| -> Vec<String> {
+            stdout(out)
+                .lines()
+                .filter(|line| !line.starts_with("profile = "))
+                .map(str::to_string)
+                .collect()
+        };
+        assert_eq!(
+            without_preset(&quick),
+            without_preset(&plain),
+            "{}",
+            example.config
+        );
+    }
 }

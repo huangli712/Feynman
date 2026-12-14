@@ -511,6 +511,85 @@ pub fn fourier_to_cluster_orbitals(run: &LatticeRun, g: &GreenSet) -> ContourGre
     out
 }
 
+/// The real-space functions of a lattice with a basis of `n_basis` sites
+/// and `n_orb` orbitals per site from its k-space functions `g` (one
+/// `n_so x n_so` block per spin, `n_so = n_basis n_orb`, the site-orbital
+/// `alpha n_orb + o`): `F_{(R alpha o)(R' beta o')} = (1 / N) sum_k
+/// e^{i k . ((R + tau_alpha) - (R' + tau_beta))} F_k`, component by
+/// component, on a dense block with the spin-orbital index of the site
+/// `cell * n_basis + alpha` and the orbital `o`, times `SPIN`, plus the
+/// spin: the layout of a cluster run of `N n_basis` sites with `n_orb`
+/// orbitals each (`fourier_to_cluster_general` is its case of one orbital
+/// per site, `fourier_to_cluster_orbitals` its case of one site per cell).
+pub fn fourier_to_cluster_basis(run: &LatticeRun, g: &GreenSet) -> ContourGreen {
+    let lattice = &run.lattice;
+    let grid = lattice.grid();
+    let (nk, nb, n_orb) = (lattice.nk(), lattice.n_sites(), lattice.n_orb());
+    let n_so = nb * n_orb;
+    let cells: Vec<Vec<f64>> = (0..nk)
+        .map(|k| lattice.cartesian(&grid.multi(KPointIdx(k))))
+        .collect();
+    let (nt, ntau) = (run.contour.nt as usize, run.contour.ntau as usize);
+    let d = SPIN * nk * n_so;
+    let contour = Contour::new(
+        nt as i64,
+        ntau as i64,
+        d as i64,
+        d as i64,
+        run.contour.tmax(),
+        run.contour.beta,
+    );
+    let mut out = ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO);
+    for k in 0..nk {
+        let kv = lattice.k_point(KPointIdx(k));
+        for (c, rc) in cells.iter().enumerate() {
+            for (cp, rcp) in cells.iter().enumerate() {
+                for (alpha, tau) in lattice.basis().iter().enumerate() {
+                    for (beta, taup) in lattice.basis().iter().enumerate() {
+                        let theta: f64 = kv
+                            .iter()
+                            .zip(rc.iter().zip(tau.iter()))
+                            .zip(rcp.iter().zip(taup.iter()))
+                            .map(|((ki, (ri, ti)), (rip, tip))| ki * ((ri + ti) - (rip + tip)))
+                            .sum();
+                        let phase = Complex::new(theta.cos(), theta.sin()).scale(1.0 / nk as f64);
+                        for spin in 0..SPIN {
+                            let gb = g.get(KPointIdx(k), spin);
+                            for o in 0..n_orb {
+                                for p in 0..n_orb {
+                                    // the flattened element `(alpha o, beta p)` of the block
+                                    let flat = (alpha * n_orb + o) * n_so + beta * n_orb + p;
+                                    let pos = cluster_index(c * nb + alpha, o, n_orb, spin) * d
+                                        + cluster_index(cp * nb + beta, p, n_orb, spin);
+                                    for m in 0..=ntau {
+                                        out.mat.block_mut(m)[pos] += phase * gb.mat.block(m)[flat];
+                                    }
+                                    for tstp in 0..=nt {
+                                        for m in 0..=tstp {
+                                            let b = gb.ret.idx(tstp as i64, m as i64);
+                                            out.ret.block_mut(b)[pos] +=
+                                                phase * gb.ret.block(b)[flat];
+                                            let b = gb.less.idx(m as i64, tstp as i64);
+                                            out.less.block_mut(b)[pos] +=
+                                                phase * gb.less.block(b)[flat];
+                                        }
+                                        for m in 0..=ntau {
+                                            let b = gb.lmix.idx(tstp as i64, m as i64);
+                                            out.lmix.block_mut(b)[pos] +=
+                                                phase * gb.lmix.block(b)[flat];
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The Holstein model of `lattice`: the couplings `g_q` and the constant
 /// frequencies `Omega_q`, one entry per q point.
 pub fn holstein(lattice: &Lattice, g: Vec<Coupling>, omega: Vec<f64>) -> Holstein {

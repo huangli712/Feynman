@@ -72,7 +72,12 @@ fn b1_fixed_free_input_matches_the_cluster() {
         let c2 = fixed(&cctx, &mut SecondBorn::new(&cluster, nt, hstep), &gc);
         let sp = fixed(&ctx, &mut KPointTPP::new(&lattice, nt, hstep), &g);
         let cp = fixed(&cctx, &mut TMatrixPP::new(&cluster, nt, hstep), &gc);
-        let sh = fixed(&ctx, &mut KPointTPH::new(&lattice, nt, hstep), &g);
+        // the ladder of a run symmetric in the spins (V30 of the v5 plan)
+        let sh = fixed(
+            &ctx,
+            &mut KPointTPH::new_spin_symmetric(&lattice, nt, hstep),
+            &g,
+        );
         let ch = fixed(&cctx, &mut TMatrixPH::new(&cluster, nt, hstep), &gc);
         for (name, sk, sc) in [("2b", &s2, &c2), ("tpp", &sp, &cp), ("tph", &sh, &ch)] {
             let ds = dense_difference(&fourier_to_cluster(&run, sk), single(sc));
@@ -104,7 +109,7 @@ fn b2_rings_with_bonds_match_the_cluster() {
         let (c2, cs2) = crun.solve(&mut SecondBorn::new(&cluster, nt, hstep));
         let (gp, sp) = run.solve(&mut KPointTPP::new(&lattice, nt, hstep));
         let (cp, csp) = crun.solve(&mut TMatrixPP::new(&cluster, nt, hstep));
-        let (ghole, shole) = run.solve(&mut KPointTPH::new(&lattice, nt, hstep));
+        let (ghole, shole) = run.solve(&mut KPointTPH::new_spin_symmetric(&lattice, nt, hstep));
         let (chole, cshole) = crun.solve(&mut TMatrixPH::new(&cluster, nt, hstep));
         for (name, gk, sk, gc, sc) in [
             ("hf", &gh, &sh, &ch, &csh),
@@ -159,7 +164,7 @@ fn b3_zero_bond_is_the_onsite_channel() {
     compare("tpp", &gp, &sp, &gb, &sb);
     let (mut p, mut b) = (
         KPointTPH::new(&plain, nt, hstep),
-        KPointTPH::new(&bonded, nt, hstep),
+        KPointTPH::new_spin_symmetric(&bonded, nt, hstep),
     );
     let (gp, sp) = run.solve(&mut p);
     let (gb, sb) = run.solve(&mut b);
