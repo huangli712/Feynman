@@ -29,11 +29,11 @@ use feynman::config::{parse, resolve};
 use feynman::model::Coupling;
 use feynman::observables::WindowShape;
 use feynman::run::execute;
-use feynman::sigma::{AuxQuantity, GW, SelfEnergy};
+use feynman::sigma::{AuxQuantity, GW, KPointMigdal, SelfEnergy};
 
 use util::Run;
 use util::hubbard_dimer;
-use util::{golden_path, read_table, scratch};
+use util::{LatticeRun, golden_path, holstein, read_table, ring, scratch};
 
 use feynman::observables::wigner_elements_shaped;
 
@@ -918,6 +918,230 @@ fn t14_invalid_equal_time_selections_are_configuration_errors() {
     ];
     for (model, text, expected) in cases {
         let (code, stderr) = failure(model, &text, "et-errors");
+        assert_eq!(code, 1, "{model}: {stderr}");
+        assert!(stderr.contains(expected), "{model}: {stderr}");
+    }
+}
+
+/// Case T15 (V25b of the v5 plan): `two_particle.txt` of a phonon table is
+/// the Wigner spectrum of the phonon polarization, `# t quantity q omega
+/// re im`: one row per probe step, q point and frequency, the quantity
+/// `chi` alone, six cells without a channel, elements, `i` or `j` (the
+/// rows carried `i` and `j` against the six-column header before, and the
+/// writer panicked). The rows are the Wigner transform of the retarded
+/// polarization the approximation hands out, of the same solve through the
+/// library; `[hubbard-holstein]` at `U = 0` writes the file of
+/// `[holstein]` under its second Born names and under `gw+migdal`.
+#[test]
+fn t15_two_particle_of_the_phonon_tables() {
+    let table = format!(
+        "[observables]\nlist = [\"two_particle\"]\n[observables.two_particle]\n{WIGNER}quantity = \"chi\"\n"
+    );
+    let holstein_text = "[holstein]\napproximation = \"migdal\"\nnk = [2]\n\
+                         hopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\nmu = 0.0\ng = 0.3\nomega = [1.0]\n";
+    let solver_text =
+        "[solver]\nnt = 20\nntau = 64\ntmax = 1.0\nbeta = 5.0\norder = 2\nthreads = 1\n";
+    let text = format!("{holstein_text}{solver_text}{table}");
+    let dir = run(Model::Holstein, &text, "tp-holstein");
+    let file = fs::read_to_string(dir.join("two_particle.txt")).unwrap();
+    assert_eq!(file.lines().next(), Some("# t quantity q omega re im"));
+    let rows = read_table(&dir.join("two_particle.txt"));
+    // the probe step 10, two q points, 512 frequencies
+    assert_eq!(rows.len(), 2 * 512);
+    assert!(
+        rows.iter()
+            .all(|r| r.len() == 6 && r[0] == 0.5 && r[1] == 0.0)
+    );
+    // the q points one after the other
+    let qs: Vec<f64> = rows.chunks(512).map(|c| c[0][2]).collect();
+    assert_eq!(qs, [0.0, 1.0]);
+
+    // the rows against the Wigner transform of the polarization of the same
+    // solve through the library
+    let lattice = ring(2, -1.0, Coupling::constant(0.0), 0.0);
+    let model = holstein(&lattice, vec![Coupling::constant(0.3); 2], vec![1.0; 2]);
+    let solver = LatticeRun::with_grid(model.lattice(), 2, 0.5, 20, 64, 5.0, 0.05);
+    let mut migdal = KPointMigdal::new(&model, 20, 0.05);
+    let _ = solver.solve(&mut migdal);
+    let auxiliaries = migdal.auxiliaries();
+    assert_eq!(auxiliaries.len(), 2);
+    let (t, hstep, nfft) = (10i64, 0.05f64, 512usize);
+    let spacing = PI / (nfft as f64 * hstep);
+    let mut worst = 0.0f64;
+    for (q, auxiliary) in auxiliaries.iter().enumerate() {
+        assert_eq!((auxiliary.channel, auxiliary.q), (None, Some(q)));
+        let green = auxiliary.green;
+        assert_eq!((green.size1, green.size2), (1, 1));
+        let transform = wigner_elements_shaped(
+            WindowShape::Hann,
+            1,
+            &[(0, 0)],
+            |t1, t2| green.ret.block(green.ret.idx(t1, t2)),
+            t,
+            8,
+            nfft,
+            hstep,
+        );
+        for r in rows.iter().filter(|r| r[2] == q as f64) {
+            let p = (r[3] / spacing).round() as i64 + nfft as i64 / 2 - 1;
+            let value = transform[p as usize].get(0, 0);
+            worst = worst.max((value - Complex::new(r[4], r[5])).abs());
+        }
+    }
+    eprintln!("T15: |rows - Wigner transform| {worst:.3e}");
+    // the run and the library solve are two paths: their rounding
+    // (measured: 3.1e-16 in the debug profile)
+    assert!(worst <= 1e-9, "{worst:.3e}");
+    let _ = fs::remove_dir_all(&dir);
+
+    // `[hubbard-holstein]` at `U = 0`: the file of `[holstein]`, under the
+    // second Born names and under `gw+migdal`
+    let hubbard = "[hubbard-holstein]\napproximation = \"{name}\"\nnk = [2]\n\
+                   hopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\nu = [0.0]\nmu = 0.0\ng = 0.3\nomega = [1.0]\n";
+    for name in ["2b+migdal", "2b+migdal+cross", "gw+migdal"] {
+        let text = format!("{}{solver_text}{table}", hubbard.replace("{name}", name));
+        let dir = run(Model::HubbardHolstein, &text, "tp-hh-polarization");
+        assert_eq!(
+            fs::read_to_string(dir.join("two_particle.txt")).unwrap(),
+            file,
+            "{name}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// Case T16 (V25b of the v5 plan): a selection with a channel on
+/// `[hubbard-holstein]` takes the two-particle blocks of the electronic
+/// part in the columns of `[lattice]`: at `g = 0` the `two_particle.txt`
+/// and `equal_time.txt` of `gw+migdal`, `tpp+migdal` and `tph+migdal`
+/// are those of `gw`, `tpp` and `tph` of the lattice, file for file.
+#[test]
+fn t16_electronic_blocks_of_the_phonon_tables() {
+    let hubbard = "[hubbard-holstein]\napproximation = \"{name}\"\nnk = [2]\n\
+                   hopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\nu = [2.0]\nmu = 1.0\ng = 0.0\nomega = [1.0]\n";
+    let cases = [
+        ("gw", "gw+migdal", "[\"charge\", \"spin\", \"gw\"]"),
+        ("tpp", "tpp+migdal", "\"pp\""),
+        ("tph", "tph+migdal", "\"ph\""),
+    ];
+    for (x, name, channels) in cases {
+        // the Wigner spectra
+        let text = format!(
+            "{RING}approximation = \"{x}\"\n{SOLVER}{}",
+            selection("[\"chi\", \"screened\"]", channels)
+        );
+        let lattice_dir = run(Model::Lattice, &text, "tp16-lattice");
+        let text = format!(
+            "{}{SOLVER}{}",
+            hubbard.replace("{name}", name),
+            selection("[\"chi\", \"screened\"]", channels)
+        );
+        let dir = run(Model::HubbardHolstein, &text, "tp16-combination");
+        assert_eq!(
+            fs::read_to_string(dir.join("two_particle.txt")).unwrap(),
+            fs::read_to_string(lattice_dir.join("two_particle.txt")).unwrap(),
+            "{name}: two_particle.txt"
+        );
+        // the equal-time correlations
+        let text = format!(
+            "{RING}approximation = \"{x}\"\n{SOLVER}{}",
+            equal_time_table(&format!("channel = {channels}\n"))
+        );
+        let lattice_time = run(Model::Lattice, &text, "tp16-lattice-time");
+        let text = format!(
+            "{}{SOLVER}{}",
+            hubbard.replace("{name}", name),
+            equal_time_table(&format!("channel = {channels}\n"))
+        );
+        let dir_time = run(Model::HubbardHolstein, &text, "tp16-combination-time");
+        assert_eq!(
+            fs::read_to_string(dir_time.join("equal_time.txt")).unwrap(),
+            fs::read_to_string(lattice_time.join("equal_time.txt")).unwrap(),
+            "{name}: equal_time.txt"
+        );
+        for d in [dir, lattice_dir, dir_time, lattice_time] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+}
+
+/// Case T17 (V25b of the v5 plan): the invalid two-particle selections on
+/// the phonon tables are configuration errors, the exit code 1 with the
+/// cause: a channel on `[holstein]`, on the key without its index; a
+/// channel under the second Born name of `[hubbard-holstein]`, which
+/// names the approximation; a channel the electronic part does not keep;
+/// `chi` with the `gw` channel alone under `gw+migdal`; an element on the
+/// phonon polarization.
+#[test]
+fn t17_invalid_selections_of_the_phonon_tables() {
+    let holstein_text =
+        "[holstein]\napproximation = \"migdal\"\nnk = [2]\ng = 0.3\nomega = [1.0]\n";
+    let hubbard = |name: &str| {
+        format!(
+            "[hubbard-holstein]\napproximation = \"{name}\"\nnk = [2]\nu = [1.0]\ng = 0.3\nomega = [1.0]\n"
+        )
+    };
+    let solver = "[solver]\nnt = 20\nntau = 64\ntmax = 1.0\nbeta = 5.0\norder = 2\n";
+    let table = |quantity: &str, rest: &str| {
+        format!(
+            "[observables]\nlist = [\"two_particle\"]\n[observables.two_particle]\n{WIGNER}quantity = {quantity}\n{rest}"
+        )
+    };
+    let cases = [
+        (
+            "holstein",
+            format!(
+                "{holstein_text}{solver}{}",
+                table("\"chi\"", "channel = \"gw\"\n")
+            ),
+            "observables.two_particle.channel (line ",
+        ),
+        (
+            "holstein",
+            format!(
+                "{holstein_text}{solver}{}",
+                table("\"chi\"", "channel = \"gw\"\n")
+            ),
+            "the phonon polarization has no channel",
+        ),
+        (
+            "hubbard-holstein",
+            format!(
+                "{}{solver}{}",
+                hubbard("2b+migdal"),
+                table("\"chi\"", "channel = \"gw\"\n")
+            ),
+            "the `2b+migdal` approximation of the hubbard-holstein table keeps no `gw` channel",
+        ),
+        (
+            "hubbard-holstein",
+            format!(
+                "{}{solver}{}",
+                hubbard("tpp+migdal"),
+                table("\"chi\"", "channel = \"ph\"\n")
+            ),
+            "the `tpp+migdal` approximation of the hubbard-holstein table keeps no `ph` channel",
+        ),
+        (
+            "hubbard-holstein",
+            format!(
+                "{}{solver}{}",
+                hubbard("gw+migdal"),
+                table("\"chi\"", "channel = \"gw\"\n")
+            ),
+            "`chi` of a lattice has the channels `charge` and `spin` alone",
+        ),
+        (
+            "holstein",
+            format!(
+                "{holstein_text}{solver}{}",
+                table("\"chi\"", "elements = [{ i = 0, j = 0 }]\n")
+            ),
+            "a phonon mode is a scalar, its element (0, 0) alone",
+        ),
+    ];
+    for (model, text, expected) in cases {
+        let (code, stderr) = failure(model, &text, "tp17-errors");
         assert_eq!(code, 1, "{model}: {stderr}");
         assert!(stderr.contains(expected), "{model}: {stderr}");
     }
