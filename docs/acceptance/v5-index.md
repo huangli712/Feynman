@@ -3934,11 +3934,13 @@ bounds on both sides):
 
 | case | before | after | peak before, after (the estimate) |
 |---|---|---|---|
-| `4 x 4`, two orbitals, `20 / 32` | 2 min 29.03 s | 4.70 s | `13.7`, `13.8 MB` (`11.8 MB`) |
-| `2 x 2`, four orbitals, `20 / 32` | 1 min 05.30 s | 5.13 s | `13.6`, `14.7 MB` (`11.9 MB`) |
-| `2 x 2`, two orbitals, `20 / 32` | 2.86 s | 0.52 s | `7.2`, `7.3 MB` (`6.4 MB`) |
-| `4 x 4`, two orbitals, `100 / 100` | 37 min 52 s (`40 min 52 s` at V24) | 1 min 16 s | `134.4`, `134.6 MB` (`131.2 MB`) |
-| `2 x 2`, four orbitals, `100 / 100` | 15 min 46 s (`17 min 48 s` at V24) | 1 min 21 s | `133.6`, `134.5 MB` (`131.4 MB`) |
+| `4 x 4`, two orbitals, `20 / 32` | 2 min 29.03 s | 4.70 s | `13.7`, `14.2 MB` (`11.8 MB`) |
+| `2 x 2`, four orbitals, `20 / 32` | 1 min 05.30 s | 5.13 s | `13.7`, `15.1 MB` (`11.9 MB`) |
+| `2 x 2`, two orbitals, `20 / 32` | 2.86 s | 0.52 s | `7.4`, `7.4 MB` (`6.4 MB`) |
+| `4 x 4`, two orbitals, `100 / 100` | 37 min 52 s (`40 min 52 s` at V24) | 1 min 16 s | `137.7`, `137.9 MB` (`131.2 MB`) |
+| `2 x 2`, four orbitals, `100 / 100` | 15 min 46 s (`17 min 48 s` at V24) | 1 min 21 s | `136.8`, `137.7 MB` (`131.4 MB`) |
+
+*Correction of V33 (2026-12-15):* the peaks of this table were first written as the output of `time` in kB divided by `1000`; they are given here as `kB x 1024 / 10^6`, the convention of the other tables (section 24.3).
 
 The pinned instruction count of the first case: `2.20 10^12` before,
 `1.03 10^11` after the first version of the kernel, `8.5 10^10` after
@@ -4103,8 +4105,11 @@ The peaks of the final tree against the estimates: `138.4 MB` against
 `131.2 MB` (`4 x 4`, two orbitals), `138.1` against `131.4` (`2 x 2`,
 four orbitals), `534.5` against `511.2` (`4 x 4`, four orbitals), the
 ratios `1.055`, `1.051`, `1.046` inside `[0.90, 1.10]`; against the
-table of V31 the peaks grew by `3.8` and `3.6 MB` (the scratch accounts
-for `0.2 MB`, the rest was not isolated). The pinned instruction counts
+logs of V31 the peaks grew by `0.57 MB` and `0.43 MB` (`134640` to
+`135200 kB` on `4 x 4` with two orbitals, `134484` to `134900 kB` on `2 x 2`
+with four), the scratch of the transform path and the rounding of the pages;
+the `3.8` and `3.6 MB` first written here compared them with the table of
+V31, which was in kB divided by `1000` (section 24.3). The pinned instruction counts
 of the base grid, one thread on one core (`22.15e9`, `38.43e9` and
 `150.3e9` against `85.26e9`, `100.11e9` and `1459.9e9` before), and the
 three steps of the performance work that led there, are in section 15.7
@@ -4165,6 +4170,98 @@ logs and the name lists are under `.omo/v32/gates/`. The tree is
 `docs/theory/kpoint-kanamori.md`, `src/kernels/mod.rs`,
 `src/kernels/sunset_k.rs`, `src/sigma/kpoint_kanamori.rs`) and one new
 (`src/kernels/transform.rs`), uncommitted; only the owner commits.
+
+## 24. V33: the three leftovers of V32, measured (2026-12-15)
+
+### 24.1 What the stage was
+
+The owner's decision of 2026-12-15 (point 12 of the decisions below; the plan file, section 9 point 19): a stage of measurement only. Three things V32 had left unmeasured — the second Born of the three-orbital cell since V31, the transform path on grids other than `2 x 2` and `4 x 4`, the lists `2b` and the interaction energy by channel with more than one thread — and one thing not located, the `3.6` to `3.8 MB` by which the peaks of V32 seemed to exceed the table of V31. No source was touched; the binary is the final tree of V32 (`target-v32/release/feynman`, 17:08, no source file newer than it).
+
+### 24.2 The measurements
+
+The release grid `100 / 100`, the cases one after the other from 19:14 to 19:22 at a load of `7` (the walls are upper bounds); the peak is the maximum resident set size of `/usr/bin/time`, converted as `kB x 1024 / 10^6`; the estimate is the `memory.estimated_peak` of the run. The script is `.omo/v33/run.sh`, the inputs `.omo/v33/cal/` (the grids derived from `.omo/v24/cal/2b.toml`), the logs `.omo/v33/out/`.
+
+| case | threads | wall | peak | estimate | ratio |
+|---|---|---|---|---|---|
+| `2b`, three orbitals, `2 x 2` k points | 1 | `15.56 s` | `79.7 MB` | `75.9 MB` | `1.049` |
+| `2b`, two orbitals, `3 x 3` k points | 1 | `18.96 s` | `79.8 MB` | `75.8 MB` | `1.052` |
+| `2b`, two orbitals, `5 x 5` k points (no transform: the direct sums of V31) | 1 | `2 min 40.07 s` | `213.1 MB` | `202.4 MB` | `1.053` |
+| `2b`, two orbitals, `6 x 6` k points | 1 | `50.83 s` | `304.6 MB` | `289.4 MB` | `1.053` |
+| `2b`, two orbitals, `4 x 4` k points | 4 | `12.36 s` | `139.8 MB` | `131.4 MB` | `1.064` |
+| `gw+migdal+cross` with a bond and `double_occupancy_total` (`gw-obs.toml` of V29) | 1 | `2 min 50.08 s` | `315.4 MB` | `313.0 MB` | `1.008` |
+| the same | 4 | `1 min 15.78 s` | `337.6 MB` | `327.1 MB` | `1.032` |
+
+Every case exited with `0` and every ratio lies inside `[0.90, 1.10]`; the estimator was not changed. The three-orbital case took `5 min 12 s` at V24, before the closed objects of V31 (`20` times less now). From `4 x 4` to `6 x 6` k points the wall of the two-orbital cell grows from `22.8 s` to `50.8 s`, the `n_k` of the products and the accumulations; the grid of `5 x 5` keeps the `n_k^2` of the direct sums (`160 s` against the `186 s` expected from the `1 min 16 s` of `4 x 4`), about `4.5` times the `36 s` the transform path takes at that size by its law.
+
+*The threads.* The files of the lists `2b` at four threads (`density.txt`, `energy.txt`, `current.txt`) are identical to those of the one-thread run of V32 on the same binary; the five files of the bonded case (`current`, `density`, `double_occupancy_total`, `energy`, `phonon`) are identical between one and four threads; the summaries differ in `solver.threads`, `output.dir` and the `memory.*` lines only. At four threads the walls fall to `12.4 s` from `22.8 s` and to `1 min 16 s` from `2 min 50 s`, and the peaks grow by `1.4 MB` (the scratch of the kernel is small) and by `22.2 MB` (the buffers of Migdal and of the cross diagram per thread).
+
+### 24.3 The `3.6` to `3.8 MB` were a bookkeeping error
+
+The table of V31 (section 22.7 and section 14.6 of the theory) wrote the peaks as the output of `time` in kB divided by `1000` (`134.6 MB` for `134640 kB`); the record of V32 (section 23) compared them with the peaks of V32 converted as `kB x 1024` (`138.4 MB` for `135200 kB`) and took the `2.4 %` between the two conversions for growth. From the logs the peaks grew by `560 kB` (`0.57 MB`) on `4 x 4` with two orbitals and `416 kB` (`0.43 MB`) on `2 x 2` with four, the scratch of the transform path (about `0.2 MB`, not in the estimate) and the rounding of the pages; the four-orbital cell on `4 x 4` did not move (`535.5 MB` with the binary of V31, `534.5 MB` with that of V32). Both tables are corrected to the convention of the other records, with a note at each. The other cells of the Scale limits of README were not audited: those of V24 may be in either conversion, `2.4 %` apart, inside the tolerance of the calibration band.
+
+### 24.4 The deviations and the mistakes of the executor
+
+- No deviation from the plan entry; every planned case ran on the grid it named.
+- The wrong comparison of the peaks was the executor's, twice over: the table of V31 in one conversion and the record of V32 in another; a slip of the same family had been recorded in V20b. It was found in this stage by reading the logs instead of the tables, and it closes the item of locating the `3.6` to `3.8 MB` without a measurement of memory.
+- The first tabulation of this stage printed the peaks as kB divided by `1000` under the heading `MB`, and was corrected before any record was written.
+- Before the stage: the todo update was sent twice in one batch when the list of the seven stages was created; in the amendment of the plan after the Momus round R41 the heading of V38 carried a wrong character and two blank lines before headings were lost by a trailing newline in the content (the third time), both found by the read-back and repaired; a continuation of the Momus session by its identifier failed and the confirmation round was launched as a new task.
+- Two searches for sentences were run through the shell on files the search tool skips or on its own output (`.omo/`, the dry-run summaries); harmless, but the search tool was the right one for README.
+
+### 24.5 Gates and the state of the tree
+
+The final tree against KadanoffBaym `9ba596d` (clean): HEAD `45bcac1` plus `PLAN.md`, `README.md`, `docs/acceptance/v5-index.md` and `docs/theory/kpoint-kanamori.md` modified, nothing untracked, no source touched. `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc --no-deps` and the three checks of the scripts workspace exit with `0`; quick and release both `949` passed, `0` failed, `35` ignored, `966` case names identical in both profiles and against the list of V32; the library unit tests `488` passed and `1` ignored. The source being the one V32 gated, the counts were expected and are observed. The gates ran from 19:42 to 20:03 at a load of `2` to `8`; the script and the logs are under `.omo/v33/gates/`. Uncommitted; only the owner commits.
+
+## 25. V34: the five small cleanups (2026-12-15)
+
+### 25.1 What the stage was
+
+The owner's decision of 2026-12-15 (point 12 of the decisions below; the plan file, the entry V34 and section 9 point 21): five recorded leftovers, cleaned from the simple to the less simple, each one verified before the next. The name to keep for the trace of the spectrum was the owner's choice through the question tool, taken before any edit: `dos_t`; `dos` is refused with a diagnostic that names the replacement, no silent alias. No physics, no estimate and no numerical path was changed; the acceptance of the plan is that apart from the closed pipe and the new diagnostics the behaviour is unchanged. The contract is `docs/acceptance/v5-contracts.md`, section 13.
+
+### 25.2 The kickoff check
+
+Before any edit, on the tree `45bcac1`:
+
+* `dos_t_rows` calls `dos_rows` (`src/observables/tr_arpes.rs`): the two tables of one run are byte-identical (`65` lines for the example) and differ in the configuration interface alone, the `t` of `dos` taking one value or an array and the `t` of `dos_t` an array. No checked-in example used `dos_t`; the contract of v2 and the case W3 of v4 did. `tests/golden/v2-dos-ring.txt` (the ring of S3) and `tests/golden/v2-dos-t-ring.txt` (the ring of S6) are two different runs: the same time and frequency grid, different spectra.
+* The closed pipe: `--dry-run | head -1` gave the exit code `101` and `failed printing to stdout: Broken pipe (os error 32)`. Five write sites in `src/app/feynman.rs`: the usage, the version, the summary in two parts and the report.
+* The dead kernels, by a search over the whole repository with the tests and the scripts: `hadamard_step`, `bubble1_pairs` and `bubble2_pairs` with their `_chunk` forms, and the module `sum` (four functions, three unit tests). The three names the inspection tool reported (`bubble1_step`, `bubble2_step`, `bubble2_lines_of`) have callers (`gw.rs`, `kpoint_born2.rs`) and stay. The eight-thread test of `bubble.rs` used the pairs functions as its reference and went with them; the coverage of `clear_step` was kept.
+* The profile: `profile.release.lattice.u: expected 1 entries, found 2` and `profile.release.lattice.hopping.0.oj: site-orbital 1 out of range: the lattice has 1 site-orbitals` (the exit code `1`) against the scalar override `mu = 2.0` accepted. `resolve` validates the base, then every preset as a partial instance, merges the preset selected and validates the merged instance in full; the checks inside the partial instance that need the sizes are redundant for a preset selected and false for a valid override of several orbitals.
+
+### 25.3 What was delivered
+
+1. `dos` is `dos_t`. `ObservableKind::Dos`, its dispatch and `dos_file_rows` are removed; `ALL` has `20` names. The list entry `dos` and the sub-table `[observables.dos]` are each reported with one diagnostic at their line, the constant `DOS_IS_DOS_T` of `src/config/observables.rs`: "the observable `dos` is `dos_t` since V34 of the v5 plan: list `dos_t` and give `[observables.dos_t]`, with `t` an array (`t = [10]` for one probe step)". `configs/lattice-quasiparticle.toml` lists `dos_t` with `t = [10]`; the cases of `tests/observables.rs` that requested `dos` request `dos_t` (their `t` was an array already) and `tests/examples.rs` reads `dos_t.txt`. The golden standard `v2-dos-ring.txt` keeps its name and is paired explicitly in `s3_4_spectra_golden_standards` (the new `assert_golden_file`): the rule of `golden_of` would name `v2-dos-t-ring.txt`, the standard of another run.
+2. The dead kernels: `hadamard_step`, the module `sum` (`src/kernels/sum.rs` deleted) and the pairs functions of `bubble.rs` are removed with the tests that covered them alone; `kernels::hadamard::tests::clear_step_zeroes_the_elements_of_the_step` replaces `hadamard_matches_the_naive_loops`. The kernels have `15` unit tests (`19` before).
+3. The duplicated doc line of `src/run/memory.rs` is removed.
+4. The closed standard output: the five write sites go through `emit`; a write that fails gives the exit code `4` (`EXIT_OUTPUT`) and one line on stderr, `error: could not write to stdout: ...`.
+5. The profile: `read_lattice` and `read_cluster` send the checks that need the sizes or the other keys to a buffer that is dropped for a partial instance; the merged instance makes them, at the line of the profile. `read_holstein` delegates to `read_lattice` and needed nothing. The unit tests of the configuration: `151` passed before the change of `dos` and after the change of the profile.
+
+### 25.4 The acceptance
+
+* New: `config::observables::tests::dos_names_dos_t` (the two diagnostics at lines 2 and 7 of its input, `from_name("dos")` is `None`), `config::typed::tests::a_profile_may_override_the_lists_of_several_site_orbitals` (a lattice of two orbitals and a cluster of two orbitals through the selected profile `release`, the list `u` overridden and a hopping or a bond added; an override of three values reported on the merged instance as `lattice.u (line 12): expected 2 entries, found 3`; the same file without `--profile` resolves), and `tests/cli.rs` `closed_stdout_is_exit_4_and_not_a_panic` (the reading end closed as soon as the child runs; the exit code `4` and one line on stderr within twenty attempts; any other code or the word `panicked` fails). Each passed on its first run.
+* Moved: three unit tests of `src/config/observables.rs` that used `[observables.dos]` as the example of an orphan sub-table or of parameter errors use `tr_arpes`, `ldos` and `dos_t`; the test that pinned the size of `ALL` pins `20`.
+* By hand with the debug binary: a copy of the example with `dos` gives the exit code `1` and the two diagnostics (lines 28 and 35); the example gives `0` and writes `dos_t.txt` (`65` lines, the header `# t omega A`); the two profile inputs of the kickoff check give `0` with `profile = release`; `--dry-run | head -1` gives `4`.
+* The suites on the final sources: the library `487` passed, `0` failed, `0` ignored (`488` passed and `1` ignored before: four kernel tests that passed and the one ignored test of the library, the bench of `sum.rs`, removed, three unit tests added); `cli` `86` (`85` plus one); `observables` `53` passed, `0` failed, `5` ignored; `examples` `4`; the unit tests of the configuration `153` (`151` plus the two new ones, counted in the list of names of the gates). The golden standards of the spectra of the ring are reproduced by `dos_t` (`s3_4`, the threshold `1e-12` unchanged).
+
+### 25.5 Deviations from the plan
+
+- The plan left the item of the profile open ("a diagnostic naming the cause, or the checks moved after the merge; the diagnostic preferred"). The second way is taken: a partial instance cannot tell a valid override of several orbitals from an invalid one, so the diagnostic would fall on every valid override, and the merged instance is validated in full anyway. To know: a preset that is not selected is no longer reported for a length, an index or a drive target; it is when it is selected, at the line of the profile. The unknown keys and the types of an unselected preset are reported as before (`rule_4_unselected_preset_with_unknown_key_fails`).
+- The plan limited the closed pipe to "the summary and the regular output"; the usage and the version are written by the same sites and give the code `4` too.
+- The golden standard of the trace of the ring of S3 keeps its name, `v2-dos-ring.txt`: the records of v2 cite it, and the name that the rule of `golden_of` would give (`v2-dos-t-ring.txt`) belongs to the standard of another run (`tests/tr_arpes.rs`). The plan entry does not name the golden standards; the case `s3_4` pairs its file explicitly, and an earlier draft of this record took the plan to say so.
+- No Oracle round: the stage is a cleanup without new theory, and the plan names none.
+
+### 25.6 Mistakes and process lapses
+
+- The todo update was sent in one batch with other calls four times (with a read-only test command, with a search, with a checkpoint, with the command that waited for the gates), in each case a verbatim repeat of the update before; the rule is one update, alone, after an edit.
+- A replace-all of `dos.txt` into `dos_t.txt` in `tests/observables.rs` also hit the substring of `ldos.txt` (ten places read `ldos_t.txt`); six cases failed on files not found and the ten names were restored.
+- `tests/golden/v2-dos-ring.txt` was deleted as unreferenced: a literal search did not find the reference because `s3_4` builds the path by `golden_of`. Restored from the checkpoint of the stage; the case pairs it explicitly now.
+- A unit test pinned `ALL.len() == 21` and failed once after the removal of `dos`.
+- A binary check was launched on an input file that had never been written; the input was derived from the example and the check rerun.
+- A checkpoint was requested for a file not yet created (the tool refuses it); the file was written without one. Two searches by the shell touched README and the names of the gates, which the search tool caps or skips.
+- Two statements of the executor were carried along without reading the log and were wrong: "the library unit tests `487`, `1` ignored" (the ignored one was the bench removed with `sum.rs`; the line of the gates reads `0` ignored) and the expected `948` passed and `35` ignored (one of the five removed tests was the ignored one, so the counts are `949` and `34`); both are corrected in this record from the logs. The count of the configuration unit tests was first written as `152` and counted as `153` from the names of the gates. A sentence of 25.5 ascribed to the plan entry a rename of the golden standards that the entry does not contain; found on reading the entry before the record of the plan file was written.
+- The blank line before `## Decisions for the owner` was lost when section 25 was inserted (a trailing newline taken for an empty line, the fourth time in these records); found by the read-back and restored.
+
+### 25.7 Gates and the state of the tree
+
+The final tree against KadanoffBaym `9ba596d` (clean): HEAD `45bcac1` plus `20` modified files and `1` deleted (`src/kernels/sum.rs`), nothing untracked. `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc --no-deps` and the three checks of the scripts workspace exit with `0`; quick and release both `949` passed, `0` failed, `34` ignored, `965` case names identical in both profiles and against the list of V33 up to the five removed and the four added: removed `kernels::bubble::tests::eight_threads_match_the_single_thread`, `kernels::hadamard::tests::hadamard_matches_the_naive_loops` and the three tests of `kernels::sum` (`bench_sum_step_against_clones` was the ignored one, so the passed count is carried over by the three unit tests and the binary case added and the ignored count falls from `35` to `34`); added `kernels::hadamard::tests::clear_step_zeroes_the_elements_of_the_step`, `config::observables::tests::dos_names_dos_t`, `config::typed::tests::a_profile_may_override_the_lists_of_several_site_orbitals` and `closed_stdout_is_exit_4_and_not_a_panic`. The library unit tests are `487` passed, `0` failed, `0` ignored. The gates ran from 22:37 to 23:08 at a load of `6` to `12`; the script and the logs are under `.omo/v34/gates/`. Uncommitted; only the owner commits.
 
 ## Decisions for the owner
 
@@ -4278,6 +4375,8 @@ lands (the plan, section 9, points 11 and 12, and its stage table):
     and *F was chosen*. The contraction is priced in section 15.1 of
     `docs/theory/kpoint-kanamori.md` and was not taken. Delivered:
     section 23.
+
+12. On 2026-12-15, after V32, the executor listed the thirteen remaining candidates for capability gaps and performance work (each with its evidence, acceptance and cost) and the owner chose seven through the question tool: the three leftovers of V32 as measurements (V33), the small cleanups (V34), the physics-level tests of the time-dependent drives (V35), the folding of the two orientations of the cluster KanamoriTPH (V36), the thread pool and the dynamic chunks (V37), the exchange term of the order V^2 for gw and tph with bonds (V38), and the diagnosis of the stall of GW on `12 x 12` k points (V39). Not done: checkpoint and resume, both items of scale (the moving window and the matrix product of the library, not even as feasibility documents), the Kanamori lists with phonons, and the cross diagram on inter-orbital bonds. The order is simple to complex (V33 to V39), continuous, each stage verified before the next; the plan file is `.omo/plans/feynman-v5-robustness-and-fills.md` (section 5, and section 9 points 19-23). Decided. Amended the same day after one Momus round on the seven new entries (R41 of the plan file; three blocking items, each verified against the code and the records and adopted): V37 takes route D of D5 first (dynamic chunk pulling inside the per-region scope and small stacks for the spawned threads; a persistent pool cannot reuse the borrowed jobs in safe std, v4-index 5.4), the owner deciding on the measured numbers whether a persistent pool follows (section 9, point 23); V38 is a momentum-space term, accepted on the momentum-space path (the four-site ring X-K as it is, the dimer as a lattice of one cell with two sites and one k point after an equivalence check), the cluster GW and TPH with a bond keeping the recorded second-order limit; V39 pins the historical input (the corrector at `1.2e-12` against `step_tol = 1e-12`; the default is `1e-10`), runs the reduced cases first in series, starts the original grid only when the measured available memory covers its estimate with margin, and may close step one with a data-backed report that the stall does not reproduce.
 
 The optional measurement of GW on `8 x 8` k points at `400 / 400` (the
 estimate `9.26 GB` after V23, `5.97 GB` since V23b) is *not run*: the

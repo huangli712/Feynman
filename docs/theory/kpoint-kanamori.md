@@ -1223,11 +1223,13 @@ bounds on both sides):
 
 | case, one thread | before | after | peak memory before, after (the estimate) |
 |---|---|---|---|
-| `4 x 4`, two orbitals, `20 / 32` | 2 min 29 s | 4.7 s | `13.7`, `13.8 MB` (`11.8 MB`) |
-| `2 x 2`, four orbitals, `20 / 32` | 1 min 05 s | 5.1 s | `13.6`, `14.7 MB` (`11.9 MB`) |
-| `2 x 2`, two orbitals, `20 / 32` | 2.9 s | 0.5 s | `7.2`, `7.3 MB` (`6.4 MB`) |
-| `4 x 4`, two orbitals, `100 / 100` | 37 min 52 s (`40 min 52 s` at V24) | 1 min 16 s | `134.4`, `134.6 MB` (`131.2 MB`) |
-| `2 x 2`, four orbitals, `100 / 100` | 15 min 46 s (`17 min 48 s` at V24) | 1 min 21 s | `133.6`, `134.5 MB` (`131.4 MB`) |
+| `4 x 4`, two orbitals, `20 / 32` | 2 min 29 s | 4.7 s | `13.7`, `14.2 MB` (`11.8 MB`) |
+| `2 x 2`, four orbitals, `20 / 32` | 1 min 05 s | 5.1 s | `13.7`, `15.1 MB` (`11.9 MB`) |
+| `2 x 2`, two orbitals, `20 / 32` | 2.9 s | 0.5 s | `7.4`, `7.4 MB` (`6.4 MB`) |
+| `4 x 4`, two orbitals, `100 / 100` | 37 min 52 s (`40 min 52 s` at V24) | 1 min 16 s | `137.7`, `137.9 MB` (`131.2 MB`) |
+| `2 x 2`, four orbitals, `100 / 100` | 15 min 46 s (`17 min 48 s` at V24) | 1 min 21 s | `136.8`, `137.7 MB` (`131.4 MB`) |
+
+*Correction of V33 (2026-12-15):* the peaks of this table were first written as the output of `time` in kB divided by `1000`; they are given here as `kB x 1024 / 10^6`, the convention of the other tables (`docs/acceptance/v5-index.md`, section 24.3).
 
 The pinned instruction count of the first case fell from `2.20 10^12` to
 `8.5 10^10`, `26` times; the wall times of the release grid fell `30`
@@ -1718,7 +1720,31 @@ against `1 min 21.3 s`), not the `5` of the estimate. The growth with the
 number `n_k` of k points is `n_k` times the logarithm in the transforms,
 as estimated, and `n_k` in the products and the accumulations; a grid of
 `6 x 6` or `8 x 8` k points should gain more than the `2 x 2` and `4 x 4`
-measured here (not measured).
+measured here; the grid of `6 x 6` k points was measured in V33, below.
+
+*The three leftovers, measured in V33 (2026-12-15; the binary of the final
+tree, the release grid `100 / 100`, one thread unless stated; the peaks as
+`kB x 1024 / 10^6` against the estimate).* The second Born of the
+three-orbital cell on `2 x 2` k points runs in `15.6 s` and peaks at `79.7 MB`
+against `75.9 MB` estimated (`1.049`; `5 min 12 s` at V24, before the closed
+objects). With two orbitals the grid of `3 x 3` k points takes `19.0 s` (`79.8`
+against `75.8 MB`, `1.052`) and the grid of `6 x 6` `50.8 s` (`304.6` against
+`289.4 MB`, `1.053`): from `16` to `36` k points the wall grows by `2.2`, the
+`n_k` of the products and the accumulations. The grid of `5 x 5` has no
+transform and keeps the direct sums of V31: `2 min 40 s` (`213.1` against
+`202.4 MB`, `1.053`), the `n_k^2` of that path (`160 s` against the `186 s`
+expected from the `1 min 16 s` of `4 x 4`). At four threads the second Born on
+`4 x 4` with two orbitals takes `12.4 s` against `22.8 s` at one thread and
+peaks at `139.8 MB` against `131.4 MB` estimated (`1.064`; `138.4 MB` at one
+thread); its three files are identical to those of one thread. A bonded
+`gw+migdal+cross` run with the interaction energy by channel (the file
+`gw-obs.toml` of V29) takes `2 min 50 s` at one thread (`315.4` against
+`313.0 MB`, `1.008`) and `1 min 16 s` at four (`337.6` against `327.1 MB`,
+`1.032`), its five files identical between the two. The `3.6` to `3.8 MB` by
+which the peaks of the final tree were first said to exceed the table of 14.6
+did not exist: that table had its peaks in kB divided by `1000` (corrected
+here), and from the logs they grew by `0.57 MB` and `0.43 MB`, the scratch and
+the rounding of the pages. The logs and the outputs are under `.omo/v33/`.
 
 The logs and the outputs are under `.omo/v32/`: `after-v1`, the first
 version; `after`, the final tree; `perf`, the profiles and the instruction

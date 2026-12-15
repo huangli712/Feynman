@@ -847,3 +847,82 @@ of `[hubbard-holstein]`, which were not exposed.
   accumulation into the blocks, which the profile shows to be the floor
   of the kernel (section 15.7). No grid beyond `4 x 4` k points was
   measured.
+
+## 13. The five small cleanups (V34)
+
+* The decision: the owner, on 2026-12-15 (point 21 of section 9 of the
+  plan file): five recorded leftovers are cleaned, the simple ones
+  first; the name that stays for the trace of the spectrum is `dos_t`,
+  chosen through the question tool, and `dos` is refused with a
+  diagnostic that names the replacement, no silent alias.
+* `dos` is `dos_t`: the observable `dos` is removed (`ObservableKind::Dos`,
+  its dispatch and `dos_file_rows`); `ObservableKind::ALL` has `20`
+  names. The list entry `dos` and the sub-table `[observables.dos]` are
+  each reported with one diagnostic (the list entry at the line of
+  `list`, the sub-table at its own line): "the observable `dos` is
+  `dos_t` since V34 of the v5 plan: list `dos_t` and give
+  `[observables.dos_t]`, with `t` an array (`t = [10]` for one probe
+  step)". `t` of `ldos` and `quasiparticle` takes one value or an array
+  as before, the `t` of every other observable an array.
+  `configs/lattice-quasiparticle.toml` lists `dos_t` with `t = [10]` and
+  writes `dos_t.txt`, the table of its former `dos.txt` (byte for byte
+  in the kickoff check of the stage; `65` lines with the `quick`
+  preset). The golden standard `tests/golden/v2-dos-ring.txt` keeps its
+  name (the trace of the ring of S3, written by `dos_t` from now on) and
+  is paired explicitly in `s3_4_spectra_golden_standards` through
+  `assert_golden_file`: the rule of `golden_of` would name
+  `v2-dos-t-ring.txt`, the standard of another run (`tests/tr_arpes.rs`).
+* The dead kernels: `hadamard_step` (`src/kernels/hadamard.rs`), the
+  module `sum` (`src/kernels/sum.rs`: `sum_step`, `sum_step_chunk`,
+  `sum_step_parallel`, `sum_point_step`) and `bubble1_pairs`,
+  `bubble2_pairs` and their `_chunk` forms (`src/kernels/bubble.rs`) are
+  removed together with the tests that covered them alone; `clear_step`
+  keeps its coverage in
+  `kernels::hadamard::tests::clear_step_zeroes_the_elements_of_the_step`.
+  No script, bench or test outside `src/kernels` used a removed name.
+  The unit tests of the kernels are `15` (`19` before).
+* The duplicated doc line of `src/run/memory.rs` (`//! step.`) is
+  removed; the estimate is unchanged.
+* The closed standard output: the summary, the report, the usage and the
+  version are written through one helper (`emit` in
+  `src/app/feynman.rs`); a write that fails ends the program with the
+  exit code `4` and one line on stderr (`error: could not write to
+  stdout: ...`) instead of a panic. The exit codes are `0`, `1` (a
+  configuration error), `2` (a usage error), `3` (a failed run) and `4`
+  (an output that cannot be written).
+* A profile is a partial table. It is checked on its own keys and their
+  types (an unknown key of a preset that is not selected is still an
+  error, `rule_4_unselected_preset_with_unknown_key_fails`). The checks
+  that need the sizes of the table or the form of its other keys (the
+  lengths of the lists, the ranges of the indices of the terms and of the
+  vectors, the forms of the drive targets, the frequency) are made on
+  the merged instance by `resolve` alone, at the line of the profile:
+  `read_lattice` and `read_cluster` send them to a buffer that is
+  dropped for a partial instance (`required` unset). A preset may
+  override the lists of a table of several site-orbitals (`u = [2.0,
+  2.0]` on a base of two orbitals) and add a hopping or a bond; before
+  V34 such an override was refused through the default size of the
+  partial instance (`expected 1 entries, found 2`, `site-orbital 1 out
+  of range`). The plan left two ways ("a diagnostic naming the cause, or
+  the checks moved after the merge, the diagnostic preferred"); the
+  second is taken because the partial instance cannot tell a valid
+  override from an invalid one, so a diagnostic would fall on every
+  valid one, and the merged instance is validated in full anyway.
+* The acceptance: the unit tests
+  `config::observables::tests::dos_names_dos_t` (the two diagnostics at
+  their lines, `from_name("dos")` is `None`) and
+  `config::typed::tests::a_profile_may_override_the_lists_of_several_site_orbitals`
+  (the lattice and the cluster through a selected profile; an override
+  of three values of `u` on two orbitals reported on the merged instance
+  at the line of the profile; the same profile not selected not
+  reported); the binary case `tests/cli.rs`
+  `closed_stdout_is_exit_4_and_not_a_panic` (the reading end closed as
+  soon as the child runs, the exit code `4` and one line on stderr
+  within twenty attempts, a panic never); the cases of
+  `tests/observables.rs` that requested `dos` request `dos_t` (their `t`
+  was an array already), and `tests/examples.rs` reads `dos_t.txt` of
+  the example. Measured by hand with the debug binary: a configuration
+  with `dos` gives the exit code `1` with the two diagnostics (lines 28
+  and 35 of a copy of the example), the example writes `dos_t.txt`, the
+  two profile inputs of the kickoff check give `0` with `profile =
+  release`, `--dry-run | head -1` gives `4`.

@@ -109,6 +109,10 @@ the report of the run; the tables go to `output.dir`. `--dry-run` stops after
 the summary. The residual events of the driver go to stderr, one line per
 accepted stage. `--opt=value` is the same as `--opt value`; `--help` (`-h`)
 prints the usage and `--version` (`-V`) the version, both with exit code 0.
+The other exit codes are `1` (a configuration error), `2` (a usage error), `3`
+(a failed run) and `4` (an output that cannot be written): a standard output
+that is closed early (`| head -1`) ends the program with `could not write to
+stdout` and the code `4`, not with a panic (since V34 of the v5 plan).
 
 With `--diagnostics` every event of the driver goes to stderr (the
 iterations, the predictor of every step, the residuals), among them the
@@ -232,7 +236,12 @@ ntau = 200
 ```
 
 Base file, then the selected preset (`quick` by default when the file defines
-it), then `--threads` and `--output-dir`. `[solver] mode = "one-shot"`
+it), then `--threads` and `--output-dir`. A preset is checked on its own keys
+and their types (an unknown key of a preset that is not selected is an error
+too); the lengths of its lists, the indices of its terms and its drive targets
+are checked on the merged configuration when the preset is selected, so a
+preset may override the lists of a table of several site-orbitals (since V34
+of the v5 plan). `[solver] mode = "one-shot"`
 evaluates the self-energy once on a base point: the free propagator, or
 the self-consistent solution of another approximation of the model table,
 named by `base` (`base = "gw"`, `base = "hf"`, ...; the report prints
@@ -340,7 +349,7 @@ enabled without it, and the standard files are unchanged:
 list = ["spin_density", "ldos", "tr_arpes", "matsubara_spectrum", "two_particle"]
 
 [observables.ldos]               # the Wigner parameters of a spectroscopic observable
-t = [10, 20]                     # the probe steps (window <= t <= nt - window): one value or an array for ldos, dos and quasiparticle
+t = [10, 20]                     # the probe steps (window <= t <= nt - window): one value or an array for ldos and quasiparticle, an array for the other observables
 window = 8                       # the half-length of the window
 nfft = 64                        # the even padded length of the transform
 omega_max = 8.0                  # optional cutoff of the output
@@ -385,10 +394,10 @@ channel = ["gw"]                # the selection keys of two_particle (channel, q
 | `double_occupancy_total` | `double_occupancy_total.txt` | `t d_U` | the total double occupancy of a correlated trajectory, `sum_i < n_iup n_idown >`: a row for every step with a uniform, non-zero on-site `U` alone, without a Kanamori coupling (the lists of `[lattice]` included since V24 of the v5 plan): on the cluster and lattice tables, bonds `v` included (without a bond `d_U = e_pot / U (t)`, with a bond the Hubbard channel of the interaction energy, `docs/theory/channels.md`; since V20b of the v5 plan), and on the Hubbard-Holstein table under every name, a self-bond included (with `+cross` the channel of the cross diagram joins the one of the electronic part, `docs/theory/channels.md`, section 4; since V20b and V29 of the v5 plan); no file when there is none; the report prints `run.double_occupancy_total_rows` |
 | `momentum_density` | `momentum_density.txt` | `t k spin n` | the occupation of every k point |
 | `continuity` | `continuity.txt` | `t site residual` | the residual of the continuity equation (clusters) |
-| `ldos`, `dos` | `ldos.txt`, `dos.txt` | `t omega site orb A` (cluster), `t omega orb A` (lattice-type), `t omega A` | the local spectral function and its trace at every probe step |
+| `ldos` | `ldos.txt` | `t omega site orb A` (cluster), `t omega orb A` (lattice-type) | the local spectral function at every probe step |
 | `quasiparticle` | `quasiparticle.txt` | `t k orb spin Z ReSigma ImSigma` (a lattice-type model, one row per k point, site-orbital and spin; `orbs` selects the site-orbitals), `t site spin eps height Z ReSigma ImSigma` (a cluster, one row per site-orbital and spin) | the weight and the self-energy at the spectral peak of a block, or at the peak of the local spectrum of a site-orbital and spin; the self-energy carries its instantaneous block (the Hartree-Fock block, the phonon field `g x` included), `Z` comes from the frequency derivative of the two-time part; the peak is searched within `omega_max` |
 | `fdt_temperature` | `fdt.txt`, `fdt_peaks.txt` | `t T_eff mu n_fit`, `t eps height occupation` | the effective temperature through the FDT, and the peaks of the spectra it is fitted over |
-| `tr_arpes`, `dos_t` | `tr_arpes.txt`, `dos_t.txt` | `t k orb omega A`, `t omega A` | the time-resolved spectral function per k point and site-orbital (the spin sum; `orbs` selects the site-orbitals) and the time-resolved density of states (the trace of the spectrum, several orbitals per site included, every model) |
+| `tr_arpes`, `dos_t` | `tr_arpes.txt`, `dos_t.txt` | `t k orb omega A`, `t omega A` | the time-resolved spectral function per k point and site-orbital (the spin sum; `orbs` selects the site-orbitals) and the time-resolved density of states (the trace of the spectrum, several orbitals per site included, every model; since V34 of the v5 plan `dos_t` is the only name of the trace: `dos` is rejected with a diagnostic that names `dos_t`, whose `t` is an array) |
 | `self_energy` | `self_energy.txt` | `t k orb spin omega ReSigma ImSigma` (a lattice-type model), `t site orb spin omega ReSigma ImSigma` (a cluster, Kanamori included: `k` is refused there) | the retarded self-energy per k point or site-orbital, and spin: the instantaneous block (the Hartree-Fock block, the phonon field `g x` included) and the Wigner transform of the two-time part (several orbitals per site included, every model; `k` and `orbs` select as for `tr_arpes`) |
 | `tr_pes` | `tr_pes.txt` | `t k orb omega I` (a lattice-type model), `t site orb omega I` (a cluster, Kanamori included: `k` is refused there) | the photoemission intensity per k point or site-orbital: the probe-weighted correlation function of the lesser component with the Hann probe envelope of the window, whose frequency integral is the probe-weighted mean of `n_k (t)` (several orbitals per site included, every model; `nfft >= 4 window + 2`, the frequency axis `2 pi k / (nfft h)`) |
 | `phonon_occupation`, `phonon_spectrum`, `phonon_fluctuation` | `phonon_occupation.txt`, `phonon_spectrum.txt`, `phonon_fluctuation.txt` | `t q n_ph`, `t q omega A` (every probe step), `t q x2 p2` | the phonon number per mode, the phonon spectral function and the second moments of every mode (Holstein, Hubbard-Holstein) |
@@ -749,7 +758,7 @@ per thread, and the ones the self-energy of every k point reads in the
 step are kept as the lines of their steps), so the memory grows linearly
 in the number of k points and quadratically in `nt`; with more threads the
 buffers of V23b come on top (`gw+migdal` on `4 x 4` k points at `100 / 100`:
-`0.085 GB` estimated at one thread, `0.089 GB` at four). The two-time objects
+`0.085 GB` estimated at one thread, `0.089 GB` at four; measured at four threads in V33 of the v5 plan: `0.140 GB` for the second Born under the Kanamori lists against `0.131 GB` estimated (`0.138 GB` at one thread), `0.338 GB` for a bonded `gw+migdal+cross` run with the interaction energy by channel against `0.327 GB` (`0.315 GB` at one thread), the files identical between one and four threads). The peaks quoted in this section are the maximum resident set size of `/usr/bin/time`, converted as `kB x 1024 / 10^6`. The two-time objects
 alone (`memory.payload` of the dry run, one thread):
 
 | k points | `nt = ntau` | GW | TPP, TPH | Migdal |
@@ -810,8 +819,8 @@ percent); `PLAN.md` section 6.4 has the earlier table):
 | GW | 8 x 8 k points | 400/400 | 17.8 min (7.1 min with 4 threads, 2.51x) | 5.84 GB, measured 2026-12-02 with thirteen contours per k point; the GW of the current code keeps eighteen, 5.97 GB by the estimate |
 | GW | 12 x 12 k points | 400/400 | not completed (step 195 of 400 after 34.5 min, single thread; the corrector stalls at the rounding floor, `docs/acceptance/p9-cases.md`, section 4) | 13.1 GB, same date; 13.41 GB by the estimate of the current code |
 | TPP, TPH, Migdal, 2B, TOA, FLEX, Hubbard-Holstein with and without the cross diagram, the one-shot mode and the conserving response | 4 x 4 k points | 100/100 | 4-33 s, 2.0-2.6 min for the phonon tables with the conserving response at `T = 90` | 36.8-187.2 MB (37.0-188.5 MB) after V23b of the v5 plan, measured in the boot of 2026-12-11 whose peaks lie 2.3 to 2.9 percent below those of the boot before for the same binary; 48.0-292.4 MB (47.3-290.0 MB) after V23, 58.6-334.3 MB (57.9-332.2 MB) before it |
-| `hf`, `2b`, `gw`, `tpp`, `tph` with the Kanamori lists of the lattice | a cell with two orbitals, `4 x 4` k points | 100/100 | 14 s, 23 s (`2b` since V32; 1 min 16 s at V31, 40 min 52 s at V24; on `2 x 2` k points 41 s at V24), 1 min 01 s, 2 min 33 s, 17 min 58 s | 0.128, 0.138, 0.372, 0.685, 2.37 GB (0.131, 0.131, 0.390, 0.734, 2.54 GB); the scratch of `2b` (the closed objects, the transformed lines and the batches, not in the estimate) adds about 0.2 MB since V31 |
-| the same lists, cells of three and four orbitals | `2b` on `2 x 2` k points, `gw` on `4 x 4`, `tpp` and `tph` on one cell; `2b` of four orbitals also on `4 x 4` k points | 100/100 | three orbitals: 5 min 12 s at V24 (`2b`, not measured since V31), 3 min 23 s, 1 min 56 s, 11 min 47 s; four: 45 s (`2b` since V32; 1 min 21 s at V31, 17 min 48 s at V24), 5 min 41 s, 10 min 06 s, 1 h 18 min; four orbitals on `4 x 4` k points: 2 min 51 s (`2b` since V32; 19 min 27 s the same day before it) | three orbitals: 0.074, 0.831, 0.383, 1.47 GB (0.076, 0.873, 0.400, 1.53 GB); four: 0.138, 1.47, 1.29, 5.07 GB (0.131, 1.55, 1.35, 5.30 GB); four orbitals on `4 x 4`: 0.535 GB (0.511 GB) |
+| `hf`, `2b`, `gw`, `tpp`, `tph` with the Kanamori lists of the lattice | a cell with two orbitals, `4 x 4` k points | 100/100 | 14 s, 23 s (`2b` since V32; 1 min 16 s at V31, 40 min 52 s at V24; on `2 x 2` k points 41 s at V24; on `3 x 3` k points 19 s and on `6 x 6` 51 s, on `5 x 5`, which has no transform, 2 min 40 s, all measured at V33), 1 min 01 s, 2 min 33 s, 17 min 58 s | 0.128, 0.138, 0.372, 0.685, 2.37 GB (0.131, 0.131, 0.390, 0.734, 2.54 GB); the scratch of `2b` (the closed objects, the transformed lines and the batches, not in the estimate) adds about 0.2 MB since V31 |
+| the same lists, cells of three and four orbitals | `2b` on `2 x 2` k points, `gw` on `4 x 4`, `tpp` and `tph` on one cell; `2b` of four orbitals also on `4 x 4` k points | 100/100 | three orbitals: 16 s (`2b` at V33; 5 min 12 s at V24), 3 min 23 s, 1 min 56 s, 11 min 47 s; four: 45 s (`2b` since V32; 1 min 21 s at V31, 17 min 48 s at V24), 5 min 41 s, 10 min 06 s, 1 h 18 min; four orbitals on `4 x 4` k points: 2 min 51 s (`2b` since V32; 19 min 27 s the same day before it) | three orbitals: 0.080, 0.831, 0.383, 1.47 GB (0.076, 0.873, 0.400, 1.53 GB); four: 0.138, 1.47, 1.29, 5.07 GB (0.131, 1.55, 1.35, 5.30 GB); four orbitals on `4 x 4`: 0.535 GB (0.511 GB) |
 | the combinations with the phonons (V25): `gw+migdal`, `tpp+migdal`, `tph+migdal` on the one-orbital lattice of `hubbard-holstein-2b-migdal`, `2b+migdal` beside them | the four names on `4 x 4` k points | 100/100 | 16 s, 15 s, 14 s, 10 s | 0.142, 0.111, 0.111, 0.082 GB (0.149, 0.117, 0.117, 0.085 GB) |
 | the same with the cross diagram, `+cross` | the four names on `4 x 4` k points | 100/100 | 21 s, 20 s, 21 s, 14 s | 0.211, 0.179, 0.180, 0.150 GB (0.223, 0.191, 0.191, 0.159 GB) |
 
