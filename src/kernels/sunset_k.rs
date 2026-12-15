@@ -32,6 +32,21 @@
 //! The value of a pair is that of `sunset_k_step` up to the order of the
 //! operations.
 //!
+//! *Remarks* : *The transforms*
+//!
+//! On a grid whose tables are those of the cyclic groups on its axes and
+//! whose every axis holds `2^a 3^b` points (`MomentumGrid::with_axes`)
+//! both sums are cyclic correlations and are taken through the transforms
+//! of the axes (`transform.rs`; `docs/theory/kpoint-kanamori.md`, section
+//! 15): the lines of the time element are transformed once per direction,
+//! the objects are formed in the frequency domain as products, without a
+//! transform of their own, and a term costs one product and one inverse
+//! transform instead of `n_k` visits. The `*_chunk` entries alone take
+//! that path; the direct sums stay for every other grid, and
+//! `sunset_k_step` for the reference of the tests. The two paths agree up
+//! to the rounding, and each chunk sums in one order whatever the chunks:
+//! the numbers do not depend on the threads.
+//!
 //! *Remarks* : *Components*
 //!
 //! A line has one of two roles: the first, the lines `(1, 2)` of
@@ -49,8 +64,10 @@
 //! The objects of one time element live in a scratch of
 //! `4 n_k sum n^labels` complex numbers over the kinds, the three
 //! real-time structures then the mixing row or the Matsubara component,
-//! per transfer momentum, kind and element; nothing is kept between two
-//! time elements.
+//! per transfer momentum (per frequency on the transformed path), kind
+//! and element; the transformed lines follow, per direction four
+//! components per spin and element of a block, then the products and the
+//! work of the transforms; nothing is kept between two time elements.
 //
 
 use std::array::from_fn;
@@ -58,10 +75,16 @@ use std::array::from_fn;
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::types::ContourGreen;
 
+use crate::kernels::GridTransform;
 use crate::model::Tuple;
 
 use crate::greens::SPIN;
 use crate::kernels::sunset_pairs;
+
+/// The number of terms of a tile of the contract through the transforms:
+/// the products of the terms of a tile are transformed together, one
+/// pass over the axes for the whole tile.
+const TILE: usize = 256;
 
 /// The k points of a grid by their sums and their differences.
 #[derive(Clone, Debug)]
@@ -74,11 +97,16 @@ pub struct MomentumGrid {
 
     /// `differences[a * nk + b]`: the k point `a - b`.
     differences: Vec<usize>,
+
+    /// The transforms of the axes, when the tables are those of the
+    /// cyclic groups on the axes and every axis holds `2^a 3^b` points;
+    /// the kernel then takes the path of the transforms (`transformed`).
+    transform: Option<GridTransform>,
 }
 
 impl MomentumGrid {
     /// The grid of `nk` k points, the tables filled through `sum` and
-    /// `difference`.
+    /// `difference`: the direct sums alone.
     pub fn new(
         nk: usize,
         sum: impl Fn(usize, usize) -> usize,
@@ -96,7 +124,67 @@ impl MomentumGrid {
             nk,
             sums,
             differences,
+            transform: None,
         }
+    }
+
+    /// The grid of `nk` k points on the axes `dims`
+    /// (`greens::MomentumGrid`), the tables filled through `sum` and
+    /// `difference`: the path of the transforms is taken when the tables
+    /// are those of the cyclic groups on the axes
+    /// (`docs/theory/kpoint-kanamori.md`, section 15) and every axis
+    /// holds `2^a 3^b` points; any other grid keeps the direct sums.
+    pub fn with_axes(
+        nk: usize,
+        dims: &[usize],
+        sum: impl Fn(usize, usize) -> usize,
+        difference: impl Fn(usize, usize) -> usize,
+    ) -> MomentumGrid {
+        let mut grid = MomentumGrid::new(nk, sum, difference);
+        grid.transform = Self::cyclic_transform(&grid, dims);
+        grid
+    }
+
+    /// The transforms of the axes when the tables of `grid` are those of
+    /// the cyclic groups on `dims`: the k points are numbered along the
+    /// axes as `greens::MomentumGrid` numbers them.
+    fn cyclic_transform(grid: &MomentumGrid, dims: &[usize]) -> Option<GridTransform> {
+        let transform = GridTransform::new(dims)?;
+        let nk = transform.len();
+        if nk != grid.nk {
+            return None;
+        }
+        // the digits of the two k points along the axes, the first the
+        // most significant, and those of their sum and their difference
+        let (mut da, mut db, mut ds, mut dd) = (
+            vec![0usize; dims.len()],
+            vec![0usize; dims.len()],
+            vec![0usize; dims.len()],
+            vec![0usize; dims.len()],
+        );
+        let flat = |multi: &[usize]| -> usize {
+            multi
+                .iter()
+                .zip(dims)
+                .fold(0, |flat, (&m, &d)| flat * d + m)
+        };
+        for a in 0..nk {
+            for b in 0..nk {
+                let (mut ra, mut rb) = (a, b);
+                for i in (0..dims.len()).rev() {
+                    let d = dims[i];
+                    (da[i], db[i]) = (ra % d, rb % d);
+                    ra /= d;
+                    rb /= d;
+                    ds[i] = (da[i] + db[i]) % d;
+                    dd[i] = (da[i] + d - db[i]) % d;
+                }
+                if grid.sums[a * nk + b] != flat(&ds) || grid.differences[a * nk + b] != flat(&dd) {
+                    return None;
+                }
+            }
+        }
+        Some(transform)
     }
 
     /// The k point `a + b`.
@@ -107,6 +195,17 @@ impl MomentumGrid {
     /// The k point `a - b`.
     fn difference(&self, a: usize, b: usize) -> usize {
         self.differences[a * self.nk + b]
+    }
+
+    /// `true` when the kernel takes the path of the transforms on this
+    /// grid.
+    pub fn transformed(&self) -> bool {
+        self.transform.is_some()
+    }
+
+    /// The transforms of the axes, on the transformed path alone.
+    pub(crate) fn axes(&self) -> Option<&GridTransform> {
+        self.transform.as_ref()
     }
 }
 
@@ -306,6 +405,21 @@ impl Lines {
     }
 }
 
+/// The array over the k points of the transformed component `comp` of
+/// the block of the spin `spin` at the element `element`, in the block of
+/// a direction of the transformed lines.
+fn spectral(
+    block: &[Complex],
+    nk: usize,
+    n2: usize,
+    comp: usize,
+    spin: usize,
+    element: usize,
+) -> &[Complex] {
+    let at = ((comp * SPIN + spin) * n2 + element) * nk;
+    &block[at..at + nk]
+}
+
 impl SunsetClosed {
     /// The tables of the pairs of `tuples`, on the spin structure
     /// `spin n + m` of `n` site-orbitals: for every pair the remaining
@@ -395,9 +509,24 @@ impl SunsetClosed {
     }
 
     /// The number of complex numbers of the scratch of a chunk on a grid
-    /// of `nk` k points.
+    /// of `nk` k points: the objects of the four structures, then the
+    /// transformed lines, the products of a tile of terms and the work of
+    /// the transforms.
     pub fn scratch_len(&self, nk: usize) -> usize {
-        4 * self.geometry(nk).1
+        4 * self.geometry(nk).1 + self.spectra_len(nk) + self.batch_len(nk) + 2 * nk
+    }
+
+    /// The length of the transformed lines: per direction, component,
+    /// spin and element of a block an array over the k points.
+    fn spectra_len(&self, nk: usize) -> usize {
+        2 * 4 * SPIN * self.n * self.n * nk
+    }
+
+    /// The length of the products of a tile of terms: two batches over
+    /// the k points, a column of `TILE` terms per k point, the lesser
+    /// and the retarded one.
+    fn batch_len(&self, nk: usize) -> usize {
+        2 * TILE * nk
     }
 
     /// `(width, nk width)`: the length of the objects of a transfer
@@ -771,6 +900,448 @@ impl SunsetClosed {
             }
         }
     }
+    /// Writes the real-time blocks `(tstp, m)` and `(m, tstp)` of the
+    /// blocks of `chunk`, the block `start` the first: the objects of
+    /// the time element in `scratch`, with the weight `object` of a k
+    /// point, then the contribution of every term of the spin of each
+    /// block with the weight `line` of its remaining line, as
+    /// `build_real` and `contract_real`; on a transformed grid the
+    /// objects and the remaining lines go through the transforms of the
+    /// axes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn real_chunk(
+        &self,
+        tstp: i64,
+        m: i64,
+        start: usize,
+        chunk: &mut [ContourGreen],
+        g: &[ContourGreen],
+        grid: &MomentumGrid,
+        values: &[Vec<f64>],
+        object: Complex,
+        line: Complex,
+        scratch: &mut [Complex],
+    ) {
+        if let Some(axes) = grid.axes() {
+            let (objects, rest) = scratch.split_at_mut(4 * grid.nk * self.width);
+            let lines = Lines::real(tstp, m, g);
+            lines.side(g, self.n);
+            self.spectra(&lines, 4, axes, rest);
+            self.objects_real(objects, rest, grid.nk, object);
+            self.spectra_real(tstp, m, start, chunk, grid, values, line, objects, rest);
+            return;
+        }
+        self.build_real(tstp, m, g, grid, object, scratch);
+        for (i, sb) in chunk.iter_mut().enumerate() {
+            let (k, spin) = ((start + i) / SPIN, (start + i) % SPIN);
+            self.contract_real(tstp, m, k, spin, sb, g, grid, values, line, scratch);
+        }
+    }
+
+    /// Writes the mixing row `(tstp, m)` of the blocks of `chunk` as
+    /// `build_mix` and `contract_mix` do, through the direct sums or the
+    /// transforms of the axes of the grid.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mix_chunk(
+        &self,
+        tstp: i64,
+        m: i64,
+        start: usize,
+        chunk: &mut [ContourGreen],
+        g: &[ContourGreen],
+        grid: &MomentumGrid,
+        values: &[Vec<f64>],
+        object: Complex,
+        line: Complex,
+        scratch: &mut [Complex],
+    ) {
+        if let Some(axes) = grid.axes() {
+            let (objects, rest) = scratch.split_at_mut(4 * grid.nk * self.width);
+            let lines = Lines::mix(tstp, m, g);
+            lines.side(g, self.n);
+            self.spectra(&lines, 2, axes, rest);
+            self.objects_mix(objects, rest, grid.nk, object);
+            self.spectra_mix(tstp, m, start, chunk, grid, values, line, objects, rest);
+            return;
+        }
+        self.build_mix(tstp, m, g, grid, object, scratch);
+        for (i, sb) in chunk.iter_mut().enumerate() {
+            let (k, spin) = ((start + i) / SPIN, (start + i) % SPIN);
+            self.contract_mix(tstp, m, k, spin, sb, g, grid, values, line, scratch);
+        }
+    }
+
+    /// Writes the Matsubara block `m` of the blocks of `chunk` as
+    /// `build_mat` and `contract_mat` do, through the direct sums or the
+    /// transforms of the axes of the grid.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mat_chunk(
+        &self,
+        m: i64,
+        start: usize,
+        chunk: &mut [ContourGreen],
+        g: &[ContourGreen],
+        grid: &MomentumGrid,
+        values: &[Vec<f64>],
+        object: Complex,
+        line: Complex,
+        scratch: &mut [Complex],
+    ) {
+        if let Some(axes) = grid.axes() {
+            let (objects, rest) = scratch.split_at_mut(4 * grid.nk * self.width);
+            let lines = Lines::mat(m, g);
+            lines.side(g, self.n);
+            self.spectra(&lines, 2, axes, rest);
+            self.objects_mix(objects, rest, grid.nk, object);
+            self.spectra_mat(m, start, chunk, grid, values, line, objects, rest);
+            return;
+        }
+        self.build_mat(m, g, grid, object, scratch);
+        for (i, sb) in chunk.iter_mut().enumerate() {
+            let (k, spin) = ((start + i) / SPIN, (start + i) % SPIN);
+            self.contract_mat(m, k, spin, sb, g, grid, values, line, scratch);
+        }
+    }
+
+    /// The transformed lines of the time element: per direction,
+    /// component, spin and element of a block an array over the k points,
+    /// the components `0..comps` of `lines`, the forward direction
+    /// first; the rows of a direction are transformed in one pass. The
+    /// rest of `scratch` follows the lines, its last `2 nk` numbers
+    /// being the work of the transforms.
+    fn spectra(&self, lines: &Lines, comps: usize, axes: &GridTransform, scratch: &mut [Complex]) {
+        let nk = axes.len();
+        let n2 = lines.n2;
+        let (spectra, work) = scratch.split_at_mut(self.spectra_len(nk));
+        let (forward, backward) = spectra.split_at_mut(4 * SPIN * n2 * nk);
+        let at = work.len() - 2 * nk;
+        let transform_work = &mut work[at..];
+        for comp in 0..comps {
+            for spin in 0..SPIN {
+                for element in 0..n2 {
+                    let at = (comp * SPIN + spin) * n2 * nk + element * nk;
+                    let (f, b) = (&mut forward[at..at + nk], &mut backward[at..at + nk]);
+                    for (q, (fv, bv)) in f.iter_mut().zip(b.iter_mut()).enumerate() {
+                        let x = lines.data[(q * SPIN + spin) * 4 * n2 + comp * n2 + element];
+                        *fv = x;
+                        *bv = x;
+                    }
+                }
+            }
+        }
+        let rows = comps * SPIN * n2 * nk;
+        axes.transform_rows(&mut forward[..rows], transform_work, false);
+        axes.transform_rows(&mut backward[..rows], transform_work, true);
+    }
+
+    /// The objects of the three real-time structures in the frequency
+    /// domain, per structure an array over the frequencies of the `width`
+    /// objects: a difference is the product of the forward transform of
+    /// the line `A` and the backward transform of the line `B`, a sum the
+    /// product of two forward transforms.
+    fn objects_real(
+        &self,
+        objects: &mut [Complex],
+        spectra: &[Complex],
+        nk: usize,
+        weight: Complex,
+    ) {
+        let n = self.n;
+        let n2 = n * n;
+        let (forward, backward) = spectra.split_at(4 * SPIN * n2 * nk);
+        let stride = nk * self.width;
+        for (base, kind) in self.bases() {
+            // the line B of the first role at a sum, of the third at a
+            // difference
+            let other = if kind.sum { forward } else { backward };
+            self.labels_of(kind, |i, xa, ya, xb, yb| {
+                let (ra, rb) = (xa * n + ya, xb * n + yb);
+                let (a_les, a_late, a_gtr) = (
+                    spectral(forward, nk, n2, 0, kind.sa, ra),
+                    spectral(forward, nk, n2, 1, kind.sa, ra),
+                    spectral(forward, nk, n2, 2, kind.sa, ra),
+                );
+                let (ca, cb, cc) = if kind.sum { (0, 2, 1) } else { (2, 0, 3) };
+                let (b_a, b_b, b_c) = (
+                    spectral(other, nk, n2, ca, kind.sb, rb),
+                    spectral(other, nk, n2, cb, kind.sb, rb),
+                    spectral(other, nk, n2, cc, kind.sb, rb),
+                );
+                let at = (base + i) * nk;
+                for kappa in 0..nk {
+                    objects[at + kappa] = weight * a_les[kappa] * b_a[kappa];
+                    objects[stride + at + kappa] = weight * a_gtr[kappa] * b_b[kappa];
+                    objects[2 * stride + at + kappa] = weight * a_late[kappa] * b_c[kappa];
+                }
+            });
+        }
+    }
+
+    /// The objects of the mixing row or of the Matsubara component in the
+    /// frequency domain, the structure `3`: the line `A` in the forward
+    /// direction, the line `B` in the forward one at a sum and in the
+    /// backward one at a difference.
+    fn objects_mix(
+        &self,
+        objects: &mut [Complex],
+        spectra: &[Complex],
+        nk: usize,
+        weight: Complex,
+    ) {
+        let n = self.n;
+        let n2 = n * n;
+        let (forward, backward) = spectra.split_at(4 * SPIN * n2 * nk);
+        let stride = nk * self.width;
+        for (base, kind) in self.bases() {
+            let (other, comp) = if kind.sum {
+                (forward, 0)
+            } else {
+                (backward, 1)
+            };
+            self.labels_of(kind, |i, xa, ya, xb, yb| {
+                let a = spectral(forward, nk, n2, 0, kind.sa, xa * n + ya);
+                let b = spectral(other, nk, n2, comp, kind.sb, xb * n + yb);
+                let at = 3 * stride + (base + i) * nk;
+                for kappa in 0..nk {
+                    objects[at + kappa] = weight * a[kappa] * b[kappa];
+                }
+            });
+        }
+    }
+
+    /// Adds to the blocks of the chunk the contribution of every term of
+    /// the spin of each block through the transforms, a tile of terms at
+    /// a time: the products of the active terms of the tile, of the
+    /// transformed remaining line and the transformed objects, the lesser
+    /// and the retarded one, fill two batches, a column per term, and are
+    /// transformed together; then every block of the term's spin in the
+    /// chunk reads the k point of its block, a row of the batches, with
+    /// the weights of the terms; the remaining line is forward at a
+    /// difference and backward at a sum, the inverse transform backward
+    /// in both cases.
+    #[allow(clippy::too_many_arguments)]
+    fn spectra_real(
+        &self,
+        tstp: i64,
+        m: i64,
+        start: usize,
+        chunk: &mut [ContourGreen],
+        grid: &MomentumGrid,
+        values: &[Vec<f64>],
+        line: Complex,
+        objects: &[Complex],
+        scratch: &mut [Complex],
+    ) {
+        let axes = grid
+            .axes()
+            .expect("SunsetClosed: the grid is not transformed");
+        let nk = grid.nk;
+        let n2 = self.n * self.n;
+        let stride = nk * self.width;
+        let (spectra, work) = scratch.split_at_mut(self.spectra_len(nk));
+        let (forward, backward) = spectra.split_at(4 * SPIN * n2 * nk);
+        let (batch, transform_work) = work.split_at_mut(self.batch_len(nk));
+        let (p_les, p_ret) = batch.split_at_mut(TILE * nk);
+        // the batches, a column per term: the k point `kappa` of the term
+        // `i` at `kappa * TILE + i`
+        // the term of every active row of a tile and the weights of its
+        // tuples, the inverse transform carrying `1 / n_k`
+        let (mut index, mut w_les, mut w_ret) =
+            ([0usize; TILE], [Complex::ZERO; TILE], [Complex::ZERO; TILE]);
+        let norm = 1.0 / nk as f64;
+        for (spin, lines) in self.terms.iter().enumerate() {
+            for terms in lines {
+                for tile in terms.chunks(TILE) {
+                    let mut count = 0usize;
+                    for (t, term) in tile.iter().enumerate() {
+                        let v1 = values[tstp as usize][term.k1];
+                        let v1_les = values[m as usize][term.k1];
+                        if v1 == 0.0 && v1_les == 0.0 {
+                            continue;
+                        }
+                        let (v_ret, v_les) = (
+                            v1 * values[m as usize][term.k2],
+                            v1_les * values[tstp as usize][term.k2],
+                        );
+                        if v_ret == 0.0 && v_les == 0.0 {
+                            continue;
+                        }
+                        let dir = if term.backward { backward } else { forward };
+                        let (c1, c2, c3) = if term.backward { (2, 0, 3) } else { (0, 2, 1) };
+                        let (l1, l2, l3) = (
+                            spectral(dir, nk, n2, c1, term.spin, term.rc),
+                            spectral(dir, nk, n2, c2, term.spin, term.rc),
+                            spectral(dir, nk, n2, c3, term.spin, term.rc),
+                        );
+                        let at = term.object * nk;
+                        for kappa in 0..nk {
+                            p_les[kappa * TILE + count] = l1[kappa] * objects[at + kappa];
+                            p_ret[kappa * TILE + count] = l2[kappa] * objects[stride + at + kappa]
+                                - l3[kappa] * objects[2 * stride + at + kappa];
+                        }
+                        w_les[count] = line.scale(v_les * norm);
+                        w_ret[count] = line.scale(v_ret * norm);
+                        index[count] = t;
+                        count += 1;
+                    }
+                    axes.transform_columns(p_les, TILE, count, transform_work, true);
+                    axes.transform_columns(p_ret, TILE, count, transform_work, true);
+                    for (i, sb) in chunk.iter_mut().enumerate() {
+                        if (start + i) % SPIN != spin {
+                            continue;
+                        }
+                        let k = (start + i) / SPIN;
+                        let c_les = sb.less.block_mut(sb.less.idx(m, tstp));
+                        let c_ret = sb.ret.block_mut(sb.ret.idx(tstp, m));
+                        for row in 0..count {
+                            let term = &tile[index[row]];
+                            c_les[term.out] += w_les[row] * p_les[k * TILE + row];
+                            c_ret[term.out] += w_ret[row] * p_ret[k * TILE + row];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The mixing row through the transforms, as `spectra_real`: the
+    /// remaining line at `(t, tau)`, the conjugate of the element at
+    /// `(t, beta - tau)` for the third one; one batch, a column per term.
+    #[allow(clippy::too_many_arguments)]
+    fn spectra_mix(
+        &self,
+        tstp: i64,
+        m: i64,
+        start: usize,
+        chunk: &mut [ContourGreen],
+        grid: &MomentumGrid,
+        values: &[Vec<f64>],
+        line: Complex,
+        objects: &[Complex],
+        scratch: &mut [Complex],
+    ) {
+        let axes = grid
+            .axes()
+            .expect("SunsetClosed: the grid is not transformed");
+        let nk = grid.nk;
+        let n2 = self.n * self.n;
+        let stride = nk * self.width;
+        let (spectra, work) = scratch.split_at_mut(self.spectra_len(nk));
+        let (forward, backward) = spectra.split_at(4 * SPIN * n2 * nk);
+        let (batch, transform_work) = work.split_at_mut(self.batch_len(nk));
+        let p = &mut batch[..TILE * nk];
+        // the batch, a column per term: the k point `kappa` of the term
+        // `i` at `kappa * TILE + i`
+        let initial = values.len() - 1;
+        let (mut index, mut w) = ([0usize; TILE], [Complex::ZERO; TILE]);
+        let norm = 1.0 / nk as f64;
+        for (spin, lines) in self.terms.iter().enumerate() {
+            for terms in lines {
+                for tile in terms.chunks(TILE) {
+                    let mut count = 0usize;
+                    for (t, term) in tile.iter().enumerate() {
+                        let v1 = values[tstp as usize][term.k1];
+                        if v1 == 0.0 {
+                            continue;
+                        }
+                        let v = v1 * values[initial][term.k2];
+                        if v == 0.0 {
+                            continue;
+                        }
+                        let dir = if term.backward { backward } else { forward };
+                        let l =
+                            spectral(dir, nk, n2, usize::from(term.backward), term.spin, term.rc);
+                        let at = 3 * stride + term.object * nk;
+                        for kappa in 0..nk {
+                            p[kappa * TILE + count] = l[kappa] * objects[at + kappa];
+                        }
+                        w[count] = line.scale(v * norm);
+                        index[count] = t;
+                        count += 1;
+                    }
+                    axes.transform_columns(p, TILE, count, transform_work, true);
+                    for (i, sb) in chunk.iter_mut().enumerate() {
+                        if (start + i) % SPIN != spin {
+                            continue;
+                        }
+                        let k = (start + i) / SPIN;
+                        let c_lmix = sb.lmix.block_mut(sb.lmix.idx(tstp, m));
+                        for row in 0..count {
+                            let term = &tile[index[row]];
+                            c_lmix[term.out] += w[row] * p[k * TILE + row];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The Matsubara blocks through the transforms, as `spectra_real`:
+    /// the remaining line at `tau`, the element at `beta - tau` for the
+    /// third one; one batch, a column per term.
+    #[allow(clippy::too_many_arguments)]
+    fn spectra_mat(
+        &self,
+        m: i64,
+        start: usize,
+        chunk: &mut [ContourGreen],
+        grid: &MomentumGrid,
+        values: &[Vec<f64>],
+        line: Complex,
+        objects: &[Complex],
+        scratch: &mut [Complex],
+    ) {
+        let axes = grid
+            .axes()
+            .expect("SunsetClosed: the grid is not transformed");
+        let nk = grid.nk;
+        let n2 = self.n * self.n;
+        let stride = nk * self.width;
+        let (spectra, work) = scratch.split_at_mut(self.spectra_len(nk));
+        let (forward, backward) = spectra.split_at(4 * SPIN * n2 * nk);
+        let (batch, transform_work) = work.split_at_mut(self.batch_len(nk));
+        let p = &mut batch[..TILE * nk];
+        // the batch, a column per term: the k point `kappa` of the term
+        // `i` at `kappa * TILE + i`
+        let initial = values.len() - 1;
+        let (mut index, mut w) = ([0usize; TILE], [Complex::ZERO; TILE]);
+        let norm = 1.0 / nk as f64;
+        for (spin, lines) in self.terms.iter().enumerate() {
+            for terms in lines {
+                for tile in terms.chunks(TILE) {
+                    let mut count = 0usize;
+                    for (t, term) in tile.iter().enumerate() {
+                        let v = values[initial][term.k1] * values[initial][term.k2];
+                        if v == 0.0 {
+                            continue;
+                        }
+                        let dir = if term.backward { backward } else { forward };
+                        let l =
+                            spectral(dir, nk, n2, usize::from(term.backward), term.spin, term.rc);
+                        let at = 3 * stride + term.object * nk;
+                        for kappa in 0..nk {
+                            p[kappa * TILE + count] = l[kappa] * objects[at + kappa];
+                        }
+                        w[count] = line.scale(v * norm);
+                        index[count] = t;
+                        count += 1;
+                    }
+                    axes.transform_columns(p, TILE, count, transform_work, true);
+                    for (i, sb) in chunk.iter_mut().enumerate() {
+                        if (start + i) % SPIN != spin {
+                            continue;
+                        }
+                        let k = (start + i) / SPIN;
+                        let c_mat = sb.mat.block_mut(m as usize);
+                        for row in 0..count {
+                            let term = &tile[index[row]];
+                            c_mat[term.out] += w[row] * p[k * TILE + row];
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -936,14 +1507,254 @@ mod tests {
             .collect()
     }
 
-    /// The grid of `nk` k points of the cyclic group (`cyclic`) or of
-    /// `Z_2 x Z_2` with four k points (the exclusive or).
-    fn momentum_grid(nk: usize, cyclic: bool) -> MomentumGrid {
+    /// The grids of `nk` k points of the cyclic group (`cyclic`) or of
+    /// `Z_2 x Z_2` with four k points (the exclusive or), the tables
+    /// being the same in both: the direct one, then the one declared with
+    /// its axes, where the path of the transforms is taken.
+    fn momentum_grids(nk: usize, cyclic: bool) -> [MomentumGrid; 2] {
         if cyclic {
-            MomentumGrid::new(nk, |a, b| (a + b) % nk, |a, b| (a + nk - b) % nk)
+            let sum = |a: usize, b: usize| (a + b) % nk;
+            let difference = |a: usize, b: usize| (a + nk - b) % nk;
+            [
+                MomentumGrid::new(nk, sum, difference),
+                MomentumGrid::with_axes(nk, &[nk], sum, difference),
+            ]
         } else {
-            MomentumGrid::new(nk, |a, b| a ^ b, |a, b| a ^ b)
+            let sum = |a: usize, b: usize| a ^ b;
+            [
+                MomentumGrid::new(nk, sum, sum),
+                MomentumGrid::with_axes(nk, &[2, 2], sum, sum),
+            ]
         }
+    }
+
+    /// The grid of the cyclic groups on the axes `dims`, declared with
+    /// its axes: the k points are numbered along the axes as
+    /// `greens::MomentumGrid` numbers them.
+    fn cyclic_grid(dims: &[usize]) -> MomentumGrid {
+        let nk = dims.iter().product::<usize>();
+        let digits = |mut flat: usize| -> Vec<usize> {
+            let mut out = vec![0usize; dims.len()];
+            for (m, &d) in out.iter_mut().zip(dims).rev() {
+                *m = flat % d;
+                flat /= d;
+            }
+            out
+        };
+        let flat = |multi: &[usize]| -> usize {
+            multi
+                .iter()
+                .zip(dims)
+                .fold(0, |flat, (&m, &d)| flat * d + m)
+        };
+        let sum = |a: usize, b: usize| -> usize {
+            let multi: Vec<usize> = digits(a)
+                .iter()
+                .zip(&digits(b))
+                .zip(dims)
+                .map(|((&x, &y), &d)| (x + y) % d)
+                .collect();
+            flat(&multi)
+        };
+        let difference = |a: usize, b: usize| -> usize {
+            let multi: Vec<usize> = digits(a)
+                .iter()
+                .zip(&digits(b))
+                .zip(dims)
+                .map(|((&x, &y), &d)| (x + d - y) % d)
+                .collect();
+            flat(&multi)
+        };
+        MomentumGrid::with_axes(nk, dims, sum, difference)
+    }
+
+    /// The free Green's functions of a random hermitian Hamiltonian per
+    /// k point and spin, on the steps `0..=nt`.
+    fn random_g(
+        n: usize,
+        nk: usize,
+        nt: i64,
+        contour: &Contour,
+        state: &mut u64,
+    ) -> Vec<ContourGreen> {
+        (0..nk * SPIN)
+            .map(|_| {
+                let h0 = random_hermitian(n, state);
+                let mut block = ContourGreen::new(contour, Sign::Fermi, Complex::ZERO);
+                from_ham(&mut block, 1.0, &h0, 5.0, 1.0 / nt as f64);
+                block
+            })
+            .collect()
+    }
+
+    /// `true` when the step `tstp` of two objects holds the same numbers,
+    /// bit for bit.
+    fn same_step(a: &ContourGreen, b: &ContourGreen, tstp: i64) -> bool {
+        let same = |x: &Complex, y: &Complex| {
+            x.re.to_bits() == y.re.to_bits() && x.im.to_bits() == y.im.to_bits()
+        };
+        let ntau = a.ntau as i64;
+        if tstp == MATSUBARA {
+            return (0..=ntau).all(|m| {
+                a.mat
+                    .block(m as usize)
+                    .iter()
+                    .zip(b.mat.block(m as usize))
+                    .all(|(x, y)| same(x, y))
+            });
+        }
+        (0..=tstp).all(|m| {
+            a.ret
+                .block(a.ret.idx(tstp, m))
+                .iter()
+                .zip(b.ret.block(b.ret.idx(tstp, m)))
+                .chain(
+                    a.less
+                        .block(a.less.idx(m, tstp))
+                        .iter()
+                        .zip(b.less.block(b.less.idx(m, tstp))),
+                )
+                .all(|(x, y)| same(x, y))
+        }) && (0..=ntau).all(|m| {
+            a.lmix
+                .block(a.lmix.idx(tstp, m))
+                .iter()
+                .zip(b.lmix.block(b.lmix.idx(tstp, m)))
+                .all(|(x, y)| same(x, y))
+        })
+    }
+
+    /// The closed objects against `sunset_k_step` on the grid `grid`,
+    /// the blocks written by chunks of one block, of three blocks and of
+    /// the whole range, the three chunkings agreeing bit for bit: the
+    /// largest relative difference over the steps, every difference
+    /// asserted below `1e-14`.
+    #[allow(clippy::too_many_arguments)]
+    fn agreement(
+        closed: &SunsetClosed,
+        tuples: &[Tuple],
+        pairs: &[Vec<(usize, usize)>; SPIN],
+        values: &[Vec<f64>],
+        g: &[ContourGreen],
+        grid: &MomentumGrid,
+        contour: &Contour,
+        nt: i64,
+        ntau: i64,
+    ) -> f64 {
+        let n = closed.n;
+        let nk = grid.nk;
+        let weight = Complex::new(0.3, 0.0);
+        let mut scratch = vec![Complex::ZERO; closed.scratch_len(nk)];
+        let mut worst = 0.0f64;
+        for tstp in [MATSUBARA, 0, 1, 2, nt - 1, nt] {
+            // the reference: the contraction on three k points
+            let mut want: Vec<ContourGreen> = (0..nk * SPIN)
+                .map(|_| ContourGreen::new(contour, Sign::Fermi, Complex::ZERO))
+                .collect();
+            for k in 0..nk {
+                for spin in 0..SPIN {
+                    for q1 in 0..nk {
+                        for q2 in 0..nk {
+                            let q3 = grid.difference(grid.sum(q1, q2), k);
+                            sunset_k_step(
+                                tstp,
+                                &mut want[k * SPIN + spin],
+                                g,
+                                n,
+                                q1,
+                                q2,
+                                q3,
+                                &pairs[spin],
+                                tuples,
+                                values,
+                                weight * weight,
+                            );
+                        }
+                    }
+                }
+            }
+            let mut first: Vec<ContourGreen> = Vec::new();
+            for width in [1usize, 3, nk * SPIN] {
+                let mut got: Vec<ContourGreen> = (0..nk * SPIN)
+                    .map(|_| ContourGreen::new(contour, Sign::Fermi, Complex::ZERO))
+                    .collect();
+                let mut fill = |m: i64, mixing: bool| {
+                    for (c, chunk) in got.chunks_mut(width).enumerate() {
+                        let start = c * width;
+                        if tstp == MATSUBARA {
+                            closed.mat_chunk(
+                                m,
+                                start,
+                                chunk,
+                                g,
+                                grid,
+                                values,
+                                weight,
+                                weight,
+                                &mut scratch,
+                            );
+                        } else if mixing {
+                            closed.mix_chunk(
+                                tstp,
+                                m,
+                                start,
+                                chunk,
+                                g,
+                                grid,
+                                values,
+                                weight,
+                                weight,
+                                &mut scratch,
+                            );
+                        } else {
+                            closed.real_chunk(
+                                tstp,
+                                m,
+                                start,
+                                chunk,
+                                g,
+                                grid,
+                                values,
+                                weight,
+                                weight,
+                                &mut scratch,
+                            );
+                        }
+                    }
+                };
+                if tstp == MATSUBARA {
+                    for m in 0..=ntau {
+                        fill(m, false);
+                    }
+                } else {
+                    for m in 0..=tstp {
+                        fill(m, false);
+                    }
+                    for m in 0..=ntau {
+                        fill(m, true);
+                    }
+                }
+                for i in 0..nk * SPIN {
+                    let scale = max_abs(&want[i], tstp).max(1.0);
+                    let diff = max_abs_difference(&got[i], &want[i], tstp);
+                    worst = worst.max(diff / scale);
+                    assert!(
+                        diff < 1e-14 * scale,
+                        "nk = {nk}, tstp = {tstp}, chunk width {width}, block {i}: {diff:.3e}"
+                    );
+                    if !first.is_empty() {
+                        assert!(
+                            same_step(&got[i], &first[i], tstp),
+                            "nk = {nk}, tstp = {tstp}: the chunk width {width} differs from the width 1"
+                        );
+                    }
+                }
+                if first.is_empty() {
+                    first = got;
+                }
+            }
+        }
+        worst
     }
 
     /// Every pair of the tuples of the Kanamori vertex of two to six
@@ -988,14 +1799,17 @@ mod tests {
     /// orbitals with random values (some zero), the grids cyclic and
     /// `Z_2 x Z_2`, for the Matsubara slot, the start-up steps and the
     /// propagation steps; the weight of a k point is split between the
-    /// objects and the remaining lines. The threshold is three times the
-    /// largest relative difference measured (`2.8e-15`): `1e-14`.
+    /// objects and the remaining lines. Both paths run on every grid, the
+    /// path asserted, and the chunks of one block, of three and of the
+    /// whole range agree bit for bit. The direct path is three times the
+    /// largest relative difference measured (`2.8e-15`): `1e-14`; the
+    /// transforms measure the same `2.8e-15` on the cyclic and the
+    /// `Z_2 x Z_2` grids and `1.9e-15` on `2 x 4`: `1e-14` as well.
     #[test]
     fn closed_objects_match_sunset_k_step() {
         let mut state = 0x9e3779b97f4a7c15u64;
         let (nt, ntau) = (4, 4);
-        let weight = Complex::new(0.3, 0.0);
-        let mut worst = 0.0f64;
+        let mut worst = [0.0f64; 2];
         for (n, nk, cyclic) in [
             (2usize, 4usize, false),
             (2, 6, true),
@@ -1006,121 +1820,86 @@ mod tests {
             let values = random_values(tuples.len(), nt, &mut state);
             let pairs: [Vec<(usize, usize)>; SPIN] = from_fn(|spin| sunset_pairs(&tuples, n, spin));
             let closed = SunsetClosed::new(&tuples, n);
-            let grid = momentum_grid(nk, cyclic);
             let contour = Contour::new(nt, ntau, n as i64, n as i64, 1.0, 5.0);
-            let mut g: Vec<ContourGreen> = Vec::with_capacity(nk * SPIN);
-            for _ in 0..nk * SPIN {
-                let h0 = random_hermitian(n, &mut state);
-                let mut block = ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO);
-                from_ham(&mut block, 1.0, &h0, 5.0, 1.0 / nt as f64);
-                g.push(block);
-            }
-            let zeros = || {
-                (0..nk * SPIN)
-                    .map(|_| ContourGreen::new(&contour, Sign::Fermi, Complex::ZERO))
-                    .collect::<Vec<ContourGreen>>()
-            };
-            let mut scratch = vec![Complex::ZERO; closed.scratch_len(nk)];
-            for tstp in [MATSUBARA, 0, 1, 2, nt - 1, nt] {
-                // the reference: the contraction on three k points
-                let mut want = zeros();
-                for k in 0..nk {
-                    for spin in 0..SPIN {
-                        for q1 in 0..nk {
-                            for q2 in 0..nk {
-                                let q3 = grid.difference(grid.sum(q1, q2), k);
-                                sunset_k_step(
-                                    tstp,
-                                    &mut want[k * SPIN + spin],
-                                    &g,
-                                    n,
-                                    q1,
-                                    q2,
-                                    q3,
-                                    &pairs[spin],
-                                    &tuples,
-                                    &values,
-                                    weight * weight,
-                                );
-                            }
-                        }
-                    }
-                }
-                // the closed objects, built per time element for every k point
-                let mut got = zeros();
-                let contract = |m: i64, got: &mut [ContourGreen], scratch: &[Complex]| {
-                    for k in 0..nk {
-                        for spin in 0..SPIN {
-                            if tstp == MATSUBARA {
-                                closed.contract_mat(
-                                    m,
-                                    k,
-                                    spin,
-                                    &mut got[k * SPIN + spin],
-                                    &g,
-                                    &grid,
-                                    &values,
-                                    weight,
-                                    scratch,
-                                );
-                            } else {
-                                closed.contract_real(
-                                    tstp,
-                                    m,
-                                    k,
-                                    spin,
-                                    &mut got[k * SPIN + spin],
-                                    &g,
-                                    &grid,
-                                    &values,
-                                    weight,
-                                    scratch,
-                                );
-                            }
-                        }
-                    }
-                };
-                if tstp == MATSUBARA {
-                    for m in 0..=ntau {
-                        closed.build_mat(m, &g, &grid, weight, &mut scratch);
-                        contract(m, &mut got, &scratch);
-                    }
-                } else {
-                    for m in 0..=tstp {
-                        closed.build_real(tstp, m, &g, &grid, weight, &mut scratch);
-                        contract(m, &mut got, &scratch);
-                    }
-                    for m in 0..=ntau {
-                        closed.build_mix(tstp, m, &g, &grid, weight, &mut scratch);
-                        for k in 0..nk {
-                            for spin in 0..SPIN {
-                                closed.contract_mix(
-                                    tstp,
-                                    m,
-                                    k,
-                                    spin,
-                                    &mut got[k * SPIN + spin],
-                                    &g,
-                                    &grid,
-                                    &values,
-                                    weight,
-                                    &scratch,
-                                );
-                            }
-                        }
-                    }
-                }
-                for i in 0..nk * SPIN {
-                    let diff = max_abs_difference(&got[i], &want[i], tstp);
-                    worst = worst.max(diff / max_abs(&want[i], tstp).max(1.0));
-                    assert!(
-                        diff < 1e-14 * max_abs(&want[i], tstp).max(1.0),
-                        "n = {n}, nk = {nk}, tstp = {tstp}, block {i}: {diff:.3e}"
-                    );
-                }
+            let grids = momentum_grids(nk, cyclic);
+            let g = random_g(n, nk, nt, &contour, &mut state);
+            for (path, grid) in grids.iter().enumerate() {
+                assert_eq!(
+                    grid.transformed(),
+                    path == 1,
+                    "n = {n}, nk = {nk}: the path of the grid {path}"
+                );
+                let diff = agreement(
+                    &closed, &tuples, &pairs, &values, &g, grid, &contour, nt, ntau,
+                );
+                worst[path] = worst[path].max(diff);
             }
         }
-        eprintln!("closed objects against sunset_k_step: largest relative difference {worst:.3e}");
-        assert!(worst < 1e-14, "largest relative difference {worst:.3e}");
+        eprintln!(
+            "closed objects against sunset_k_step: largest relative difference {}, on the transforms {}",
+            worst[0], worst[1]
+        );
+        assert!(
+            worst[0] < 1e-14,
+            "the direct sums: largest relative difference {}",
+            worst[0]
+        );
+        assert!(
+            worst[1] < 1e-14,
+            "the transforms: largest relative difference {}",
+            worst[1]
+        );
+    }
+
+    /// A grid keeps the direct sums, and gives the reference on its own
+    /// tables, when its tables are not those of the cyclic groups on its
+    /// axes, when its axes do not multiply to its number of k points, or
+    /// when an axis holds a length that is not `2^a 3^b`; a grid of two
+    /// axes of different lengths takes the transforms and gives the
+    /// reference as well.
+    #[test]
+    fn the_other_grids_keep_the_direct_sums() {
+        let xor = |a: usize, b: usize| a ^ b;
+        let sum4 = |a: usize, b: usize| (a + b) % 4;
+        let difference4 = |a: usize, b: usize| (a + 4 - b) % 4;
+        let sum5 = |a: usize, b: usize| (a + b) % 5;
+        let difference5 = |a: usize, b: usize| (a + 5 - b) % 5;
+        let mut state = 0xa4093822299f31d0u64;
+        let (nt, ntau) = (4, 4);
+        let n = 2;
+        let tuples = kanamori_tuples(n);
+        let values = random_values(tuples.len(), nt, &mut state);
+        let pairs: [Vec<(usize, usize)>; SPIN] = from_fn(|spin| sunset_pairs(&tuples, n, spin));
+        let closed = SunsetClosed::new(&tuples, n);
+        let contour = Contour::new(nt, ntau, n as i64, n as i64, 1.0, 5.0);
+        for (nk, grid) in [
+            (4usize, MomentumGrid::with_axes(4, &[4], xor, xor)),
+            (4, MomentumGrid::with_axes(4, &[2, 2], sum4, difference4)),
+            (4, MomentumGrid::with_axes(4, &[8], sum4, difference4)),
+            (5, MomentumGrid::with_axes(5, &[5], sum5, difference5)),
+        ] {
+            assert_eq!(grid.nk, nk);
+            assert!(
+                !grid.transformed(),
+                "nk = {nk}: the direct sums are not kept"
+            );
+            let g = random_g(n, nk, nt, &contour, &mut state);
+            let diff = agreement(
+                &closed, &tuples, &pairs, &values, &g, &grid, &contour, nt, ntau,
+            );
+            assert!(diff < 1e-14, "nk = {nk}, the direct sums: {diff:.3e}");
+        }
+        // two axes of different lengths
+        let grid = cyclic_grid(&[2, 4]);
+        assert!(
+            grid.transformed(),
+            "the grid of 2 x 4 k points does not take the transforms"
+        );
+        let g = random_g(n, grid.nk, nt, &contour, &mut state);
+        let diff = agreement(
+            &closed, &tuples, &pairs, &values, &g, &grid, &contour, nt, ntau,
+        );
+        eprintln!("the transforms on 2 x 4 k points: largest relative difference {diff:.3e}");
+        assert!(diff < 1e-14, "2 x 4 k points, the transforms: {diff:.3e}");
     }
 }

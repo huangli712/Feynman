@@ -28,11 +28,14 @@
 //!
 //! The work of a step grows with the square of the number of k points
 //! instead of its cube (section 12): `n_k^2` visits of the pairs per k
-//! point against `n_k^3` on three k points. The objects live in a
-//! scratch of `4 n_k sum n^labels` complex numbers per chunk of blocks,
-//! rebuilt for every time element of the chunk, so the numbers do not
-//! depend on the chunks; the result differs from the contraction on three
-//! k points by the order of the operations alone.
+//! point against `n_k^3` on three k points, and on a grid of cyclic axes
+//! (the lattice grids, whose axis lengths are `2^a 3^b`) the two sums are
+//! cyclic correlations taken through the transforms of the axes (section
+//! 15): `n_k log n_k` per term and `n_k` per label tuple. The objects
+//! live in a scratch of `4 n_k sum n^labels` complex numbers per chunk of
+//! blocks, rebuilt for every time element of the chunk, so the numbers do
+//! not depend on the chunks; the result differs from the contraction on
+//! three k points by the order of the operations alone.
 //
 
 use std::ops::RangeInclusive;
@@ -116,8 +119,12 @@ impl KanamoriBorn {
             })
             .collect();
         let closed = SunsetClosed::new(&tuples, n);
-        let grid = MomentumGrid::new(
+        // the sums and the differences of the k points, the axes declared:
+        // the lattice grid is a product of cyclic groups, the kernel then
+        // takes the path of the transforms (section 15)
+        let grid = MomentumGrid::with_axes(
             core.nk(),
+            lattice.dims(),
             |a, b| total(&core, a, b),
             |a, b| core.difference(a, b),
         );
@@ -248,13 +255,13 @@ impl KanamoriBorn {
     }
 }
 
-/// Writes the second-order self-energy of the blocks `chunk`, the block
-/// `start` the first, at the step `tstp`: for every time element the
-/// objects are built in `scratch` for each transfer momentum, with the
-/// weight `object` of a k point, then read by every block of the chunk
-/// with the weight `line` of its remaining line; at the Matsubara slot
-/// the Matsubara blocks alone, otherwise the real-time blocks `(tstp, m)`
-/// and the mixing rows.
+/// Writes the second-order self-energy of the blocks of `chunk`, the
+/// block `start` the first, at the step `tstp`: for every time element
+/// the objects are built in `scratch` with the weight `object` of a k
+/// point, then read by every block of the chunk with the weight `line` of
+/// its remaining line, through the direct sums or the transforms of the
+/// axes of the grid; at the Matsubara slot the Matsubara blocks alone,
+/// otherwise the real-time blocks `(tstp, m)` and the mixing rows.
 #[allow(clippy::too_many_arguments)]
 fn contract(
     closed: &SunsetClosed,
@@ -269,30 +276,20 @@ fn contract(
     line: Complex,
     scratch: &mut [Complex],
 ) {
-    let last = if tstp == MATSUBARA { ntau } else { tstp };
-    for m in 0..=last {
-        if tstp == MATSUBARA {
-            closed.build_mat(m, blocks, grid, object, scratch);
-        } else {
-            closed.build_real(tstp, m, blocks, grid, object, scratch);
-        }
-        for (i, sb) in chunk.iter_mut().enumerate() {
-            let (k, spin) = ((start + i) / SPIN, (start + i) % SPIN);
-            if tstp == MATSUBARA {
-                closed.contract_mat(m, k, spin, sb, blocks, grid, values, line, scratch);
-            } else {
-                closed.contract_real(tstp, m, k, spin, sb, blocks, grid, values, line, scratch);
-            }
-        }
-    }
     if tstp == MATSUBARA {
+        for m in 0..=ntau {
+            closed.mat_chunk(m, start, chunk, blocks, grid, values, object, line, scratch);
+        }
         return;
     }
+    for m in 0..=tstp {
+        closed.real_chunk(
+            tstp, m, start, chunk, blocks, grid, values, object, line, scratch,
+        );
+    }
     for m in 0..=ntau {
-        closed.build_mix(tstp, m, blocks, grid, object, scratch);
-        for (i, sb) in chunk.iter_mut().enumerate() {
-            let (k, spin) = ((start + i) / SPIN, (start + i) % SPIN);
-            closed.contract_mix(tstp, m, k, spin, sb, blocks, grid, values, line, scratch);
-        }
+        closed.mix_chunk(
+            tstp, m, start, chunk, blocks, grid, values, object, line, scratch,
+        );
     }
 }
