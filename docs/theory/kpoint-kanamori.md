@@ -209,8 +209,9 @@ receives the term `J (t_1) U_{m'} (t_2)` with the lines
 `(m bar{sigma})` to `(m' bar{sigma})`, `(m' sigma)` and
 `(m' bar{sigma})` from `t_2` to `t_1`, and the element
 `(m sigma, m sigma)` the terms `U_m (t_1) J' (t_2)` and
-`J (t_1) J' (t_2)` with two coherences. They stay in the form of the
-sunset on three k points.
+`J (t_1) J' (t_2)` with two coherences. Until V31 they stayed in the form
+of the sunset on three k points; since V31 every pair, these included,
+goes through the closed objects of section 14.
 
 So `2b` in momentum space is the second Born of the whole vertex, as
 `KanamoriSecondBorn` is on the cluster: Phi-derivable, and the cluster
@@ -406,8 +407,9 @@ not changed by it.
 The recommendation: the first phase runs the two-orbital cell on every
 approximation, the three-orbital and the four-orbital cells under `2b`
 and `gw` at `100 / 100`, and `tph` on the two-orbital cell alone beyond
-the atom. The time decides the k grids of `2b` in practice (the kernels
-on three k points).
+the atom. The time decided the k grids of `2b` in practice while its
+kernels sat on three k points (until V31; the closed objects of section
+14 since).
 
 *What V24 adds* (the plan: `[lattice]` takes the Kanamori lists for
 `2b`, `gw` and `tph`, and since the decision of the owner of 2026-12-11
@@ -663,7 +665,9 @@ record with the measured values: `docs/acceptance/v5-index.md`, section
   indices are of different spins reads nothing: the Green's function is
   diagonal in the spin (`N` up and `N` down conserved apart), so the
   elements that `sunset_step` reads off the diagonal of the spin are
-  zero;
+  zero. Since V31 the double sum is taken in two stages through closed
+  objects (section 14, `src/kernels/sunset_k.rs`), `sunset_k_step`
+  staying as the reference of the tests;
 * the configuration refuses, under the lists, `toa` and `flex`, a bond
   `v`, the phonon tables and `double_occupancy_total`, and a cell of more
   than `MAX_SPIN_ORBITALS` spin-orbitals; the constructors of the
@@ -697,9 +701,12 @@ and `Sigma` below `3.0e-15`).
 1. `2b` is the tuple contraction on three k points, not the factorized
    density part of section 8 with the other groups added: every term of
    the vertex is contracted by its tuples in one kernel, at the price of
-   the cost in `n_k^3` (the measurements below). The memory is that of
-   `hf` (no bosonic set), below the row of `2b` in the table of section
-   8, which counts the density part.
+   the cost in `n_k^3` (the measurements below, taken at V24). The
+   memory is that of `hf` (no bosonic set), below the row of `2b` in the
+   table of section 8, which counts the density part. Since V31 (section
+   14) every pair leaves the three k points through a closed object, at
+   the cost in `n_k^2`; the times of `2b` below are those of V24, those
+   of section 14.6 since.
 2. The vertex is not a record `KPointKanamori*` of its own: it is the
    `BareVertex` of the cell, and the approximations are the existing
    types with an optional vertex (`KPointHartreeFock`, `KPointGW`,
@@ -735,10 +742,11 @@ The table of section 8 holds for `tph` (two orbitals, sixteen k points,
 type, where the symmetry of the Green's function allows it, was not done
 at V24: since V30 a run without a Zeeman field takes the folded ladder of
 section 13, at the cost of `tpp`.
-The time of `2b` grows with the cube of the number of k points and with
-the square of `nt`: it decides the k grids in practice, as section 10
-says, and the factorized density part is the remedy if larger grids are
-needed.
+At V24 the time of `2b` grew with the cube of the number of k points
+and with the square of `nt`, and decided the k grids in practice, as
+section 10 says; since V31 it grows with the square of the number of k
+points (section 14.6): `1 min 16 s` on `4 x 4` with two orbitals against
+`40 min 52 s`.
 
 *Cells of three and four orbitals* (the same couplings and `mu = 1`; the
 on-site energies `0`, `0.1`, `0.2`, ...; the hoppings between two orbitals
@@ -943,3 +951,300 @@ particle-hole ladder is built in momentum space.
 5. The peaks and the times before and after the stage on the `tph` cases
    of section 12, the estimate within `[0.90, 1.10]` of the measured
    peak.
+
+*The measurement* (2026-12-15, the release binary before and after the
+stage, one thread, the grid `nt = 100`, `ntau = 100`, the maximum resident
+set size; the wall times are upper bounds, the machine being loaded by
+other tasks and the two columns being taken under different loads):
+
+| case | peak before | peak after | estimate after | time before | time after |
+|---|---|---|---|---|---|
+| `4 x 4` k points, two orbitals | 2.55 GB | 0.74 GB | 0.73 GB | 17.6 min | 2.9 min |
+| the ring `4 x 4` with a bond | 1.71 GB | 0.46 GB | 0.45 GB | 10.5 min | 2.7 min |
+| the atom, three orbitals | 1.58 GB | 0.41 GB | 0.40 GB | 12.5 min | 1.8 min |
+| the atom, four orbitals | 5.44 GB | 1.39 GB | 1.35 GB | 81.5 min | 9.6 min |
+| `4 x 4` k points with a Zeeman field | 2.55 GB | 2.55 GB | 2.54 GB | 16.7 min | 24.5 min |
+
+The peak falls by the factor 3.5 to 3.9. The measured peak is within `0.2`
+to `3.1 %` of the estimate after the stage and `0.2` to `2.8 %` before it.
+The two binaries ran in one boot, whose peaks lie about `7 %` above the
+measurements of V24 on the same inputs: the transparent huge pages were
+active. The run with a field takes the unfolded path: its three data
+files are those of the binary before the stage, byte for byte, and its
+instruction count on the base grid is the same (`841.83 10^9` before,
+`841.94 10^9` after); its longer wall time is the load of the
+measurement. On the base grid the instruction count of `tph` on `4 x 4`
+k points falls from `753.6 10^9` to `159.7 10^9`. The data files of the
+folded cases differ from those of the binary before the stage by at
+most `2.3 10^{-14}`.
+
+*Status*: V30 closed on 2026-12-15 (`docs/acceptance/v5-index.md`,
+section 21); the route above is measured there, and the gates passed on
+`0ad1b8f` at 943 passed, 0 failed and 35 ignored in both profiles.
+
+## 14. The classes of the second Born under the lists and the cost of their factorization (V31)
+
+*Stage*: V31 of `.omo/plans/feynman-v5-robustness-and-fills.md`, step one:
+documents and numbers only. The owner chooses the design before any code
+is written; the second step, the implementation, exists only if a design
+is chosen. Section 4 gave the second Born on three k points and the
+factorized forms of three of its groups; section 12 measured its cost in
+`n_k^3`: `41 s` on `2 x 2` k points and `40 min 52 s` on `4 x 4` with two
+orbitals, `17 min 48 s` on `2 x 2` with four orbitals, the grid
+`100 / 100`. This section counts the pairs of tuples with the code's own
+tuple table, names the closed object each class needs, and prices the two
+designs of the plan.
+
+### 14.1 The pairs of one spin, counted by the code
+
+A temporary integration test (deleted after the run; its source and its
+output are kept under `.omo/v31/`) built the vertex of the one-site cell
+with one coupling alone non-zero among `U`, `U'`, `J` and `J'`, took the
+tuple table of `BareVertex` and the pairs that `sunset_pairs` keeps for
+one spin, and classified every tuple by its index pattern and by the
+couplings that multiply it: `D` the density tuple `(x, y, x, y)`, `X` its
+exchange image `(x, y, y, x)`, `J` the spin flip, `Q` the pair hopping.
+With `n` the number of orbitals, for `n = 2` to `6`:
+
+| pair of types | couplings | pairs of one spin | `n = 2` | `n = 4` |
+|---|---|---|---|---|
+| `(D, D)` | `U^2`, `U U'`, `U'^2`, `(U' - J)^2` | `n^4 + n^2 (n - 1)^2` | 20 | 400 |
+| `(X, X)` | the same four | `n^4 + n^2 (n - 1)^2` | 20 | 400 |
+| `(D, X)` | `(U' - J)^2` | `2 n^2 (n - 1)^2` | 8 | 288 |
+| `(J, J)` | `J^2` | `2 n^2 (n - 1)^2` | 8 | 288 |
+| `(Q, Q)` | `J'^2` | `2 n^2 (n - 1)^2` | 8 | 288 |
+| `(J, Q)` | `J J'` | `4 n^2 (n - 1)^2` | 16 | 576 |
+| `(D, J)`, `(D, Q)`, `(J, X)`, `(Q, X)` | `U J`, `U' J` for `(D, J)` and `(J, X)`; `U J'`, `U' J'` for `(D, Q)` and `(Q, X)` | `2 n^3 (n - 1)` each | 16 | 384 |
+| all the pairs | | `2 n^2 (11 n^2 - 16 n + 6)` | 144 | 3776 |
+| those that need two indices | | `2 n^4 + 6 n^2 (n - 1)^2` | 56 | 1376 |
+| those that need three indices | | `2 n^2 (7 n - 3) (n - 1)` | 88 | 2400 |
+
+Every count equals its closed form at the five sizes (144, 1026, 3776,
+10050 and 22032 pairs of one spin). The hand count of the plan is
+confirmed: with two orbitals 40 pairs of the direct density term (the
+pairs `(D, D)` and `(X, X)` together), 8 of its exchange `E`, 8 of
+`J^2`, 8 of `J'^2`, 16 of `J J'` and 64 of the mixed pairs.
+
+### 14.2 The closed object of each class
+
+With `k_1`, `k_2` and `k_3 = k_1 + k_2 - k` the momenta of the three lines
+(section 4), two lines close into an object of one transfer momentum: at
+a *difference* when the remaining line is line 1 or line 2 (the closed
+lines sit at `k_2` and `k_3 = k_2 - q`, or at `k_1` and `k_3 = k_1 - q`),
+at a *sum* when the remaining line is line 3 (`k_1 + k_2 = k_3 + k`). The
+object has as many orbital indices as the closed lines have distinct
+labels; the output labels `(a, q)` may sit on it. By the letters of the
+type's pattern:
+
+* `(D, D)`: the output labels on line 1; lines 2 and 3 close at a
+  difference, both of one spin: the spin opposite to the external one for
+  the `n^4` pairs of `U` and `U'`, the external spin for the
+  `n^2 (n - 1)^2` pairs of `U' - J`. It is the direct term of section 4,
+  the bubble `P^{rho}_q` of one spin and the screening `W^{sigma}_q`.
+* `(X, X)`: the output labels on line 2; lines 1 and 3 close at a
+  difference, with the same two spins and the same counts. It is the
+  exchange with both vertices exchanged, and it gives the same closed form
+  as `(D, D)`: the line `G_{k - q}` against the screened bubble
+  `W^{sigma}_q`.
+* `(J, J)`: the output labels on line 1 (half of the pairs) or on line 2;
+  the closed pair sits at a difference, one line of each spin, and keeps
+  two labels, the two orbitals of the spin flip: an `n x n` object per
+  transfer momentum,
+  `X^{x y}_s (1, 2) = - i sum_k w_k G^{x y}_{k sigma} (1, 2) G^{y x}_{k + s, bar{sigma}} (2, 1)`.
+  With a Green's function diagonal in the orbitals only `x = y`
+  survives, the scalar bubble `Pi^{m'}_q` of section 4; with coherences
+  the element `(m sigma, n sigma)` receives `J_{m x} (t_1) J_{n y} (t_2)`
+  times the line `G^{m n}_{k + s, bar{sigma}}` and `X^{x y}_s`, summed
+  over `x`, `y` and `s`.
+* `(Q, Q)`: the output labels on line 3; lines 1 and 2 close at a sum,
+  one line of each spin, and keep two labels, an ordered pair of
+  orbitals: an `n x n` object per sum momentum,
+  `T^{x y}_s (1, 2) = - i sum_k w_k G^{x y}_{k sigma} (1, 2) G^{x y}_{s - k, bar{sigma}} (1, 2)`,
+  the line 3 at `k_3 = s - k` carrying the output labels. Two vertices
+  of pair hopping between the same orbitals give, for example,
+  `G^{x y}_{sigma} G^{x y}_{bar{sigma}} G^{y x}_{bar{sigma}}` into the
+  element `(y sigma, x sigma)`, off its diagonal. With line 1 remaining
+  instead, lines 2 and 3 close at a difference on two labels, the bubble
+  `Pi^{m' m}_q` of section 4.
+* Every other pair closes two lines on three labels, and on no fewer:
+  `(D, X)` at a difference of equal spins (the exchange `E` of section 4);
+  `(D, J)` at a difference, of equal spins or of one of each; `(D, Q)` at
+  a difference or at a sum; `(J, Q)` at a difference or at a sum;
+  `(J, X)` at a difference; `(Q, X)` at a difference or at a sum. For the
+  two external spins together: difference objects with the spin pairs
+  `(u u)`, `(d d)`, `(u d)` and `(d u)`, and sum objects with `(u d)` and
+  `(d u)`, six kinds with `n^3` components each, per transfer momentum.
+
+No surviving pair needs a closed object on four labels, at any of the
+five sizes: the `n_orb^4` components that the plan assumed for the second
+design are an upper bound that the structure does not reach.
+
+### 14.3 The two designs
+
+*Design A* (the plan's (甲)): the four classes `(D, D)`, `(X, X)`, `(J, J)`
+and `(Q, Q)` leave the three k points through two-index objects, `n x n`
+per transfer momentum and spin pair (two bubbles, two difference objects
+and two sum objects); `(D, X)`, `(J, Q)` and the four mixed pairs stay.
+They are `39 %` of the pairs of one spin with two orbitals, `37 %` with
+three, `36 %` with four, `4 / 11` as `n` grows. The objects live within
+one step. Built per time row, as in design B, they take a scratch of
+`6 n_k n^2` complex numbers per time row and thread (`6 KB` on `4 x 4` k
+points with two orbitals, `24 KB` with four); built as the chunk buffers
+of `kpoint_born2.rs` are (`Tools::new`, one full contour per spin and
+chunk), they take `8 MB` with two orbitals and `32 MB` with four on
+`100 / 100`, `124 MB` and `495 MB` on `400 / 400`, per chunk, which the
+estimator must count.
+
+*Design B* (the plan's (乙), amended): every pair leaves the three k
+points through a closed object of at most three indices. The objects are
+step-local: built for one time row from the rows of the Green's functions
+and used for every k point of that row, so nothing is kept between the
+rows and the estimator has no new set to count; the per-thread scratch is
+`n_k (6 n^3 + 6 n^2)` complex numbers per time row (`18 KB` on `4 x 4` k
+points with two orbitals, `120 KB` with four). The objects stored on the
+contour instead would take as many scalar two-time contours, two to three
+components each: `12` to `18 GB` on `4 x 4` k points with two orbitals at
+`400 / 400`, `79` to `119 GB` with four, too much for this machine; hence
+step-local. The loop of `KanamoriBorn::write` changes from one pass over
+the step per k point to one pass per time row over every k point.
+
+*Neither*: the limit of section 12 stays, the cube of the number of k
+points.
+
+### 14.4 The cost table
+
+Basis of the estimates, one model for both designs. A visit of a pair at
+one time element reads the three lines in the three real-time structures
+of the kernel; the four measurements give `3.2` to `3.7 10^6` visits per
+second, and the grid `100 / 100` has `15 451` time elements in a run. The
+objects are built once per time element for every k point: the two-index
+ones take about `14 n_k^2 n^2 + 3 n_k n^3` products of two Green's
+functions, the three-index ones `6 n_k^2 n^3`. A lookup of an object and
+a read of one line, six reads against the twenty-seven of a visit, is
+costed at `1.1 10^7` to `1.7 10^7` per second and a product of the
+building at `0.5 10^7` to `5 10^7`. Design A keeps the visits of the
+pairs that stay and adds the two-index objects. Design B replaces them by
+`n_k^2 P_3` lookups (`P_3` the pairs of three indices), or by `6 n^3`
+operations per k point and transfer once the three-index objects are
+contracted with the vertex tensors, and adds the building. So the work
+the designs add is `n_k^2` per time element; design A stays `n_k^3`
+through the pairs that stay.
+
+| case, `100 / 100`, one thread | today, measured | design A, estimated | design B, estimated |
+|---|---|---|---|
+| `2 x 2` k points, two orbitals | `41 s` | `25` to `28 s` | `2` to `8 s` |
+| `4 x 4`, two orbitals | `40 min 52 s` | `25` to `26 min` | `30 s` to `2 min` |
+| `2 x 2`, three orbitals | `5 min 12 s` | `3.3 min` | `11` to `30 s` |
+| `2 x 2`, four orbitals | `17 min 48 s` | `11.3` to `11.5 min` | `38 s` to `1.5 min` |
+| `4 x 4`, four orbitals | `19 h` (`64` times the `2 x 2` time, not measured) | `12.1 h` | `10` to `23 min` |
+| growth in the number of k points | `n_k^3` | `n_k^3` | `n_k^2` |
+| memory kept in addition | | none per time row; `8` to `32 MB` per chunk as chunk buffers | none |
+
+The lower ends of design B take the contracted three-index classes
+(`6 n^3` operations against `P_3` lookups per k point and transfer: `48`
+against `88` with two orbitals, `1536` against `2400` with four) and the
+higher rates; the upper ends the plain pair loop and the lower rates.
+Design B gains little where the k points and the pairs are few: on `2 x 2`
+k points with two orbitals the building costs what the pair loop saves.
+The estimates are to be replaced by measurements in the second step.
+
+### 14.5 The risks and what the second step must show
+
+Design A: low risk. The bubble, the screening and the contraction of the
+direct term are those of `kpoint_born2.rs`; the two two-index objects of
+`(J, J)` and `(Q, Q)` are new and small, and keep both orbital indices.
+Design B: medium risk. A new family of two-time objects
+with three orbital indices and six kinds; their components (the three
+real-time structures, the mixing row and the Matsubara column) must
+follow the kernel's; the loop over the time rows is a new organization of
+the write; the weights `w_{k_1} w_{k_2}` separate into the object and the
+remaining line, since `k_2` or `k_3` follows from `k`, the transfer and
+the remaining momentum.
+
+The acceptance of the second step, for either design: the new path
+against `sunset_k_step` on a fixed `G`, element by element, with one
+coupling alone non-zero and with the whole vertex; the cluster
+equivalence (K4, K5, K6, K11), the conservation (K8) and the threads (K9)
+within their bounds; the files of a run before and after within a
+tolerance (the summation order changes, so the result is not
+bit-identical); the times before and after; the estimator in step with
+the measured peaks.
+
+*Status*: step one closed on 2026-12-15 with this section and the review
+R39 of the plan file (three blocking findings, adopted); the owner chose
+design B the same day, and the second step is section 14.6.
+
+### 14.6 The second step: the implementation and the measurements (2026-12-15)
+
+*What was built* (`src/kernels/sunset_k.rs`, `src/sigma/kpoint_kanamori.rs`;
+the contract: `docs/acceptance/v5-contracts.md`, section 11):
+
+* the tables, built once from the pairs of `sunset_pairs`: for every
+  pair the remaining line whose closed object keeps the fewest labels,
+  and the kinds of objects by the type (a difference or a sum), the
+  spins of the two closed lines and the equality pattern of their four
+  orbital slots. With two orbitals `34` kinds, all of two labels (with
+  two orbitals no object keeps more); with three to six `60`: `44` of
+  two labels and `16` of three, `48` at a difference and `12` at a sum;
+* `n^labels` elements per kind and `4 n_k` times their sum in complex
+  numbers per chunk of `(k, spin)` blocks: the three real-time
+  structures of a block, then the mixing row or the Matsubara component.
+  The objects are built for one time element and read by every block of
+  the chunk; nothing is kept between two elements;
+* the write: one parallel loop over the chunks per step, every chunk
+  building the objects of each time element in its own scratch, so the
+  sum of a block is taken by one thread in one order;
+* the components of the lines are taken once per time element before the
+  objects are summed. The first version fetched the four stored blocks
+  of every kind, transfer momentum and summed momentum again for every
+  element, and spent most of its time there: `1 min 37 s` on `4 x 4`
+  with two orbitals at `100 / 100` against `1 min 16 s` after the
+  change.
+
+*The acceptance.* The closed objects reproduce `sunset_k_step` on the
+free Green's functions of a random hermitian Hamiltonian per k point and
+spin, with the tuples of two, three and four orbitals and random values,
+on a cyclic grid and on `Z_2 x Z_2`, for the Matsubara slot, the
+start-up steps and the propagation steps: the largest relative
+difference `2.8e-15`, the threshold `1e-14` (a unit test). Every pair of
+two to six orbitals closes on at most three labels (a unit test; the
+construction panics on four). The cases of `tests/lattice_kanamori.rs`
+pass through the new path with the numbers of V24: K4 `G` below
+`1.8e-15` and `Sigma` below `1.4e-14`, K5 `2b` below `4e-16`, K6 the
+second-order coefficients to the printed digits (`-0.12404`,
+`-0.10422`, `-0.11429` against the exact diagonalization `-0.11914`,
+`-0.10036`, `-0.11011` at `x = 0.025`), K8 `2b` `N 1.4e-5` and
+`E 3.6e-5`, K9 one against four threads `0.0`.
+
+*Measured* (one thread, the release build, the binary of `0ad1b8f`
+before and the final tree after, the inputs of V24; the machine carried
+a load of `7` to `10` from other processes, so the wall times are upper
+bounds on both sides):
+
+| case, one thread | before | after | peak memory before, after (the estimate) |
+|---|---|---|---|
+| `4 x 4`, two orbitals, `20 / 32` | 2 min 29 s | 4.7 s | `13.7`, `13.8 MB` (`11.8 MB`) |
+| `2 x 2`, four orbitals, `20 / 32` | 1 min 05 s | 5.1 s | `13.6`, `14.7 MB` (`11.9 MB`) |
+| `2 x 2`, two orbitals, `20 / 32` | 2.9 s | 0.5 s | `7.2`, `7.3 MB` (`6.4 MB`) |
+| `4 x 4`, two orbitals, `100 / 100` | 37 min 52 s (`40 min 52 s` at V24) | 1 min 16 s | `134.4`, `134.6 MB` (`131.2 MB`) |
+| `2 x 2`, four orbitals, `100 / 100` | 15 min 46 s (`17 min 48 s` at V24) | 1 min 21 s | `133.6`, `134.5 MB` (`131.4 MB`) |
+
+The pinned instruction count of the first case fell from `2.20 10^12` to
+`8.5 10^10`, `26` times; the wall times of the release grid fell `30`
+and `12` times. The files `density.txt` and `energy.txt` of the five
+cases agree before and after to `2.3e-14` absolute and `5.7e-15`
+relative, and to `1.2e-14` and `2.8e-15`: the order of the operations
+alone differs. The estimate is unchanged (the scratch of the objects is
+not counted: `0.14 MB` on `4 x 4` with two orbitals, `1.8 MB` with
+four, per chunk) and `5` percent above the peaks, inside the band of
+R36. The estimate of section 14.4 for design B holds (`30 s` to `2 min`
+on `4 x 4` with two orbitals, `38 s` to `1.5 min` on `2 x 2` with four).
+
+*Not done.* The three-index objects are not contracted with the vertex
+tensors, the lower ends of section 14.4: the terms are visited pair by
+pair, `n_k^2 P` per time element, which leaves `1 min 16 s` on `4 x 4`
+with two orbitals. The four-orbital cell on `4 x 4` k points (about
+`19 h` before) was not run.
+
+*Status*: step two closed on 2026-12-15 (`docs/acceptance/v5-index.md`,
+section 22.7).

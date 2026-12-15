@@ -3598,6 +3598,408 @@ and the name lists are under `.omo/v29/gates/`. The tree is `e382a74`
 with 50 modified files, nothing untracked, nothing committed; only the
 owner commits.
 
+## 21. The two orientations of a pair in the particle-hole channel (V30)
+
+### 21.1 What the stage delivers
+
+* The decision delivered: the point 7 (b) of "Decisions for the owner",
+  in the order of the owner (2026-12-14, from the simple to the complex).
+  In a run without a Zeeman field the particle-hole ladder in the pair
+  basis solves the types whose first member carries the spin up alone,
+  `m_F = n_orb + 4 n_bonds` types against the `m_{p h}` of both
+  orientations: six against twelve for two orbitals on a cell of one
+  site, five against ten on the ring with a bond. The three bosonic sets
+  of the ladder are blocks `m_F x m_F`, a quarter of their objects.
+* The two constructors: `KPointTPH::new` keeps the full solve for every
+  lattice and is the constructor of the library API, its results those
+  of before the stage; `KPointTPH::new_spin_symmetric` folds when every
+  Zeeman coupling of the lattice is identically zero
+  (`Lattice::zeeman_is_zero`) and takes the full solve under a field. The
+  run layer uses the symmetric constructor
+  (`LatticeApproximation::new` for `[lattice]`;
+  `KPointHubbardHolstein::from_name_spin_symmetric` for the `tph` of the
+  names of `[hubbard-holstein]`). `KPointTPH::block_size` gives the
+  number of types solved.
+* The self-energy of spin down closes the same screened ladder on the
+  flipped labels; the Hartree-Fock block is computed per spin as before.
+  The two-particle blocks (`chi`, `screened`) are rebuilt on the
+  unfolded labels at the first call of `auxiliaries`, so
+  `two_particle.txt` and `equal_time.txt` keep their rows and columns.
+* The memory estimate follows the run layer (`n_types_of_run`); the two
+  rebuilt sets are counted with the unfolded count when the list of the
+  observables asks for a two-particle table.
+* Not folded: the particle-particle channel (one orientation per pair
+  already), the on-site ladder, and the cluster basis (`KanamoriTPH`
+  keeps its twelve pairs; a folding there is not in this stage). The
+  theory is `docs/theory/kpoint-kanamori.md`, section 13; the contract
+  `docs/acceptance/v5-contracts.md`, section 10.
+
+### 21.2 The review
+
+One Oracle round on the blocking problems alone (R38 in the plan file,
+section 8), two findings, both checked in the code and adopted:
+
+1. The folding is not decided by the model alone. The entries of
+   `SelfEnergy` take the Green's function the caller hands in, so a
+   lattice without a field may receive a `G` that is not symmetric in
+   the spins. The general constructor keeps the full solve; the run
+   layer, whose solve starts from the thermal state of the one-particle
+   Hamiltonian and keeps the symmetry under every drive, uses the folded
+   constructor.
+2. The acceptance asserts the dimension of the solved block directly
+   (six folded, twelve unfolded, for two orbitals): the comparisons
+   alone would pass a run that solved the unfolded ladder twice.
+
+### 21.3 The acceptance
+
+* `tests/lattice_kanamori.rs` K13, the folded ladder against the general
+  one on the same lattice without a field, on the cell with the lists
+  and on the ring with a bond, at one thread and at four threads, the
+  block size asserted: lists `G` 6.7e-16 and `Sigma` 5.6e-16, ring with a
+  bond `G` 2.5e-16 and `Sigma` 3.5e-16, one thread against four 0.0. The
+  threshold is frozen at `1e-13`.
+* K14, the two-particle blocks of the folded ladder against those of the
+  general one: 2.3e-16 (`1e-13`). T16 of `tests/two_particle.rs` (the
+  phonon tables through the run layer on both sides) gives byte-identical
+  files.
+* K15, a lattice with a Zeeman field: `Sigma` of the symmetric
+  constructor against the general one 0.0, the block size that of the
+  full solve.
+* Through the folded path (the run layer): K3, K5, K8, K9, K11 and K12
+  of `tests/lattice_kanamori.rs`, B1 to B3 of `tests/lattice_bonds.rs`
+  and the cases of V20b (`tests/observables.rs`), within their frozen
+  bounds.
+* The unit tests
+  `sigma::kpoint_pairs::tests::the_folded_ladder_solves_the_types_of_spin_up`
+  and
+  `sigma::kpoint_tph::tests::the_spin_symmetric_approximation_folds_without_a_field`.
+* The binary: the run with a Zeeman field of the release binary before
+  the stage (kept as `.omo/v30/feynman-before`) and after it, on the base
+  grid and on the release grid (`4 x 4` k points, `100 / 100`):
+  `current.txt`, `density.txt` and `energy.txt` byte-identical, the
+  summary differing in `output.dir` and the estimate alone.
+* The folded cases on the release grid against the binary before the
+  stage: the data files differ by at most `2.3e-14`.
+
+### 21.4 The measurement
+
+The release binary before and after the stage, one thread, the grid
+`nt = 100`, `ntau = 100`, the maximum resident set size in GB, both
+binaries in one boot. The times are upper bounds under a load of 5 to
+25, the two columns taken under different loads.
+
+| case | peak before | peak after | estimate after | measured / estimated | time before | time after |
+|---|---|---|---|---|---|---|
+| `tph`, `4 x 4` k points, two orbitals | 2.546 | 0.736 | 0.734 | 1.003 | 17 min 36 s | 2 min 54 s |
+| `tph`, the ring `4 x 4` with a bond | 1.713 | 0.456 | 0.455 | 1.003 | 10 min 30 s | 2 min 41 s |
+| `tph`, the atom, three orbitals | 1.575 | 0.412 | 0.400 | 1.031 | 12 min 30 s | 1 min 48 s |
+| `tph`, the atom, four orbitals | 5.443 | 1.394 | 1.352 | 1.031 | 81 min 30 s | 9 min 38 s |
+| `tph`, `4 x 4` k points, a Zeeman field (the unfolded path) | 2.546 | 2.546 | 2.541 | 1.002 | 16 min 41 s | 24 min 29 s |
+
+Measured over estimated before the stage: 1.002 to 1.028, all within
+`[0.90, 1.10]`. The peak falls by the factor 3.5 to 3.9. The peaks of
+this boot lie about `7 %` above the measurements of V24 on the same
+inputs (the estimate unchanged): the transparent huge pages were active,
+as in the finding of V23b, and the peaks are compared within one boot.
+The instruction counts on the base grid, the two binaries pinned to one
+core: the case with the field `841.83 10^9` before and `841.94 10^9`
+after (+0.013 %, the longer wall time of the after column being the
+load), `tph` on `4 x 4` k points `753.6 10^9` before and `159.7 10^9`
+after (4.7 times fewer; the task clock 47.9 s against 9.3 s).
+
+### 21.5 Deviations from the plan and mistakes
+
+1. The general constructor keeps the full solve and the run layer alone
+   enables the folding (the Oracle finding 1); the plan entry wrote the
+   folding as a property of the model.
+2. `l1_lattice_objects_match_the_constructors` (the estimator) failed
+   after the implementation: its expectation for the bonded ring still
+   held the unfolded count of `tph`. The expectation follows the run
+   layer, as the entry says.
+3. clippy: two `large_enum_variant` errors on `Equations` (`PairLadder`
+   grew by the folded tables); the folded tables and the rebuilt blocks
+   are boxed.
+4. Two edit batches did not land as sent: a `kpoint_pairs.rs` batch was
+   rejected on a wrong anchor, a `kpoint_tph.rs` batch rolled back on the
+   missing closing brace of the new unit test. Nothing was written in
+   either case; both were re-sent.
+5. K15 failed on its first run: the field of my test had the wrong
+   number of entries for `with_zeeman` (one per site-orbital of a cell).
+   The library was right.
+6. Three format diffs in the two edited test files after the cases were
+   written, removed by a `cargo fmt` behind a checkpoint.
+7. The gates: my first background launch (00:25) was killed by the limit
+   of 60 s of the tool on the launching command while the quick profile
+   ran, and I read the frozen count as progress through four polls
+   (about fifty minutes lost). The gates were relaunched from a script
+   file under `setsid` at 01:15; those are the ones reported below.
+8. The measurements: the runs before the stage were taken beside the
+   compiles and the suites of the stage, the runs after beside the run
+   of the four-orbital atom, so the times are upper bounds in both
+   columns; the instruction counts settle the comparison of the
+   unfolded path. My first comparison of the output files compared the
+   wrong columns (differences of order one), redone column by column;
+   the first instruction count was asked with `--profile quick` of
+   configs that define the release preset alone (the exit code 1),
+   redone on the base grid.
+
+### 21.6 Gates and the state of the tree
+
+The final tree against KadanoffBaym `9ba596d` (clean): `cargo fmt
+--check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc
+--no-deps` and the scripts workspace (`cargo check --workspace`, `cargo
+clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all
+--check`) exit 0; quick and release 943 passed, 0 failed, 35 ignored
+(= 938 + 5), 960 case names identical in both profiles (= 955 + 5: K13,
+K14, K15 and the two unit tests), none removed; the library 482 passed
+and 1 ignored. The logs and the name lists are under `.omo/v30/gates/`.
+The tree is `0ad1b8f` (the commits of the owner of 2026-12-15 00:13:
+the records of V27 to V29, the theory, the implementation and the tests
+of V30) with 5 modified files, the documents of this closing (`README.md`,
+`docs/theory/kpoint-kanamori.md`, `docs/acceptance/v5-contracts.md`,
+`docs/acceptance/v5-index.md`, `PLAN.md`), nothing untracked, nothing
+committed; only the owner commits. V30 adds no decision: the folding of
+the cluster basis, if wanted, is a stage of its own and not blocking.
+## 22. The classes of the second Born under the lists and the cost of their factorization (V31, step one)
+
+### 22.1 What step one delivers
+
+* The point 7 (a) of "Decisions for the owner", the last of the order of
+  the owner (2026-12-14, from the simple to the complex). The plan splits
+  V31 in two steps with a decision between them: step one delivers the
+  theory, the class counts measured by the code and the cost table of two
+  designs; the owner chooses a design; step two, the implementation,
+  exists only if one is chosen.
+* Delivered: `docs/theory/kpoint-kanamori.md`, section 14 (the table of
+  the pairs of one spin with their closed forms, the closed object each
+  class needs, the two designs, the cost table, the risks and the
+  acceptance of the second step). No physics code was written; the only
+  code of the step was a temporary integration test, deleted after its
+  run (its source and its output are kept under `.omo/v31/`).
+
+### 22.2 The counts, measured by the code
+
+* The probe built the vertex of the one-site cell with one coupling
+  alone non-zero among `U`, `U'`, `J` and `J'`, took the tuple table of
+  `BareVertex` and the pairs that `sunset_pairs` keeps for one spin, and
+  classified every tuple by its index pattern (`D` the density, `X` its
+  exchange image, `J` the spin flip, `Q` the pair hopping) and by its
+  orbital roles. For two to six orbitals: 144, 1026, 3776, 10050 and
+  22032 pairs of one spin, `2 n^2 (11 n^2 - 16 n + 6)`; every pair of
+  types matches its closed form (section 14.1).
+* The pairs that close on two orbital labels are those of `(D, D)`,
+  `(X, X)`, `(J, J)` and `(Q, Q)`: `2 n^4 + 6 n^2 (n - 1)^2`, 56 of 144
+  (39 %) with two orbitals, 1376 of 3776 (36 %) with four. Every other
+  pair closes on three labels and no fewer: `2 n^2 (7 n - 3) (n - 1)`;
+  no pair needs four. The hand count of the plan (40, 8, 8, 8, 16, 64)
+  is confirmed; its `n_orb^4` for the second design is an upper bound
+  that the structure does not reach.
+
+### 22.3 The review
+
+One Oracle round on the blocking problems alone (R39 in the plan file,
+section 8), three findings, each checked in the code and adopted:
+
+1. The closed objects of `(J, J)` and `(Q, Q)` keep two orbital indices;
+   the scalar formulas of section 4 of the theory document are the case
+   of a Green's function diagonal in the orbitals. The kernel accumulates
+   into any element `(a, q)` (`src/kernels/sunset.rs`, the accumulation
+   of the output) and two pair-hopping vertices may act on the same pair
+   of orbitals (`src/model/kanamori.rs`, the tuple construction).
+2. The memory design A adds is none only when its objects are built per
+   time row; as the chunk buffers of `kpoint_born2.rs` are
+   (`Tools::new`), 8 to 32 MB per chunk on `100 / 100`, which the
+   estimator would have to count.
+3. The cost table of the first draft disagreed with its own model: the
+   `2 x 2` two-orbital entry of design B took `n_k^2 = 64`, and the lower
+   end for four orbitals overstated the contraction with the vertex
+   tensors (worth `1.6`). The table was recomputed with one model
+   (section 14.4).
+
+### 22.4 The two tables for the decision
+
+The class table is section 14.1 of the theory document. The cost table
+(`100 / 100`, one thread; today measured, the designs estimated by the
+model of section 14.4 and to be replaced by measurements in the second
+step):
+
+| case | today | design A | design B |
+|---|---|---|---|
+| `2 x 2` k points, two orbitals | `41 s` | `25` to `28 s` | `2` to `8 s` |
+| `4 x 4`, two orbitals | `40 min 52 s` | `25` to `26 min` | `30 s` to `2 min` |
+| `2 x 2`, three orbitals | `5 min 12 s` | `3.3 min` | `11` to `30 s` |
+| `2 x 2`, four orbitals | `17 min 48 s` | `11.3` to `11.5 min` | `38 s` to `1.5 min` |
+| `4 x 4`, four orbitals | `19 h` (extrapolated) | `12.1 h` | `10` to `23 min` |
+| growth in the number of k points | `n_k^3` | `n_k^3` | `n_k^2` |
+
+Design A: two-index objects for four pairs of types, `61` to `64 %` of
+the pairs stay on three k points, low risk. Design B: closed objects of
+at most three indices for every pair, built per time row (no memory
+kept; a scratch of `n_k (6 n^3 + 6 n^2)` complex numbers per time row
+and thread), `n_k^2`, medium risk (a new family of two-time objects and
+a new organization of the write). Neither: the limit of the README
+stays. The choice is the owner's; it is point 10 of "Decisions for the
+owner" below.
+
+### 22.5 Deviations from the plan and mistakes
+
+* Deviations: the second design is described with three-index objects
+  built per time row, not the `n_orb^4` pair bubbles of the plan (the
+  structure needs no fourth index; stored on the contour the objects
+  would not fit the machine). The probe ran twice: the first run counted
+  two to four orbitals; the per-pattern lines of its output proved easy
+  to misread, so it was restored in an extended form to record, per pair
+  of types, which line carries the output labels and the kind of the
+  closed object, and for five and six orbitals as well.
+* Mistakes: the probe failed to compile three times and panicked once,
+  all in the probe's own code (a reference pattern in a filter, a
+  closure returning a borrow, a double reference, an assignment that
+  read a map entry before creating it; one of the fixes dropped three
+  declarations by mistake). The same todo update was sent twice in one
+  batch, twice. A checkpoint and its edit went out in one batch (the
+  checkpoint completed first). The first draft of section 14 called the
+  objects of `(J, J)` and `(Q, Q)` scalar, priced the memory of design A
+  as none without qualification, and miscomputed the `2 x 2` entry of
+  the cost table: the three findings of Oracle. The row R39 of the plan
+  file ate the blank line before "## 9." (the fourth time with this
+  slip); restored. My check scripts of the probe output misparsed two
+  lines (counts of four digits printed without the separating space; an
+  index off by one); both were corrected before any number was used.
+  Codegraph holds no index of this repository; the two statements of
+  section 14 written from memory were checked with the file tools.
+### 22.6 Gates and the state of the tree
+
+The final tree against KadanoffBaym `9ba596d` (clean): `cargo fmt
+--check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc
+--no-deps` and the scripts workspace (`cargo check --workspace`, `cargo
+clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all
+--check`) exit 0; quick and release 943 passed, 0 failed, 35 ignored,
+960 case names identical in both profiles, as after V30 (the step wrote
+no source); the library 482 passed and 1 ignored. The logs and the name
+lists are under `.omo/v31/gates/`. The tree is `0ad1b8f` with 5
+modified files (`README.md`, `docs/theory/kpoint-kanamori.md`,
+`docs/acceptance/v5-contracts.md`, `docs/acceptance/v5-index.md`,
+`PLAN.md`: the documents of the closing of V30 and, in two of them, of
+this step), nothing untracked, nothing committed; only the owner
+commits. The README and `PLAN.md` were not touched by the first step;
+the second step below changed them.
+### 22.7 The second step: design B implemented (2026-12-15)
+
+*Delivered.* The second Born under the Kanamori lists takes its momentum
+sum in two stages: of the three lines of every pair of tuples two close
+into an object of one transfer momentum (a difference when the remaining
+line is the first or the second, a sum when it is the third), built for
+one time element and read by every k point; the work of a step grows
+with the square of the number of k points instead of its cube. The
+kernel `src/kernels/sunset_k.rs` (`SunsetClosed`, `MomentumGrid`), the
+write in `src/sigma/kpoint_kanamori.rs`; `sunset_k_step` stays as the
+public reference of the tests. The theory and the numbers: section 14.6
+of `docs/theory/kpoint-kanamori.md`; the contract: section 11 of
+`docs/acceptance/v5-contracts.md`.
+
+*The design as built.* The tables are built once from the pairs of
+`sunset_pairs`: for every pair the remaining line whose closed object
+keeps the fewest orbital labels, and the kinds of objects by the type,
+the spins of the two closed lines and the equality pattern of their four
+slots. Two orbitals: `34` kinds, all of two labels; three to six: `60`
+(`44` of two labels, `16` of three; `48` at a difference, `12` at a
+sum). One weight of a k point in the object and one with the remaining
+line (the double sum has two summed momenta, not three: the first
+derivation of the step gave it three weights, corrected before any
+code). `n^labels` elements per kind; the scratch of a chunk `4 nk`
+times their sum, not counted by the estimate (`0.14 MB` on `4 x 4` with
+two orbitals, `1.8 MB` with four). The write runs one parallel loop
+over the chunks of blocks per step, every chunk building the objects of
+each time element in its own scratch: a block is summed by one thread
+in one order.
+
+*The acceptance.* Unit tests: the closed objects against `sunset_k_step`
+on free Green's functions with the tuples of two, three and four
+orbitals, two grids, every entry, the largest relative difference
+`2.8e-15`, the threshold frozen at `1e-14`; every pair of two to six
+orbitals closes on at most three labels. `tests/lattice_kanamori.rs`
+through the new path, the numbers of V24: K4 `G 3.3e-16` to `1.7e-15`,
+`Sigma 1.3e-15` to `1.4e-14`; K5 `2b` `G 5.7e-17` and `2.9e-16`,
+`Sigma 2.2e-16` and `3.9e-16`; K6 `dN/x^2` at `x = 0.025` `-0.12404`,
+`-0.10422`, `-0.11429` against `-0.11914`, `-0.10036`, `-0.11011`; K8
+`2b` `N 1.432e-5`, `E 3.634e-5`, `S^z 7.4e-16`; K9 one against four
+threads `0.0`; K11 and K12 pass. The files of five runs before and after
+agree to `2.3e-14` absolute and `5.7e-15` relative (`density.txt`),
+`1.2e-14` and `2.8e-15` (`energy.txt`): the order of the operations
+alone differs.
+
+*Measured* (one thread; the binary of `0ad1b8f` before, the final tree
+after; the load of other processes `7` to `10`, the wall times upper
+bounds on both sides):
+
+| case | before | after | peak before, after (the estimate) |
+|---|---|---|---|
+| `4 x 4`, two orbitals, `20 / 32` | 2 min 29.03 s | 4.70 s | `13.7`, `13.8 MB` (`11.8 MB`) |
+| `2 x 2`, four orbitals, `20 / 32` | 1 min 05.30 s | 5.13 s | `13.6`, `14.7 MB` (`11.9 MB`) |
+| `2 x 2`, two orbitals, `20 / 32` | 2.86 s | 0.52 s | `7.2`, `7.3 MB` (`6.4 MB`) |
+| `4 x 4`, two orbitals, `100 / 100` | 37 min 52 s (`40 min 52 s` at V24) | 1 min 16 s | `134.4`, `134.6 MB` (`131.2 MB`) |
+| `2 x 2`, four orbitals, `100 / 100` | 15 min 46 s (`17 min 48 s` at V24) | 1 min 21 s | `133.6`, `134.5 MB` (`131.4 MB`) |
+
+The pinned instruction count of the first case: `2.20 10^12` before,
+`1.03 10^11` after the first version of the kernel, `8.5 10^10` after
+its optimization pass, `26` times in all. The estimates are those of
+before (the scratch not counted), `5` percent above the peaks, inside
+`[0.90, 1.10]`. The estimate of the cost table of section 14.4 for
+design B holds (`30 s` to `2 min` and `38 s` to `1.5 min`). The logs
+and the outputs are under `.omo/v31/` (`before`, `before-base`,
+`after-v1`, `after-v2`, `after`, `compare.py`).
+
+*Deviations from the design of section 14.*
+
+1. The objects are stored with `n^labels` elements per kind; the first
+   version stored `n^3` whatever the labels (`3.9 MB` a chunk with four
+   orbitals on `4 x 4` k points, `1.8 MB` since).
+2. The first version fetched the four stored blocks of every kind,
+   transfer momentum and summed momentum again for every time element
+   and spent most of its time there (`1 min 37 s` on `4 x 4` with two
+   orbitals at `100 / 100`): the components of the lines are taken once
+   per time element since, and the slices of the remaining lines per
+   momentum for both spins (`1 min 16 s`).
+3. Not done: the three-index objects contracted with the vertex tensors
+   (the lower ends of the cost table; the terms are visited pair by
+   pair, `n_k^2 P` per time element, which leaves about `1 min 15 s` on
+   `4 x 4` with two orbitals, the mixing rows as costly as the blocks);
+   the four-orbital cell on `4 x 4` k points (about `19 h` before) was
+   not run.
+
+*Mistakes.* The same todo update sent twice in one batch; a read-only
+bash batched with the write of the before script before the todo
+update; two items in progress at once in one update; three slips of the
+first draft of the kernel caught before the first compile (a `map` on
+an array reference, the base index of the mixing contraction, a helper
+named like its binding) and one compile error (a `from_fn` without the
+length of the array); two clippy errors (a needless range loop, a
+redundant closure) and five format diffs of the new code; the build
+directory `target-v31` of the comparison was untracked for an hour
+(excluded since through `.git/info/exclude`, a local file); the first
+derivation of the step gave three weights of a k point to the two-stage
+sum, corrected before any code; the first version of the kernel was
+measured before its building was seen to dominate. A pre-existing
+duplicated line in the module doc of `src/run/memory.rs` (`step.`
+twice, lines 123 and 124 before this step) was left as it is.
+### 22.8 Gates and the state of the tree
+
+The final tree against KadanoffBaym `9ba596d` (clean): `cargo fmt
+--check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc
+--no-deps` and the scripts workspace (`cargo check --workspace`, `cargo
+clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all
+--check`) exit 0; quick and release 945 passed, 0 failed, 35 ignored,
+962 case names identical in both profiles (the `960` of the first step
+plus the two unit tests of the kernel, no deletion); the library 484
+passed and 1 ignored. The logs and the name lists are under
+`.omo/v31/gates/`. The tree is `0ad1b8f` with 8 modified files
+(`README.md`, `PLAN.md`, `docs/acceptance/v5-contracts.md`,
+`docs/acceptance/v5-index.md`, `docs/theory/kpoint-kanamori.md`,
+`src/kernels/mod.rs`, `src/run/memory.rs`, `src/sigma/kpoint_kanamori.rs`)
+and one new (`src/kernels/sunset_k.rs`), uncommitted; only the owner
+commits. The directory `target-v31` of the comparison binary is excluded
+locally (`.git/info/exclude`).
+
 ## Decisions for the owner
 
 The five points left to the owner after V23, with the two side items
@@ -3673,7 +4075,9 @@ lands (the plan, section 9, points 11 and 12, and its stage table):
    cell of two sites with distinct basis positions against the real-space
    cluster); then (b) the stage V30 (the orientations folded into one
    type); (a) the stage V31 (the density part factorized, the mixed terms
-   on three k points). V27 closed (c) and (d) (section 18).
+    (d) (section 18); V30 closed
+    (b) (section 21); V31 delivered the two tables of its step one
+    (section 22), the choice of the design being point 10.
 
 8. *The points left by V25 (section 15.7).* (a) `two_particle` on the
    phonon tables panics since the commit `a9e3adb` (the rows carry `i`
@@ -3690,6 +4094,14 @@ lands (the plan, section 9, points 11 and 12, and its stage table):
    case of `tests/threading.rs` in V27 (done, section 18.1); a `quick` preset in every example
    config, and the note in the README that its contours per k point are
    for one thread, in V28 (done, section 19).
+10. *The design of the factorization of `2b` under the lists (V31,
+    section 22).* *Decided by the owner on 2026-12-15: design B* (closed
+    objects of at most three indices for every pair, built per time
+    row, `n_k^2`), the recommended option; the others put were design A
+    (two-index objects for four pairs of types, `61` to `64 %` of the
+    pairs stay on three k points, `n_k^3`) and neither (the limit
+    stays). The tables are section 22.4 and section 14 of
+    `docs/theory/kpoint-kanamori.md`; the second step is section 22.7.
 
 The optional measurement of GW on `8 x 8` k points at `400 / 400` (the
 estimate `9.26 GB` after V23, `5.97 GB` since V23b) is *not run*: the

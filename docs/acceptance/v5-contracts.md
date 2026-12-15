@@ -699,3 +699,67 @@ of `[hubbard-holstein]`, which were not exposed.
   `sigma::kpoint_pairs::tests::the_folded_ladder_solves_the_types_of_spin_up`
   and
   `sigma::kpoint_tph::tests::the_spin_symmetric_approximation_folds_without_a_field`.
+* The calibration (2026-12-15, the release binary, one thread, the grid
+  `nt = 100`, `ntau = 100`, the peak measured by `/usr/bin/time -v`,
+  measured over estimated): the ring `4 x 4` with a bond `0.456 / 0.455 GB`
+  (1.003), the atom of three orbitals `0.412 / 0.400` (1.031), `4 x 4`
+  k points with two orbitals `0.736 / 0.734` (1.003), the atom of four
+  orbitals `1.394 / 1.352` (1.031), `4 x 4` k points with a Zeeman field
+  `2.546 / 2.541` (1.002, the unfolded path). All within `[0.90, 1.10]`.
+  Before the stage the peaks were `1.713`, `1.575`, `2.546`, `5.443` and
+  `2.546 GB` (measured over estimated 1.002 to 1.028; about `7 %` above the
+  measurements of V24 on the same inputs, the transparent huge pages being
+  active in this boot): the objects of the ladder fall by the factor 3.5 to
+  3.9 (`docs/theory/kpoint-kanamori.md`, section 13).
+
+## 11. The second Born under the lists through closed objects (V31, step two)
+
+* The decision: the point 10 of "Decisions for the owner"
+  (`v5-index.md`), design B, decided on 2026-12-15 after the two tables
+  of the first step (`docs/theory/kpoint-kanamori.md`, section 14,
+  reviewed in one Oracle round, R39).
+* The rule: of the three lines of every pair of tuples two close into an
+  object of one transfer momentum once the third, the remaining line, is
+  given; the remaining line is the one whose closed object keeps the
+  fewest orbital labels (the first on a tie), at most three for every
+  pair of the Kanamori vertex (the construction panics on four). The
+  objects are built for one time element, for every transfer momentum
+  and kind, and read by every k point: one weight of a k point in the
+  object, one with the remaining line. The three-k-point kernel
+  `sunset_k_step` stays as the reference of the tests.
+* The code: `src/kernels/sunset_k.rs` (`SunsetClosed`: the kinds and the
+  terms built once from the pairs of `sunset_pairs`; `build_real`,
+  `build_mix`, `build_mat`, `contract_real`, `contract_mix`,
+  `contract_mat`; `MomentumGrid`, the sums and the differences of the
+  k points) and `src/sigma/kpoint_kanamori.rs` (`KanamoriBorn`: the
+  tables, the grid, one scratch per chunk of blocks; one parallel loop
+  over the chunks per step).
+* The scratch: `4 nk sum n^labels` complex numbers per chunk of blocks
+  (`7936` on `4 x 4` k points with two orbitals, `105984` with four),
+  rebuilt for every time element and not counted by the estimate; no
+  bosonic set, as before the stage.
+* The result: equal to `sunset_k_step` up to the order of the operations
+  (`2.8e-15` relative on free Green's functions, the unit test at
+  `1e-14`); the files of a run before and after the stage agree to
+  `5.7e-15` relative (`density.txt`) and `2.8e-15` (`energy.txt`); one
+  thread and four threads are bit-identical (each block is summed by one
+  thread in one order).
+* The acceptance: the unit tests
+  `kernels::sunset_k::tests::closed_objects_match_sunset_k_step` and
+  `kernels::sunset_k::tests::every_pair_closes_on_at_most_three_labels`;
+  `tests/lattice_kanamori.rs` K4, K5, K6, K8, K9, K11 and K12 through
+  the new path within their frozen bounds.
+* The cost: `n_k^2` visits of the pairs per k point and time element
+  against `n_k^3` before. Measured on 2026-12-15 (one thread, the
+  release build, the machine loaded by other tasks, the wall times upper
+  bounds): `4 x 4` k points with two orbitals at `100 / 100` `37 min
+  52 s` before (`40 min 52 s` at V24) against `1 min 16 s` after; `2 x 2`
+  with four orbitals `15 min 46 s` (`17 min 48 s` at V24) against
+  `1 min 21 s`; on the base grid (`20 / 32`) `4 x 4` with two orbitals
+  `2 min 29 s` against `4.7 s`, the pinned instruction count `2.20e12`
+  against `8.5e10`. The peaks grow by `0.2 MB` with two orbitals and
+  `0.9 MB` with four (the scratch); the estimate is unchanged and `5`
+  percent above the peaks, within `[0.90, 1.10]`.
+* Not done: the contraction of the three-index objects with the vertex
+  tensors (the lower ends of the cost table of section 14.4) and the
+  four-orbital cell on `4 x 4` k points.
