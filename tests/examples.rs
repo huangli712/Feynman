@@ -61,7 +61,7 @@ const OBSERVABLES: [&str; 3] = [
 
 /// The files of the spectroscopic observables of `[observables]`: their
 /// lengths are those of the observables, not `nt + 1`.
-const SPECTRA: [&str; 3] = ["ldos.txt", "dos.txt", "quasiparticle.txt"];
+const SPECTRA: [&str; 3] = ["ldos.txt", "dos_t.txt", "quasiparticle.txt"];
 
 /// The files of the time-resolved spectral function of `[observables]`:
 /// its length is that of the observable, not `nt + 1`.

@@ -207,14 +207,14 @@ fn s1_2_observable_errors_report_path_and_line() {
             "observables.list.0 (line 13): not defined for the lattice table",
         ),
         (
-            format!("{RING}[observables]\nlist = [\"dos\"]\n"),
-            "observables.dos: missing required table",
+            format!("{RING}[observables]\nlist = [\"dos_t\"]\n"),
+            "observables.dos_t: missing required table",
         ),
         (
             format!(
-                "{RING}[observables]\nlist = [\"dos\"]\n[observables.dos]\nt = [30]\nwindow = 4\nnfft = 16\n"
+                "{RING}[observables]\nlist = [\"dos_t\"]\n[observables.dos_t]\nt = [30]\nwindow = 4\nnfft = 16\n"
             ),
-            "observables.dos.t.0 (line 15): expected an integer in 4..=16, found 30",
+            "observables.dos_t.t.0 (line 15): expected an integer in 4..=16, found 30",
         ),
     ];
     for (text, expected) in cases {
@@ -235,9 +235,9 @@ const SINGLE: &str = "[lattice]\nnk = [1]\nhopping = [{ oi = 0, oj = 0, r = [1],
 /// The observables of the run with a failed probe step: the spin
 /// densities, then the FDT of the single pole (not identifiable), then the
 /// density of states.
-const FAILING: &str = "[observables]\nlist = [\"spin_density\", \"fdt_temperature\", \"dos\"]\n\
+const FAILING: &str = "[observables]\nlist = [\"spin_density\", \"fdt_temperature\", \"dos_t\"]\n\
                        [observables.fdt_temperature]\nt = [10]\nwindow = 4\nnfft = 64\n\
-                       [observables.dos]\nt = [10]\nwindow = 4\nnfft = 64\n";
+                       [observables.dos_t]\nt = [10]\nwindow = 4\nnfft = 64\n";
 
 /// Case S1-3 (revised on 2026-12-07 with V2d of the v4 plan): a probe
 /// step of the FDT without a solution, the FDT of a single pole, does
@@ -262,7 +262,7 @@ fn s1_3_failed_probe_step_does_not_fail_the_run() {
     assert!(dir.join("spin_density.txt").is_file());
     assert!(dir.join("fdt_peaks.txt").is_file());
     assert!(!dir.join("fdt.txt").exists());
-    assert!(dir.join("dos.txt").is_file());
+    assert!(dir.join("dos_t.txt").is_file());
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -347,7 +347,7 @@ fn s1_5_binary_summary_and_exit_code() {
     );
     assert!(report.contains("run.fdt_failed = 10\n"), "{report}");
     assert!(!report.contains("run.file = fdt.txt\n"), "{report}");
-    assert!(report.contains("run.file = dos.txt\n"), "{report}");
+    assert!(report.contains("run.file = dos_t.txt\n"), "{report}");
     let _ = fs::remove_dir_all("out");
     let _ = fs::remove_file(&path);
     let _ = fs::remove_file(&path_run);
@@ -532,9 +532,9 @@ fn config_model(text: &str, dir: &Path, model: Model, preset: Preset) -> Result<
 const SPECTRUM_RING: &str = "[lattice]\nnk = [2]\nhopping = [{ oi = 0, oj = 0, r = [1], t = -1.0 }]\n\
                             mu = 0.5\n[solver]\nnt = 100\nntau = 128\ntmax = 5.0\nbeta = 5.0\n\
                             order = 4\nthreads = 2\n[observables]\n\
-                            list = [\"ldos\", \"dos\", \"quasiparticle\"]\n\
+                            list = [\"ldos\", \"dos_t\", \"quasiparticle\"]\n\
                             [observables.ldos]\nt = [50]\nwindow = 40\nnfft = 256\n\
-                            [observables.dos]\nt = [50]\nwindow = 40\nnfft = 256\n\
+                            [observables.dos_t]\nt = [50]\nwindow = 40\nnfft = 256\n\
                             [observables.quasiparticle]\nt = [50]\nwindow = 40\nnfft = 256\n";
 
 /// The Hubbard dimer `t = 2` without interaction at `mu = 0` on the
@@ -549,7 +549,7 @@ const DIMER: &str = "[cluster]\nsites = 2\norbitals = 1\nonsite = [0.0, 0.0]\n\
 const DOMEGA: f64 = PI / (256.0 * 0.05);
 
 /// The spectroscopic files of the ring.
-const SPECTRA: [&str; 3] = ["ldos.txt", "dos.txt", "quasiparticle.txt"];
+const SPECTRA: [&str; 3] = ["ldos.txt", "dos_t.txt", "quasiparticle.txt"];
 
 /// The free ring on the spectrum grid, run into `dir`.
 fn spectrum_ring(dir: &Path) {
@@ -574,27 +574,32 @@ fn peak_near(rows: &[Vec<f64>], column: usize, target: f64) -> f64 {
 /// Compares the files `names` of `dir` with their golden standards.
 fn assert_golden(dir: &Path, names: &[&str]) {
     for name in names {
-        let golden = golden_of(name);
-        let expected = read_table(&golden);
-        let rows = read_table(&dir.join(name));
-        assert_eq!(rows.len(), expected.len(), "{}", golden.display());
-        let mut worst = 0.0f64;
-        for (x, y) in rows.iter().zip(&expected) {
-            assert_eq!(x.len(), y.len());
-            for (a, b) in x.iter().zip(y) {
-                worst = worst.max((a - b).abs());
-            }
-        }
-        eprintln!(
-            "golden standard {}: reproduced to {worst:.3e}",
-            golden.display()
-        );
-        assert!(worst <= 1e-12, "{}: {worst:.3e}", golden.display());
+        assert_golden_file(&dir.join(name), &golden_of(name));
     }
 }
 
+/// Compares the file `file` with the golden standard `golden` within
+/// `1e-12`.
+fn assert_golden_file(file: &Path, golden: &Path) {
+    let expected = read_table(golden);
+    let rows = read_table(file);
+    assert_eq!(rows.len(), expected.len(), "{}", golden.display());
+    let mut worst = 0.0f64;
+    for (x, y) in rows.iter().zip(&expected) {
+        assert_eq!(x.len(), y.len());
+        for (a, b) in x.iter().zip(y) {
+            worst = worst.max((a - b).abs());
+        }
+    }
+    eprintln!(
+        "golden standard {}: reproduced to {worst:.3e}",
+        golden.display()
+    );
+    assert!(worst <= 1e-12, "{}: {worst:.3e}", golden.display());
+}
+
 /// Case S3-1: the local spectrum of the free ring integrates to the spin
-/// sum per orbital (2) on the full grid, equals `dos.txt` for the single
+/// sum per orbital (2) on the full grid, equals `dos_t.txt` for the single
 /// orbital to rounding, and its first moment is the spin-summed k average of the band
 /// energies `eps_k - mu` (the window leaves a small error, measured).
 #[test]
@@ -602,7 +607,7 @@ fn s3_1_sum_rule_and_first_moment() {
     let dir = scratch("spectra");
     spectrum_ring(&dir);
     let ldos = read_table(&dir.join("ldos.txt"));
-    let dos = read_table(&dir.join("dos.txt"));
+    let dos = read_table(&dir.join("dos_t.txt"));
     assert_eq!(ldos.len(), 256);
     assert_eq!(dos.len(), 256);
     // the single orbital: the local spectrum is the density of states
@@ -687,12 +692,19 @@ fn write_golden_spectra_ring() {
 }
 
 /// Case S3-4: the golden standards of the spectroscopic observables of
-/// the ring are reproduced.
+/// the ring are reproduced. The trace (`dos_t.txt` since V34 of the v5
+/// plan) keeps its standard under the name of the v2 contract,
+/// `v2-dos-ring.txt`: the rule of `golden_of` names the standard of
+/// another run (`tests/tr_arpes.rs`).
 #[test]
 fn s3_4_spectra_golden_standards() {
     let dir = scratch("golden-spectra-check");
     spectrum_ring(&dir);
-    assert_golden(&dir, &SPECTRA);
+    assert_golden(&dir, &["ldos.txt", "quasiparticle.txt"]);
+    assert_golden_file(
+        &dir.join("dos_t.txt"),
+        &Path::new(GOLDEN_DIR).join("v2-dos-ring.txt"),
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -1778,9 +1790,9 @@ fn run_into(model: Model, text: &str, name: &str, threads: usize) -> PathBuf {
 fn n4_thread_equivalence_over_every_file() {
     let solver = "[solver]\nnt = 20\nntau = 24\ntmax = 1.0\nbeta = 5.0\norder = 2\n";
     let observables = "[observables]\nlist = [\"spin_density\", \"double_occupancy\", \
-                       \"double_occupancy_total\", \"ldos\", \"dos\"]\n\
+                       \"double_occupancy_total\", \"ldos\", \"dos_t\"]\n\
                        [observables.ldos]\nt = [10]\nwindow = 4\nnfft = 64\n\
-                       [observables.dos]\nt = [10]\nwindow = 4\nnfft = 64\n";
+                       [observables.dos_t]\nt = [10]\nwindow = 4\nnfft = 64\n";
     let lattice = format!(
         "[lattice]\nnk = [2, 2]\n\
          hopping = [{{ oi = 0, oj = 0, r = [1, 0], t = -1.0 }}]\nu = [1.0]\nmu = 0.5\n\
@@ -2374,7 +2386,7 @@ fn w4e_4_hubbard_holstein_and_kanamori() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Case S3-5 (V6a and V6c of the v4 plan): `ldos.txt`, `dos.txt` and
+/// Case S3-5 (V6a and V6c of the v4 plan): `ldos.txt`, `dos_t.txt` and
 /// `quasiparticle.txt` carry one block of rows per probe step, the
 /// column `t` first, and the rows of the first step are those of the
 /// single-step run; the dimer does the same for its quasiparticle rows.
@@ -2396,9 +2408,9 @@ fn s3_5_several_probe_steps_and_windows() {
             )
         };
         let observables = format!(
-            "[observables]\nlist = [\"ldos\", \"dos\", \"quasiparticle\"]\n{}{}{}",
+            "[observables]\nlist = [\"ldos\", \"dos_t\", \"quasiparticle\"]\n{}{}{}",
             table("ldos"),
-            table("dos"),
+            table("dos_t"),
             table("quasiparticle")
         );
         let config = config(&format!("{base}{observables}"), &dir, Preset::Default).unwrap();
@@ -2411,7 +2423,7 @@ fn s3_5_several_probe_steps_and_windows() {
             "{report}"
         );
         let ldos = read_table(&dir.join("ldos.txt"));
-        let dos = read_table(&dir.join("dos.txt"));
+        let dos = read_table(&dir.join("dos_t.txt"));
         let qp = read_table(&dir.join("quasiparticle.txt"));
         assert_eq!((ldos.len(), dos.len(), qp.len()), (512, 512, 8), "{shape}");
         assert_eq!(

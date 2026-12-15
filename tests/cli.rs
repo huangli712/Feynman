@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::process::Output;
 
 use std::path::Path;
-use std::process::{Command, id};
+use std::process::{Command, Stdio, id};
 
 use kadanoffbaym::io::fmt_g17;
 
@@ -32,6 +32,9 @@ const EXIT_USAGE: i32 = 2;
 
 /// Exit code of a failed run.
 const EXIT_RUN: i32 = 3;
+
+/// Exit code of an output that cannot be written.
+const EXIT_OUTPUT: i32 = 4;
 
 const MODELS: [&str; 5] = [
     "cluster",
@@ -3065,4 +3068,40 @@ fn run_drift_sz_line() {
             "case {n}: run.drift_sz {value:.3e}"
         );
     }
+}
+
+/// V34 of the v5 plan: a standard output that is closed early (`| head
+/// -1`) ends the program with the exit code 4 and one line on stderr,
+/// not with a panic. The reading end is closed as soon as the child
+/// runs; an attempt whose summary was written before that ends with 0,
+/// so the case repeats the attempt until a write fails (twenty times at
+/// most) and accepts no other outcome.
+#[test]
+fn closed_stdout_is_exit_4_and_not_a_panic() {
+    let input = config("cluster.toml");
+    let mut met = false;
+    for _ in 0..20 {
+        let mut child = Command::new(BIN)
+            .args(["--dry-run", "cluster", &input])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // the reader of the summary goes away
+        drop(child.stdout.take());
+        let out = child.wait_with_output().unwrap();
+        let err = stderr(&out);
+        assert!(!err.contains("panicked"), "{err}");
+        match exit_code(&out) {
+            EXIT_OUTPUT => {
+                assert_eq!(err.lines().count(), 1, "{err}");
+                assert!(err.contains("could not write to stdout"), "{err}");
+                met = true;
+                break;
+            }
+            0 => {}
+            other => panic!("exit code {other}: {err}"),
+        }
+    }
+    assert!(met, "the closed pipe was not met in twenty attempts");
 }
