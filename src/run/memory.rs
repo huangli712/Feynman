@@ -78,7 +78,7 @@
 //! | | `toa` | 4 bosons of the basis of `tpp` and 4 of that of `tph-full`, 1 set |
 //! | | `flex` | one ladder of each of those two bases, 1 set |
 //! | `lattice` | `hf` | none |
-//! | `lattice` | `2b` | 2 bosons `n` per chunk of k points (the polarization, V23b) and the lines of its step per k point and spin; 2 bosons and their lines more with `V` bonds (the screened interaction); 1 set for a basis of several positions; under the Kanamori lists (V24) that set alone, the tuple contraction keeping no bosonic set |
+//! | `lattice` | `2b` | 2 bosons `n` per chunk of k points (the polarization, V23b) and the lines of its step per k point and spin; 2 bosons and their lines more with `V` bonds (the screened interaction); 1 set for a basis of several positions; under the Kanamori lists (V24) that set alone, the second Born keeping no bosonic set (its closed objects a scratch of a chunk since V31, not counted) |
 //! | | `gw` | 3 bosons `2n` per k point; 3 bosons `n` per chunk of k points (the polarization and the screened interaction, V23b) and the lines of the step records of the latter per `(q, spin)`; 1 set for a basis of several positions |
 //! | | `tpp`, `tph` | 6 bosons `n`, one ladder per spin; 2 bosons `n` per chunk of `(q, spin)` blocks (the bubble and the screened ladder, V23b) and the lines of the step records of the latter per `(q, spin)`; with `V` bonds or the Kanamori lists (V24) 3 bosons of the pair basis, 2 per chunk of k points and the lines of its step records per k point; 1 set for a basis of several positions |
 //! | | `flex` | the objects of `2b`, `gw`, `tpp` and `tph`, 2 more sets |
@@ -122,6 +122,16 @@
 //! second Born are those of one step alone: every evaluation handles one
 //! step.
 //! step.
+//!
+//! Since V31 of the v5 plan the second Born under the Kanamori lists
+//! takes its momentum sum in two stages through closed objects
+//! (`kernels::SunsetClosed`, `docs/theory/kpoint-kanamori.md`, section
+//! 14): the objects of one time element live in a scratch of
+//! `4 nk sum n^labels` complex numbers per chunk of blocks, rebuilt for
+//! every time element and not counted (`34` kinds of two labels with two
+//! orbitals, `60` kinds with three or more: `0.14 MB` on `4 x 4` k
+//! points with two orbitals and `28 MB` on `16 x 16` with four, per
+//! chunk).
 //!
 //! Since V27 of the v5 plan a run whose list of observables asks for a
 //! two-particle table (`two_particle` or `equal_time`) keeps what
@@ -569,8 +579,9 @@ fn lattice_objects(name: &str, lattice: &Lattice, grid: Grid, solver: &Solver) -
         "hf" => {}
         "2b" => {
             if lattice.has_kanamori() {
-                // the tuple contraction on three k points keeps no bosonic
-                // set (V24 of the v5 plan)
+                // the second Born under the lists keeps no bosonic set
+                // (V24 of the v5 plan); its closed objects are a scratch
+                // per chunk of blocks (V31), not counted
                 cell(&mut stage);
             } else {
                 born(&mut stage);
