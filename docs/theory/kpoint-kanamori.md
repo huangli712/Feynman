@@ -1243,8 +1243,483 @@ on `4 x 4` with two orbitals, `38 s` to `1.5 min` on `2 x 2` with four).
 *Not done.* The three-index objects are not contracted with the vertex
 tensors, the lower ends of section 14.4: the terms are visited pair by
 pair, `n_k^2 P` per time element, which leaves `1 min 16 s` on `4 x 4`
-with two orbitals. The four-orbital cell on `4 x 4` k points (about
-`19 h` before) was not run.
+with two orbitals; section 15.1 prices that contraction. The four-orbital
+cell on `4 x 4` k points was run on 2026-12-15 with the binary of
+`84f9ac0`, one thread and `--diagnostics`: `19 min 27 s` (the Matsubara
+stage `30.8 s`, the start-up block `49.9 s`, the propagation `1086 s`),
+the peak `535 MB` against the estimate `511 MB` of the run itself (the
+`516 MB` first noted was its dry run at `18` threads), the base grid `1 min
+13.5 s` (`.omo/v32/measure-4orb/`), inside the `10` to `23 min` that
+section 14.4 estimated for design B.
 
 *Status*: step two closed on 2026-12-15 (`docs/acceptance/v5-index.md`,
 section 22.7).
+
+## 15. The contraction of the vertex tensors and the k-point sums through transforms (V32)
+
+*Stage*: V32 of `.omo/plans/feynman-v5-robustness-and-fills.md`: the
+numbers, the decision and the implementation. On 2026-12-15 the owner
+asked for the first of the two things section 14.6 left open, the
+contraction of the three-index objects with the vertex tensors (the
+lower ends of section 14.4), and for the second, the measurement of the
+four-orbital cell on `4 x 4` k points, which section 14.6 records. This
+section prices that contraction from the code's tuple table (15.1), says
+where the time of the second step goes (15.2), and prices a third lever
+that the second step did not use: the sums over the k points are cyclic
+correlations, and a correlation through a transform costs `n_k log n_k`
+against `n_k^2` products (15.3 and 15.4). The owner chose that third
+lever, route F, on 2026-12-15 (15.6); 15.7 records its implementation,
+its acceptance and its measurements. The numbers of 15.1 to 15.4 come
+from a scratch probe and a scratch benchmark outside the repository;
+their sources and logs are kept under `.omo/v32/` (`probe.rs`,
+`probe.log`, `fftbench.rs`).
+
+### 15.1 What the contraction of the vertex tensors gives
+
+A term of `SunsetClosed` adds `v_1 v_2 L[row, col] O[slots]` to one
+element `(a, g)` of a block: `v_1` and `v_2` the values of the two tuples
+at the two time arguments, `L` an element of the remaining line, `O` an
+element of the closed object. A vertex tensor can be contracted into the
+closed object along a label that the two closed lines share and the
+remaining line does not carry; the label then leaves the pairs, and what
+is left is one sum of `n` products per output element and transfer
+momentum. Which terms allow it is a question about the symbolic labels of
+the tuples (the roles of section 14.1: `A` and `B` per tuple, independent
+summation labels even where they coincide in a particular tuple, as in
+the on-site `U`), not about the orbital values the kernel stores: with
+two orbitals every object keeps at most two labels, and `14 n (n - 1)
+(n - 2)^2` terms of one spin read an object of three values from `n = 3`
+on (`84`, `672`, `2520`, `6720`, `14700` for `n = 3` to `7`).
+
+The probe (`.omo/v32/probe.rs`: the tuples of the one-site cell on the
+spin structure of the kernel, the pairs of `sunset_pairs`, the remaining
+line chosen as the kernel chooses it) examines every term by its
+symbolic labels:
+
+| terms of one spin | `n = 2` | `n = 4` | closed form |
+|---|---|---|---|
+| all | 144 | 3776 | `2 n^2 (11 n^2 - 16 n + 6)` |
+| whose closed object carries three labels | 72 | 2016 | `6 n^2 (n - 1) (2 n - 1)` |
+| whose closed object carries two labels | 72 | 1760 | the rest |
+
+(Section 14.1 counts `88` and `2400` terms of three indices because it
+takes the remaining line among the lines that carry the two output
+labels; the kernel takes the line whose object keeps the fewest labels.)
+No object needs four labels. The three-label terms have five structures,
+the same for every `n` from `2` to `7`. With `(a, g)` the output element,
+`A` and `B` the two closed lines by their orbital labels, `L` the
+remaining line and `V_1`, `V_2` the tensors of the couplings of the two
+vertices:
+
+| | the term | terms at `n = 4`, both spins | families | the vertex tensor into the object | what is left per `(k, t)` |
+|---|---|---|---|---|---|
+| S1 | `sum_{y z} V_1[a, z] V_2[g, y] L[z, g] O[(a, y), (y, z)]` | 672 | 6 | `M[a, z, g] = sum_y V_2[g, y] O[(a, y), (y, z)]` | `sum_z V_1[a, z] L[z, g] M[a, z, g]` |
+| S2 | `sum_{x w} V_1[a, x] V_2[w, g] L[a, w] O[(x, g), (w, x)]` | 672 | 6 | `M[w, g, a] = sum_x V_1[a, x] O[(x, g), (w, x)]` | `sum_w V_2[w, g] L[a, w] M[w, g, a]` |
+| S3 | `sum_{x y} V_1[a, x] V_2[y, g] L[a, y] O[(x, y), (g, x)]` | 1344 | 12 | `M[y, g, a] = sum_x V_1[a, x] O[(x, y), (g, x)]` | `sum_y V_2[y, g] L[a, y] M[y, g, a]` |
+| S4 | `sum_{x y} V_1[a, x] V_2[g, y] L[x, g] O[(x, y), (y, a)]` | 960 | 8 | `M[x, g, a] = sum_y O[(x, y), (y, a)] V_2[g, y]` | `sum_x V_1[a, x] L[x, g] M[x, g, a]` |
+| S5 | `sum_{x y} V_1[a, x] V_2[y, g] L[x, g] O[(x, y), (y, a)]` | 384 | 4 | the same sum with `V_2[y, g]` | `sum_x V_1[a, x] L[x, g] M[x, g, a]` |
+
+In every structure one label sits in both closed lines and in one vertex
+pair (`y` in S1, S4 and S5, `x` in S2 and S3) and another in a closed
+line and in the remaining line; the probe finds all `4032` three-label
+terms of `n = 4` of that form and no other. Where the two creations of a
+vertex sit on one orbital (`(y, y)` in S3, `(a, a)` in S4 and S5) that
+vertex is the pair hopping, whose tensor carries the orbitals of both of
+its ends (`J'` between `y` and `g`, between `a` and `x`); every other
+vertex carries the orbitals of its two creations. The two-label terms
+have six structures; in each of them both labels sit in the closed lines
+alone or in a vertex pair, so the two-label families contract to an
+elementwise product as well, `n^2` per `(k, t)` (`n` for the one
+structure whose output is diagonal).
+
+*The price.* So the contraction is attainable, in every class; the
+`6 n^3` of section 14.4 was an assumption, and this is what it costs.
+*The routing.* The kernel chooses the remaining line and the kind of the
+object by the orbital values, so where the values of a term coincide the
+term is routed to another remaining line and another kind; the objects
+of every kind exist for every label tuple of their pattern, and route C
+reads them as they are, gathering the dressed object of a family kind by
+kind: the build of the objects stays untouched. *The families.* A family
+is a set of terms with one structure, one coupling type and sign for
+each tuple (`U`, `P` for `U' - J`, `A` for `U'`, `J`, `Q`, each in its
+`D` or `X` form), one remaining line and one pattern of spins: `36`
+families of three-label terms and `48` of two-label terms for the two
+spins. The families of one structure, one remaining line and one spin
+pattern whose pairs of types form a full set share one dressed object,
+their couplings adding at both ends (the density types `U` and `U'`
+between opposite spins, for one): `20` groups of three-label terms and
+`22` of two-label terms, `20` and `26` dressed objects, `10` and `13`
+per spin. *The counts.* Per spin and `(k, t)` the contracted form takes
+`18 n^3 + 24 n^2` products without sharing and `10 n^3 + 13 n^2` with
+it, `132`, `848` and `2628` with two, four and six orbitals, against the
+pair visits `144`, `3776` and `10050`: `1.1`, `4.5` and `3.8` times
+fewer. The dressed objects are built per transfer momentum, time element
+and structure, at most `23 n^4` per spin, twice when the couplings depend
+on time (the two time arguments of a block): with four orbitals on `4 x
+4` k points `n_k (23 n^4) = 94 10^3` per spin against `n_k^2 848 = 217
+10^3` in the main sums, at most two fifths on top. The work stays
+`n_k^2`.
+
+### 15.2 Where the time of the second step goes
+
+`perf` on the base grid, one thread, the binary of `84f9ac0`
+(`.omo/v32/perf/`), the share of the samples in the functions of the
+kernel by self time:
+
+| | `4 x 4` k points, two orbitals | `2 x 2` k points, four orbitals |
+|---|---|---|
+| `contract_mix` | 28.0 % | 38.5 % |
+| `contract_real` | 16.3 % | 24.2 % |
+| `contract_mat` | 4.1 % | 4.4 % |
+| `build_mix` | 16.7 % | 10.3 % |
+| `build_real` | 9.3 % | 6.1 % |
+| `build_mat` | 2.7 % | 1.2 % |
+| the kernel | 77.1 % | 84.7 % |
+| the rest, the Matsubara seed of the library and the linear algebra of the driver | 22.9 % | 15.3 % |
+
+The mixing rows are most of the time elements, `ntau + 1` per real-time
+step against `tstp + 1` real-time blocks, so `contract_mix` and
+`build_mix` outweigh `contract_real` and `build_real` although a
+real-time block carries three structures. One visit of a term costs `20`
+to `22 ns` in a mixing row (1.60 ms over `73 728` visits with two
+orbitals, 2.38 ms over `120 832` with four) and `45 ns` in a real-time
+block with two orbitals; one update of the build `23` to `27 ns`. A tight
+loop does a complex multiply-add of two arrays in `1.2 ns` (the
+benchmark of 15.4), so both loops are bound by their overhead, the
+lookups of the values and the weights and the checks of the bounds, not
+by their arithmetic. With these costs the four-orbital cell on `4 x 4` k
+points takes `10 605` mixing rows at `48 ms` and `5 151` real-time
+blocks at `110 ms`, `18 min` at `100 / 100`, against `19 min 27 s`
+measured.
+
+### 15.3 The sums over the k points are cyclic correlations
+
+The grid of the lattice (`MomentumGrid` of `greens.rs`) is a product of
+cyclic groups: the k points are numbered row-major by their multi-index
+along `dims`, `difference` is componentwise modulo the count of its axis
+and the sum (`total` of `kpoint_pairs.rs`) folds every component into its
+axis. So for two functions `f` and `g` on the grid, `N` its number of k
+points and `F` and `B` the unnormalized transforms of the two signs,
+
+```math
+\sum_q f(q)\, g(q + t) = \frac{1}{N} B(\,F g \odot B f\,)(t), \qquad
+\sum_q f(q)\, g(q - k) = \frac{1}{N} F(\,F g \odot B f\,)(k), \qquad
+\sum_q f(q)\, g(q + k) = \frac{1}{N} B(\,F g \odot B f\,)(k),
+```
+
+with `\odot` the elementwise product. Both sums of the kernel over the
+grid are of these forms. The build is `O_t = \sum_q w A_q B_{q + t}` at
+a difference and `\sum_q w A_{t - q} B_q` at a sum, for every label
+tuple of its two lines; the contract is `C_k[a, g] \mathrel{+}= c
+\sum_{q_r} O_{q_r - k} L_{q_r}` at a difference and `\sum_{q_r} O_{q_r +
+k} L_{q_r}` at a sum, for every term, with `c` the weights and the values
+of the term. Through the transforms a time element becomes: the lines of
+the element transformed once (for every spin, element of a block and
+component an array over the k points, `2 n^2` arrays per component, in
+both signs), the objects in the frequency domain as products, one per
+label tuple and k point and no transform of their own, and per term and
+structure one product and one inverse transform:
+
+```math
+\hat O_\kappa = w\, (F B)_\kappa\, (B A)_\kappa
+\quad\text{at a difference,}\qquad
+w\, (F A)_\kappa\, (F B)_\kappa
+\quad\text{at a sum,}
+```
+
+```math
+\sum_{q_r} O_{q_r - k} L_{q_r} = \frac{1}{N} F(\,\hat O \odot B L\,)(k),
+\qquad
+\sum_{q_r} O_{q_r + k} L_{q_r} = \frac{1}{N} B(\,\hat O \odot B L\,)(k).
+```
+
+The objects are never formed in the k points. The scratch of the objects
+keeps its size (`4 n_k \sum n^{labels}` complex numbers, now in the
+frequency domain) and the transformed lines take `16 n_k n^2` complex
+numbers per structure and chunk (`16 KB` with two orbitals on `4 x 4` k
+points, `64 KB` with four). The forward transform of the build follows
+from a change of the summed k point (`u = q + t` at a difference, `u = t
+- q` at a sum), which splits the phase into the two transforms of the
+lines; so the products are the objects and the build takes no transform
+of its own. The build of a time element then grows with `n_k` and its
+contract with `n_k` times the logarithm of the transform, instead of
+`n_k^2`.
+
+The organization of the threads does not change. Every chunk transforms
+the same lines and builds the same `\hat O` (the transform is
+deterministic), and every block accumulates its terms in their order, so
+the result stays identical from one thread count to the next. A chunk
+computes the correlation of a term for every k point and uses its own;
+with `T` chunks the transforms cost `T` times, far below the direct sums
+at these sizes.
+
+### 15.4 The rates and the cost table
+
+The library has a transform of any length (`kadanoffbaym::fourier`:
+`plan_fft`, `fft_exec`, `fft_strided_in_place`); the benchmark checks it
+against the direct two-dimensional transform at every grid of the table
+(`2 10^{-14}` at worst). But a call costs `10` to `80 ns`, and on the
+small grids the library transform is as slow as the direct sums. A line
+transform written for the small radixes costs `8 ns` on `2 x 2` and `26
+ns` on `4 x 4` for both axes of an array (`.omo/v32/fftbench.rs`, one
+thread on core 6, a load of `5` to `6`; the extremes of three runs):
+
+| grid | the library, line by line | hand-written, radix 2 and 4 | the direct correlation | one term through a hand-written transform |
+|---|---|---|---|---|
+| `2 x 2` | `78` to `113 ns` | `8` to `10 ns` | `20` to `27 ns` | `17` to `18 ns` |
+| `4 x 4` | `282` to `287 ns` | `26` to `28 ns` | `276` to `296 ns` | `58` to `71 ns` |
+| `2 x 4` | `153` to `164 ns` | | `71` to `79 ns` | |
+| `3 x 3` | `165` to `182 ns` | | `90` to `98 ns` | |
+| `6 x 6` | `705` to `747 ns` | | `1.42` to `1.58 us` | |
+| `8 x 8` | `1.15` to `1.33 us` | | `4.13` to `4.42 us` | |
+| `1 x 16` | `133` to `157 ns` | | `280` to `303 ns` | |
+
+The direct correlation is `\sum_q f(q) g(q - k)` for every `k` in a tight
+loop; one term through a transform is the elementwise product of two
+transformed arrays, one inverse transform and the accumulation into `N`
+outputs, the work of one term and one structure in the contract. The
+kernel visits a term `n_k^2` times per structure, `16 x 22 ns = 350 ns`
+on `2 x 2` and `256 x 22 ns = 5.6 us` on `4 x 4`. A real-time block takes
+two inverse transforms per term (the lesser block, the retarded block);
+the build takes none: its objects are the products themselves.
+
+One time element, today and through hand-written transforms, estimated
+from these rates and the counts of the kernel (a product of two
+transformed arrays costs `1.2 ns`; the estimate leaves out the overhead
+of the gathering of the lines and of the indexing, so take it as a floor
+within a factor of two):
+
+| case | time element | today | through the transforms |
+|---|---|---|---|
+| `4 x 4` k points, two orbitals | a mixing row | `2.5 ms` | `22 us` |
+| | a real-time block | `5.2 ms` | `53 us` |
+| `2 x 2` k points, four orbitals | a mixing row | `3.0 ms` | `141 us` |
+| | a real-time block | `6.7 ms` | `337 us` |
+| `4 x 4` k points, four orbitals | a mixing row | `48 ms` | `0.53 ms` |
+| | a real-time block | `110 ms` | `1.2 ms` |
+
+A whole run, with the part outside the kernel unchanged (the `22.9 %` and
+the `15.3 %` of the profile); the last column prices the contraction of
+15.1 on the contract alone with sharing, its dressed objects at most:
+
+| case | today | through the transforms | the contraction |
+|---|---|---|---|
+| `4 x 4`, two orbitals, `20 / 32` | `4.7 s` | `1.1 s` | |
+| `4 x 4`, two orbitals, `100 / 100` | `1 min 16 s` | `18 s` | `1 min 13 s` to `1 min 28 s` |
+| `2 x 2`, four orbitals, `20 / 32` | `5.1 s` | `1.0 s` | |
+| `2 x 2`, four orbitals, `100 / 100` | `1 min 21 s` | `16 s` | `39 s` to `44 s` |
+| `4 x 4`, four orbitals, `100 / 100` | `19 min 27 s` | `1.6 min` | `8 min` to `10 min` |
+
+The estimates of the transforms are replaced by measurements in 15.7:
+they were low by `1.3` to `2.8` on `2 x 2` and `4 x 4` with two and four
+orbitals, for the reasons given there.
+
+### 15.5 The risks and the acceptance of the transforms
+
+*Transforms of the small radixes.* Hand-written line transforms of radix
+`2`, `3` and `4` with a small mixed-radix driver cover the axis lengths
+`2^a 3^b` (`2`, `3`, `4`, `6`, `8`, `9`, `12`, `16`, ...), among them the
+`2 x 2` and `4 x 4` of the examples and of the acceptance. The path is
+taken when the sums and the differences of the grid are those of the
+cyclic groups (checked against the tables of `MomentumGrid` at its
+construction) and every axis length is of that form; any other grid
+keeps the direct kernel of today.
+
+*Rounding.* The order of the sums changes, so the files of a run before
+and after agree to roundoff and not byte for byte (V31: `5.7 10^{-15}`
+relative).
+
+*The threads.* Identical results from one thread count to the next
+(15.3); the case K9 asserts `0.0`.
+
+*The tests.* The line transforms against the transform of the library at
+the lengths `1` to `48` (a unit test). The new path against
+`sunset_k_step` on the free Green's functions of random Hamiltonians per
+k point and spin, on a cyclic grid and on `Z_2 x Z_2`, for the Matsubara
+slot, the start-up steps and the propagation steps (the unit test of V31,
+threshold `1e-14`); that test builds its grids with their axes and
+asserts that the transform path is on, since the direct kernel would
+pass the same comparison. Two grids keep the direct kernel and say so:
+one with supported axis lengths whose tables are not those of the cyclic
+groups (a sum table permuted), one with an axis length without the
+radixes (`5`). The cluster equivalence, the conservation and the threads
+of `tests/lattice_kanamori.rs` within their bounds.
+
+*The estimator.* No set is added; the scratch is not counted, as now.
+
+### 15.6 The routes
+
+*Route F*, the k-point sums through transforms: the build of the kernel
+takes `n_k` products per label tuple and its contract `n_k log n_k` per
+term, instead of `n_k^2`. The estimates: `1 min 16 s` to `18 s` on `4 x
+4` with two orbitals, `1 min 21 s` to `16 s` on `2 x 2` with four, `19
+min 27 s` to `1.6 min` on `4 x 4` with four; the part outside the kernel
+(the Matsubara seed, the driver) becomes the floor. New code: the line
+transforms and their driver (about `150` lines), the build and the
+contract of `SunsetClosed` in the frequency domain; the direct kernel
+stays for the other grids and `sunset_k_step` as the reference.
+
+*Route C*, the contraction of the vertex tensors (15.1): what the owner
+asked for. `1.1` with two orbitals (about unchanged) and `4.5` on the
+contract alone with four, at most two fifths on top for the dressed
+objects, the build untouched, `n_k^2` stays; new tables of `20 + 22`
+groups and `20 + 26` dressed objects for the two spins.
+
+*Route T*, tighter loops on the pair loop as it stands: the benchmark
+shows the arithmetic at `1.2 ns` per product against `20` to `27 ns` per
+visit or update; a gain of `2` to `3` is a guess, nothing was measured.
+
+*Neither*: the times of section 14.6 stand.
+
+*Status*: step one closed on 2026-12-15 with this section and the review
+R40 of the plan file (four blocking findings, adopted: the second orbital
+label of the pair-hopping vertex, the routing and the sharing of the
+families, the objects in the frequency domain, the acceptance of the
+path). The owner chose route F the same day; step two, its
+implementation, acceptance and measurements, is 15.7. Route C is priced
+in 15.1 and was not taken; the four-orbital cell on `4 x 4` k points was
+measured before the stage (section 14.6) and after it (15.7).
+
+### 15.7 Route F implemented: the conventions, the acceptance and the measurements
+
+*The transforms* (`src/kernels/transform.rs`). A `LineTransform` is the
+transform of one line of `2^a 3^b` points in either direction: the
+time-decimation form with the digit reversal, the radices `2`, `3` and
+`4`, the constants of a direction computed once when the line is built and
+the three small lengths written as dedicated butterflies; a length outside
+the radixes gives no transform. A `GridTransform` is the transform of a
+grid, one `LineTransform` per axis with its stride: `transform` takes one
+array over the k points, `transform_rows` rows of such arrays that share
+one pass over an axis, and `transform_columns` columns stored side by
+side, the k point `q` of the column `i` at `q * stride + i`; there the
+butterfly of a line of at most four points is taken element by element
+over the neighbouring columns, with no gather and no scatter, and a
+longer line column by column. `MomentumGrid::with_axes` builds the k grid
+from the lengths of its axes and checks its tables of sums and of
+differences against those of the cyclic groups: the transform is built
+only when both hold and every axis length is of the radixes; otherwise
+`axes()` is `None` and the chunk entries keep the direct sums of section
+14, with `sunset_k_step` as the reference.
+
+*The objects in the frequency domain.* A time element takes its lines once
+(`Lines`, as before); the chunk then transforms them. `spectra` fills, for
+every component, spin and element of a block, one array over the k points
+in each direction and transforms the arrays of a direction in one call
+(`16 n_k n^2` complex numbers per chunk: `16 KB` with two orbitals on
+`4 x 4` k points, `64 KB` with four). The objects are the products of the
+frequency domain and take no transform of their own: `w (F B) (B A)` at a
+difference, `w (F A) (F B)` at a sum, as in 15.3.
+
+*The contract by tiles.* The terms of one spin and one remaining line are
+taken in tiles of `256`. The products of the active terms (those whose
+values at the time element are not zero) with the transformed remaining
+line and the transformed objects fill a batch stored by column: two
+batches for a real-time block (the lesser and the retarded product), one
+for a mixing row or a Matsubara block. Each batch takes one inverse
+transform per tile, backward in both cases, since the direction of the
+forward transform of the remaining line alone carries the difference or
+the sum (15.3). Then every block of the spin in the chunk reads the row
+of its k point, the blocks outside and the terms inside, with the weights
+of the terms. The order of the additions into a block is the order of the
+terms, so the thread counts give the same bits; the three later versions
+of the performance work below kept every unit-test number to the last
+digit, and the final tree gives the files of the first version byte for
+byte. The scratch of a chunk is the objects (`4 n_k sum n^labels`), the
+transformed lines (`16 n_k n^2`), the batches (`512 n_k`) and the work
+(`2 n_k`) complex numbers; the last three are at most `0.2 MB` on `16` k
+points with four orbitals, and the estimate counts none of them, as it
+counts no scratch.
+
+*The acceptance.* The lines against the transform of the library at the
+lengths `1` to `96` that are `2^a 3^b`, in both directions (`9.0e-16` at
+worst), and the grids against the direct transform on one to three axes;
+the other lengths refused (the unit tests of `transform.rs`). The new path
+against `sunset_k_step` on free Green's functions, with the tuples of
+two, three and four orbitals, on the Matsubara slot, the start-up steps
+and the propagation steps: `2.776e-15` on `Z_2 x Z_2` and `1.887e-15` on
+`2 x 4`, the threshold `1e-14`, the grids built with their axes and the
+path asserted to be on; three widths of the chunks bit-identical; a grid
+whose sum table is permuted kept on the direct path and equal to the
+reference (the unit tests of `sunset_k.rs`). `tests/lattice_kanamori.rs`
+on the final tree: `14` passed, the rings of two and three k points
+taking the transform path; K4 (the second Born against the cluster) `G`
+`3.3e-16` to `1.7e-15` and `Sigma` `1.3e-15` to `1.4e-14`; K5 (the lists
+without spin flip against the bond route) for `2b` `6.2e-16` and
+`3.2e-16`; K6 (the second order against the exact diagonalization)
+`dN / x^2` at `x = 0.025` `-0.12404`, `-0.10422`, `-0.11429` against
+`-0.11914`, `-0.10036`, `-0.11011`, the digits of V24; K8 (the quench)
+for `2b` `N 1.432e-5`, `E 3.634e-5`; K9 (the threads) `0.0`; K10 to K12
+pass. The files of seven runs: byte-identical to the first version of
+the path, and against the state before the stage at `6.1e-15` relative at
+worst (`density.txt`) and `2.6e-15` (`energy.txt`), `current.txt` zero at
+the rounding level in these runs (`4.1e-15` absolute at worst).
+
+*Measured* (one thread, the release build; the binary of the final tree of
+V31 before the stage, the first version of the path, and the final tree;
+the load of other processes `5` to `10`, the wall times upper bounds):
+
+| case | before | first version | final |
+|---|---|---|---|
+| `4 x 4`, two orbitals, `20 / 32` | `4.70 s` | `1.51 s` | `1.61 s` |
+| `2 x 2`, four orbitals, `20 / 32` | `5.13 s` | `4.07 s` | `2.39 s` |
+| `4 x 4`, four orbitals, `20 / 32` | `1 min 13.5 s` | `12.6 s` | `11.9 s` |
+| `4 x 4`, two orbitals, `100 / 100` | `1 min 15.7 s` | `19.8 s` | `22.8 s` |
+| `2 x 2`, four orbitals, `100 / 100` | `1 min 21.3 s` | `1 min 3.3 s` | `44.8 s` |
+| `4 x 4`, four orbitals, `100 / 100` | `19 min 27 s` | `3 min 32 s` | `2 min 51 s` |
+
+The final column was measured at a load of `8` to `10` and the first
+version at `5` to `7`: on `4 x 4` with two orbitals, where the kernel is a
+minor part of the run, the wall time follows the load. The peaks did not
+move: `138.4 MB` against the estimate `131.2 MB` on `4 x 4` with two
+orbitals, `138.1 MB` against `131.4 MB` on `2 x 2` with four, `534.5 MB`
+against `511.2 MB` on `4 x 4` with four, the ratios `1.055`, `1.051` and
+`1.046` inside `[0.90, 1.10]`. The instruction counts of the base grid,
+one thread pinned on one core, separate the performance work from the
+load of the machine:
+
+| case | before | first version | constants and butterflies | batches by row | batches by column |
+|---|---|---|---|---|---|
+| `4 x 4`, two orbitals | `85.26e9` | `26.56e9` | `23.73e9` | `23.85e9` | `22.15e9` |
+| `2 x 2`, four orbitals | `100.11e9` | | `58.62e9` | `56.70e9` | `38.43e9` |
+| `4 x 4`, four orbitals | `1459.9e9` | | `194.8e9` | `197.5e9` | `150.3e9` |
+
+*The performance work.* The first version called the transform once per
+term, through iterators, an integer division and a lookup of the
+constants at every call: on the base grid of `2 x 2` with four orbitals
+`62 %` of the time was in the transforms, about `270 ns` for an array of
+four points against the `8` to `28 ns` of the benchmark of 15.4. (i) The
+constants of each direction computed once and the small lengths as
+inline butterflies: `23.73e9` and `58.62e9` instructions, the transforms
+still `26 %` of the time, about `80 ns` a call. (ii) The terms transformed
+in batches of `256`, stored by row: no change of the instruction counts
+(`56.70e9`), since a line of two points is gathered, transformed and
+scattered for every row, about `160` cycles for a row of four points.
+(iii) The batches stored by column, the butterfly element by element
+over the neighbouring terms: `38.43e9` on `2 x 2` with four orbitals
+(`-32 %`) and `150.3e9` on `4 x 4` with four (`-24 %`), the transforms at
+`4.5 %` and `10.6 %` of the time. The work stops here: on `2 x 2` with
+four orbitals `61 %` of the base-grid run is now outside the kernel (the
+Matsubara seed and the driver), and what remains in the kernel is the
+product of a term with the transformed line and the transformed objects
+(`3 n_k` complex products for a real-time block, `n_k` for a mixing row)
+and its accumulation into the `n_k` blocks of its spin (`2 n_k` and
+`n_k`), the ordinary four-product complex multiplication, bound by its
+own latency.
+
+*Why the estimate of 15.4 was low.* It priced a term at one product and
+one inverse transform at the rate of the benchmark and left those
+products and accumulations out, as it said it would; they are the floor.
+With two orbitals on `4 x 4` k points the visits before were `256` per
+term and the route gains `3.3`; with four orbitals on `4 x 4` it gains
+`6.8`, and the estimate of `1.6 min` is met in its order by `2 min 51 s`.
+With four orbitals on `2 x 2` a real-time term costs `20` complex products
+against `16` visits before, and the whole run gains `1.8` (`44.8 s`
+against `1 min 21.3 s`), not the `5` of the estimate. The growth with the
+number `n_k` of k points is `n_k` times the logarithm in the transforms,
+as estimated, and `n_k` in the products and the accumulations; a grid of
+`6 x 6` or `8 x 8` k points should gain more than the `2 x 2` and `4 x 4`
+measured here (not measured).
+
+The logs and the outputs are under `.omo/v32/`: `after-v1`, the first
+version; `after`, the final tree; `perf`, the profiles and the instruction
+counts; `measure-4orb`, the second measurement; `gates`.

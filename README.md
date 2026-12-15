@@ -810,8 +810,8 @@ percent); `PLAN.md` section 6.4 has the earlier table):
 | GW | 8 x 8 k points | 400/400 | 17.8 min (7.1 min with 4 threads, 2.51x) | 5.84 GB, measured 2026-12-02 with thirteen contours per k point; the GW of the current code keeps eighteen, 5.97 GB by the estimate |
 | GW | 12 x 12 k points | 400/400 | not completed (step 195 of 400 after 34.5 min, single thread; the corrector stalls at the rounding floor, `docs/acceptance/p9-cases.md`, section 4) | 13.1 GB, same date; 13.41 GB by the estimate of the current code |
 | TPP, TPH, Migdal, 2B, TOA, FLEX, Hubbard-Holstein with and without the cross diagram, the one-shot mode and the conserving response | 4 x 4 k points | 100/100 | 4-33 s, 2.0-2.6 min for the phonon tables with the conserving response at `T = 90` | 36.8-187.2 MB (37.0-188.5 MB) after V23b of the v5 plan, measured in the boot of 2026-12-11 whose peaks lie 2.3 to 2.9 percent below those of the boot before for the same binary; 48.0-292.4 MB (47.3-290.0 MB) after V23, 58.6-334.3 MB (57.9-332.2 MB) before it |
-| `hf`, `2b`, `gw`, `tpp`, `tph` with the Kanamori lists of the lattice | a cell with two orbitals, `4 x 4` k points | 100/100 | 14 s, 1 min 16 s (`2b` since V31, 40 min 52 s at V24; on `2 x 2` k points 41 s at V24), 1 min 01 s, 2 min 33 s, 17 min 58 s | 0.128, 0.129, 0.372, 0.685, 2.37 GB (0.131, 0.131, 0.390, 0.734, 2.54 GB); the closed objects of `2b` add 0.2 MB since V31 |
-| the same lists, cells of three and four orbitals | `2b` on `2 x 2` k points, `gw` on `4 x 4`, `tpp` and `tph` on one cell | 100/100 | three orbitals: 5 min 12 s at V24 (`2b`, not measured since V31), 3 min 23 s, 1 min 56 s, 11 min 47 s; four: 1 min 21 s (`2b` since V31, 17 min 48 s at V24), 5 min 41 s, 10 min 06 s, 1 h 18 min | three orbitals: 0.074, 0.831, 0.383, 1.47 GB (0.076, 0.873, 0.400, 1.53 GB); four: 0.128, 1.47, 1.29, 5.07 GB (0.131, 1.55, 1.35, 5.30 GB) |
+| `hf`, `2b`, `gw`, `tpp`, `tph` with the Kanamori lists of the lattice | a cell with two orbitals, `4 x 4` k points | 100/100 | 14 s, 23 s (`2b` since V32; 1 min 16 s at V31, 40 min 52 s at V24; on `2 x 2` k points 41 s at V24), 1 min 01 s, 2 min 33 s, 17 min 58 s | 0.128, 0.138, 0.372, 0.685, 2.37 GB (0.131, 0.131, 0.390, 0.734, 2.54 GB); the scratch of `2b` (the closed objects, the transformed lines and the batches, not in the estimate) adds about 0.2 MB since V31 |
+| the same lists, cells of three and four orbitals | `2b` on `2 x 2` k points, `gw` on `4 x 4`, `tpp` and `tph` on one cell; `2b` of four orbitals also on `4 x 4` k points | 100/100 | three orbitals: 5 min 12 s at V24 (`2b`, not measured since V31), 3 min 23 s, 1 min 56 s, 11 min 47 s; four: 45 s (`2b` since V32; 1 min 21 s at V31, 17 min 48 s at V24), 5 min 41 s, 10 min 06 s, 1 h 18 min; four orbitals on `4 x 4` k points: 2 min 51 s (`2b` since V32; 19 min 27 s the same day before it) | three orbitals: 0.074, 0.831, 0.383, 1.47 GB (0.076, 0.873, 0.400, 1.53 GB); four: 0.138, 1.47, 1.29, 5.07 GB (0.131, 1.55, 1.35, 5.30 GB); four orbitals on `4 x 4`: 0.535 GB (0.511 GB) |
 | the combinations with the phonons (V25): `gw+migdal`, `tpp+migdal`, `tph+migdal` on the one-orbital lattice of `hubbard-holstein-2b-migdal`, `2b+migdal` beside them | the four names on `4 x 4` k points | 100/100 | 16 s, 15 s, 14 s, 10 s | 0.142, 0.111, 0.111, 0.082 GB (0.149, 0.117, 0.117, 0.085 GB) |
 | the same with the cross diagram, `+cross` | the four names on `4 x 4` k points | 100/100 | 21 s, 20 s, 21 s, 14 s | 0.211, 0.179, 0.180, 0.150 GB (0.223, 0.191, 0.191, 0.159 GB) |
 
@@ -830,10 +830,17 @@ approximations of the lists take seconds to minutes); since V31 two of
 the three lines of every pair of tuples close into an object of one
 transfer momentum, built for one time element, and the time grows with
 the square of their number: `1 min 16 s` on `4 x 4` with two orbitals
-and `1 min 21 s` on `2 x 2` with four, the result equal to the
-contraction on three k points to `6e-15`
-(`docs/theory/kpoint-kanamori.md`, section 14;
-`docs/acceptance/v5-index.md`, section 22). The particle-hole basis of the lists counts both orientations
+and `1 min 21 s` on `2 x 2` with four at V31. Since V32 the sums over the
+k points, of the objects and of the terms, are cyclic correlations taken
+through line transforms on the grids whose axis lengths are products of
+the radixes `2` and `3` (`2 x 2`, `3 x 3`, `4 x 4`, ...; other grids keep
+the direct sums), and the time grows nearly with the number of k points
+(their count times a logarithm at most): `23 s` on
+`4 x 4` with two orbitals, `45 s` on `2 x 2` with four and 2 min 51 s on
+`4 x 4` with four (19 min 27 s before V32), the result equal to the
+contraction on three k points to roundoff (`7e-15` relative at worst)
+(`docs/theory/kpoint-kanamori.md`, sections 14 and 15;
+`docs/acceptance/v5-index.md`, sections 22 and 23). The particle-hole basis of the lists counts both orientations
 of a pair, so `tph` took four times the memory of `tpp` until V30: a run
 without a Zeeman field now solves the types of one spin alone, a quarter
 of the objects and the cost of `tpp`, its result equal to the unfolded

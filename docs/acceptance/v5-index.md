@@ -4000,6 +4000,172 @@ and one new (`src/kernels/sunset_k.rs`), uncommitted; only the owner
 commits. The directory `target-v31` of the comparison binary is excluded
 locally (`.git/info/exclude`).
 
+## 23. V32: the k-point sums of the second Born under the lists through transforms (2026-12-15)
+
+### 23.1 The order and the decision
+
+The owner took up the two items that section 22.7 left (its point 3) on
+2026-12-15: the contraction of the three-index objects with the vertex
+tensors (do the first one), and the measurement of the four-orbital cell
+on `4 x 4` k points, in the background, with its intermediate output so
+that the progress can be judged, without blocking. The stage V32 was
+opened for both (the plan file, its stage table and its section 9, points
+17 and 18). After the theory (section 15 of
+`docs/theory/kpoint-kanamori.md`, one Oracle round, R40) three routes
+were put to the owner through the question tool: C the contraction, F
+the k-point sums as cyclic correlations through line transforms, T
+tighter loops. *The owner chose F.*
+
+### 23.2 What was delivered
+
+*The second measurement* (before any change, with the binary of the
+final tree of V31, `target-v31/release/feynman` of 2026-12-15 12:50):
+the four-orbital cell on `4 x 4` k points, the release grid `100 / 100`,
+one thread, `--diagnostics` with every line stamped with its arrival time
+(the diagnostics print one line per propagation step and one at the end
+of the Matsubara and of the start-up stage): `19 min 27 s` (the
+Matsubara stage `30.8 s`, the start-up block `49.9 s`, the propagation
+`1086 s`), the peak `522984 KiB` (`535.5 MB`) against the estimate `0.511
+GB` of the run itself (ratio `1.048`), the drifts `N 1.0e-4`, `E 3.7e-4`,
+`S^z 2.3e-16`; the base grid `1 min 13.5 s`. The log with its time
+stamps is `.omo/v32/measure-4orb/rel-4x4-4orb.log`.
+
+*Route F.* On a grid whose tables of sums and of differences are those
+of the cyclic groups and whose axis lengths are `2^a 3^b`, the objects
+of `SunsetClosed` are built in the frequency domain (the products of the
+transformed lines, no transform of their own) and every term is
+contracted for all the k points at once: the products of a tile of `256`
+terms with the transformed remaining line and the transformed objects,
+one inverse transform per tile, the accumulation of every block of the
+spin from the row of its k point. The work per time element grows nearly
+with the number of k points instead of its square. The code:
+`src/kernels/transform.rs` (new: `LineTransform`, `GridTransform`),
+`src/kernels/sunset_k.rs` (`MomentumGrid::with_axes`, `spectra`,
+`spectra_real`, `spectra_mix`, `spectra_mat`), `src/kernels/mod.rs`,
+`src/sigma/kpoint_kanamori.rs`. The grids outside the rule keep the
+direct kernel of V31; `sunset_k_step` stays as the reference. The theory
+and the measured tables: sections 15.6 and 15.7; the contract: section
+12 of `docs/acceptance/v5-contracts.md`.
+
+*The contraction of the vertex tensors* (route C) is priced in section
+15.1 and was not taken: `1.1` with two orbitals and `4.5` on the
+contract alone with four, the build untouched, `n_k^2` stays.
+
+### 23.3 The acceptance
+
+*Unit tests* (four new; the library 488 passed and 1 ignored, the `484`
+of V31 plus four): `kernels::transform::tests::the_lines_are_those_of_the_library`
+(the lines against the transform of the library at the lengths `1` to
+`96` that are `2^a 3^b`, both directions, `9.0e-16` at worst),
+`kernels::transform::tests::the_grid_transform_is_the_direct_transform`
+(one to three axes), `kernels::transform::tests::the_other_grids_are_refused`;
+`kernels::sunset_k::tests::closed_objects_match_sunset_k_step` (the
+transform path beside the direct path: `2.776e-15` on `Z_2 x Z_2` and
+`1.887e-15` on `2 x 4`, the threshold `1e-14`, three widths of the
+chunks bit-identical, the path asserted to be on) and
+`kernels::sunset_k::tests::the_other_grids_keep_the_direct_sums` (a
+permuted sum table and an axis of five points stay on the direct path).
+
+*`tests/lattice_kanamori.rs`* on the final tree, `14` passed and `0`
+failed in `138 s` beside the running gates, the rings of two and three k
+points taking the transform path: K4 `G 3.3e-16` to `1.7e-15` and `Sigma
+1.3e-15` to `1.4e-14`; K5 for `2b` `G 6.2e-16` and `3.2e-16`; K6 at `x =
+0.025` `-0.12404`, `-0.10422`, `-0.11429` against `-0.11914`,
+`-0.10036`, `-0.11011`, the digits of V24; K8 for `2b` `N 1.432e-5`, `E
+3.634e-5`, `S^z 8.8e-16`; K9 `0.0`; K10 `drift_sz` at most `1.1e-15`;
+K11 to K15 pass.
+
+*The files.* Seven runs with the final tree and with the first version
+of the path: `density.txt`, `energy.txt` and `current.txt` byte-identical
+(the same operations in the same order). The same seven against the
+state before the stage: `density.txt` at most `6.1e-15` relative and
+`energy.txt` `2.6e-15`; `current.txt` is zero at the rounding level in
+these runs (`4.1e-15` absolute at worst).
+
+### 23.4 The measurements
+
+One thread, the release build; the binary of the final tree of V31
+before, the first version of the path, and the final tree; the load of
+the other processes `5` to `10` (the final column at `8` to `10`), the
+wall times upper bounds:
+
+| case | before | first version | final |
+|---|---|---|---|
+| `4 x 4`, two orbitals, `20 / 32` | `4.70 s` | `1.51 s` | `1.61 s` |
+| `2 x 2`, four orbitals, `20 / 32` | `5.13 s` | `4.07 s` | `2.39 s` |
+| `2 x 2`, two orbitals, `20 / 32` | `0.52 s` | `0.37 s` | `0.40 s` |
+| `4 x 4`, four orbitals, `20 / 32` | `1 min 13.5 s` | `12.6 s` | `11.9 s` |
+| `4 x 4`, two orbitals, `100 / 100` | `1 min 15.7 s` | `19.8 s` | `22.8 s` |
+| `2 x 2`, four orbitals, `100 / 100` | `1 min 21.3 s` | `1 min 3.3 s` | `44.8 s` |
+| `4 x 4`, four orbitals, `100 / 100` | `19 min 27 s` | `3 min 32 s` | `2 min 51 s` |
+
+The peaks of the final tree against the estimates: `138.4 MB` against
+`131.2 MB` (`4 x 4`, two orbitals), `138.1` against `131.4` (`2 x 2`,
+four orbitals), `534.5` against `511.2` (`4 x 4`, four orbitals), the
+ratios `1.055`, `1.051`, `1.046` inside `[0.90, 1.10]`; against the
+table of V31 the peaks grew by `3.8` and `3.6 MB` (the scratch accounts
+for `0.2 MB`, the rest was not isolated). The pinned instruction counts
+of the base grid, one thread on one core (`22.15e9`, `38.43e9` and
+`150.3e9` against `85.26e9`, `100.11e9` and `1459.9e9` before), and the
+three steps of the performance work that led there, are in section 15.7
+of the theory: the first version called the transform once per term and
+spent `62 %` of the small case in the transforms; the constants and the
+dedicated butterflies, then the batches stored by column, brought the
+transforms to `4.5 %` and `10.6 %`. The estimate of section 15.4 (`18
+s`, `16 s`, `1.6 min`) was low by `1.3` to `2.8` on the small grids: it
+left out the products of the terms and their accumulation into the
+blocks, which are the floor of the kernel. The outputs are under
+`.omo/v32/` (`after-v1`, `after`, `perf`, `measure-4orb`).
+
+### 23.5 Deviations and mistakes
+
+*Deviations.* The times of `2 x 2` with four orbitals and of `4 x 4`
+with two orbitals are above the estimate of the theory (23.4); no grid
+beyond `4 x 4` k points was measured; route C was not taken; the
+three-orbital cell under `2b` was not run again (its last measurement is
+V24, `5 min 12 s` on `2 x 2`).
+
+*Mistakes.* The same todo update sent twice in one batch, three times
+(at the batch A of step 2 of the performance work, at the first landing
+of step 3, and at the cleaning of the list that the owner asked for); a
+todo update sent in one batch with the two edits of that batch A, before
+their results were read, with stale content; the estimate of section
+15.4 priced the transform on a benchmark that the first implementation
+did not reach (an order of magnitude slower per call), and the first
+version was accepted before a profile was taken; the second step of the
+performance work, the batches stored by row, brought nothing (`56.70e9`
+against `58.62e9` instructions) although it was expected to remove the
+main cost; the estimate of the second measurement was first recorded
+from its dry run at `18` threads (`0.516 GB` instead of `0.511 GB`) and
+the time of the binary of V31 as `08:44` instead of `12:50`; two patterns
+of `grep` too broad (a pattern ending in a brace matched every line, and
+the cap of five rows hid the rest), the line numbers read again; a
+borrow error in step 2 (two mutable borrows of the work slice); in the
+first version of the transform module the order table of the digit
+reversal was written reversed (`n = 6`, `8` and `12` wrong, the lengths
+that are powers of two or squares right) and the radix-2 butterfly
+lacked its twiddle, both caught by the unit tests against the library;
+the inverse transform of the sum type was first written forward, caught
+on `Z_6` and `2 x 4` (a length-2 axis hides it); `ContourGreen` has no
+public `contour` field (a compile error); fourteen clippy errors of the
+new code.
+
+### 23.6 Gates and the state of the tree
+
+The final tree against KadanoffBaym `9ba596d` (clean): `cargo fmt
+--check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc
+--no-deps` and the scripts workspace (`cargo check --workspace`, `cargo
+clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all
+--check`) exit 0; quick and release 949 passed, 0 failed, 35 ignored,
+966 case names identical in both profiles (the `962` of V31 plus the
+four unit tests, no deletion); the library 488 passed and 1 ignored. The
+logs and the name lists are under `.omo/v32/gates/`. The tree is
+`84f9ac0` with eight modified files (`README.md`, `PLAN.md`,
+`docs/acceptance/v5-contracts.md`, `docs/acceptance/v5-index.md`,
+`docs/theory/kpoint-kanamori.md`, `src/kernels/mod.rs`,
+`src/kernels/sunset_k.rs`, `src/sigma/kpoint_kanamori.rs`) and one new
+(`src/kernels/transform.rs`), uncommitted; only the owner commits.
+
 ## Decisions for the owner
 
 The five points left to the owner after V23, with the two side items
@@ -4102,6 +4268,16 @@ lands (the plan, section 9, points 11 and 12, and its stage table):
     pairs stay on three k points, `n_k^3`) and neither (the limit
     stays). The tables are section 22.4 and section 14 of
     `docs/theory/kpoint-kanamori.md`; the second step is section 22.7.
+11. *The two items left by the second step of V31 (section 22.7, point
+    3): the contraction of the three-index objects with the vertex
+    tensors, and the four-orbital cell on `4 x 4` k points.* *Ordered
+    by the owner on 2026-12-15:* both, as the stage V32; the measurement
+    first, in the background with its intermediate output; after the
+    theory the routes C (the contraction), F (the k-point sums through
+    transforms) and T (tighter loops) were put through the question tool
+    and *F was chosen*. The contraction is priced in section 15.1 of
+    `docs/theory/kpoint-kanamori.md` and was not taken. Delivered:
+    section 23.
 
 The optional measurement of GW on `8 x 8` k points at `400 / 400` (the
 estimate `9.26 GB` after V23, `5.97 GB` since V23b) is *not run*: the

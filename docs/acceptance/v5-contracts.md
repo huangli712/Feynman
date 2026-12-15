@@ -763,3 +763,87 @@ of `[hubbard-holstein]`, which were not exposed.
 * Not done: the contraction of the three-index objects with the vertex
   tensors (the lower ends of the cost table of section 14.4) and the
   four-orbital cell on `4 x 4` k points.
+
+## 12. The k-point sums of the second Born under the lists through transforms (V32)
+
+* The decision: the owner, on 2026-12-15, on the two items that section
+  11 left open. The contraction of the vertex tensors is priced and not
+  taken (`docs/theory/kpoint-kanamori.md`, section 15.1: `1.1` with two
+  orbitals, `4.5` on the contract alone with four, the build untouched,
+  `n_k^2` stays); route F is chosen through the question tool, the k-point
+  sums of the objects and of the terms as cyclic correlations through
+  line transforms (section 15.3; the theory reviewed in one Oracle
+  round, R40). The second item, the four-orbital cell on `4 x 4` k
+  points, was measured before the stage with the binary of V31: `19 min
+  27 s` at `100 / 100` (section 14.6 of the theory).
+* The rule: on a grid of the lattice whose tables of sums and of
+  differences are those of the cyclic groups and whose axis lengths are
+  `2^a 3^b`, the objects of `SunsetClosed` are built in the frequency
+  domain as products of the transformed lines, with no transform of
+  their own, and every term is contracted for all the k points at once:
+  the products of a tile of `256` terms with the transformed remaining
+  line and the transformed objects, one inverse transform per tile, then
+  the accumulation of every block of the spin from the row of its k
+  point. Any other grid keeps the direct kernel of V31. The
+  three-k-point kernel `sunset_k_step` stays as the reference of the
+  tests.
+* The code: `src/kernels/transform.rs` (`LineTransform`, the lengths
+  `2^a 3^b` through the radixes `2`, `3` and `4` with the digit reversal;
+  `GridTransform`, one line transform per axis, over one array, over rows
+  of arrays or over columns stored side by side) and
+  `src/kernels/sunset_k.rs` (`MomentumGrid::with_axes`, the check of the
+  tables; `spectra`, the lines of a time element transformed once per
+  chunk in both directions; `spectra_real`, `spectra_mix` and
+  `spectra_mat`, the contract by tiles; the direct entries of V31 beside
+  them); `src/sigma/kpoint_kanamori.rs` builds its grid with its axes.
+* The conventions: the forward transform of the remaining line alone
+  carries the difference or the sum (forward at a difference, backward at
+  a sum) and both inverse transforms are backward; a block accumulates
+  its terms in their order, so the thread counts give the same bits.
+* The scratch: the objects as before (`4 nk sum n^labels` complex
+  numbers per chunk), the transformed lines `16 nk n^2`, the batches
+  `512 nk` and the work `2 nk`; the last three at most `0.2 MB` on `16` k
+  points with four orbitals; none of them is counted by the estimate.
+* The result: equal to `sunset_k_step` up to the order of the operations
+  (`2.776e-15` relative on free Green's functions on `Z_2 x Z_2`,
+  `1.887e-15` on `2 x 4`; the unit test at `1e-14`); the files of seven
+  runs byte-identical to the first version of the path and within
+  `6.1e-15` relative (`density.txt`) and `2.6e-15` (`energy.txt`) of the
+  state before the stage; one thread and four threads bit-identical
+  (K9 `0.0`).
+* The acceptance: the unit tests
+  `kernels::transform::tests::the_lines_are_those_of_the_library` (the
+  lengths `1` to `96` that are `2^a 3^b`, both directions, `9.0e-16` at
+  worst), `kernels::transform::tests::the_grid_transform_is_the_direct_transform`
+  (one to three axes) and
+  `kernels::transform::tests::the_other_grids_are_refused`;
+  `kernels::sunset_k::tests::closed_objects_match_sunset_k_step` (the
+  transform path beside the direct path, two grids, three widths of the
+  chunks bit-identical, the path asserted to be on) and
+  `kernels::sunset_k::tests::the_other_grids_keep_the_direct_sums` (a
+  permuted sum table, an axis of five points);
+  `tests/lattice_kanamori.rs` K4, K5, K6, K8, K9, K11 and K12 through the
+  transform path within their frozen bounds.
+* The cost: per time element the build takes `n_k` products per label
+  tuple, the contract `n_k` products and `n_k` accumulations per term
+  and structure, and the logarithm of the transforms, against `n_k^2`
+  visits of the pairs before. Measured on 2026-12-15 (one thread, the
+  release build, the machine loaded by other tasks, the wall times upper
+  bounds): `4 x 4` k points with two orbitals at `100 / 100` `1 min 16 s`
+  against `23 s`; `2 x 2` with four orbitals `1 min 21 s` against `45 s`;
+  `4 x 4` with four orbitals `19 min 27 s` against `2 min 51 s`; on the
+  base grid (`20 / 32`) `4 x 4` with two orbitals `4.7 s` against `1.6 s`,
+  the pinned instruction count `85.26e9` against `22.15e9`
+  (`100.11e9` against `38.43e9` on `2 x 2` with four orbitals, `1459.9e9`
+  against `150.3e9` on `4 x 4` with four). The peaks grew by `3.8 MB` on
+  `4 x 4` with two orbitals and `3.6 MB` on `2 x 2` with four against the
+  table of V31 (the scratch accounts for `0.2 MB`; the rest was not
+  isolated), `138.4 MB` against the estimate `131.2 MB` and `534.5 MB`
+  against `511.2 MB` on `4 x 4` with four, the ratios `1.055`, `1.051`
+  and `1.046` inside `[0.90, 1.10]`.
+* The estimate of the theory (section 15.4: `18 s`, `16 s`, `1.6 min`)
+  was low by `1.3` to `2.8` on the small grids: it left out the products
+  of the terms with the transformed lines and objects and their
+  accumulation into the blocks, which the profile shows to be the floor
+  of the kernel (section 15.7). No grid beyond `4 x 4` k points was
+  measured.
