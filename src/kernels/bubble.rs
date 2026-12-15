@@ -33,15 +33,11 @@
 //! cleared by `clear_step` beforehand.
 //!
 
-use std::ops::Range;
-
 use kadanoffbaym::complex::Complex;
 use kadanoffbaym::types::ContourGreen;
 
-use kadanoffbaym::types::MATSUBARA;
-
-use crate::greens::{GreenSet, KPointIdx};
 use crate::kernels::step_lines::StepLines;
+use kadanoffbaym::types::MATSUBARA;
 
 /// One contraction of a bubble: the output element `(c1, c2)` takes the
 /// lines `a1 a2` of `A` and the lines `b1 b2` of `B`, which `bubble1`
@@ -271,78 +267,6 @@ pub(crate) fn bubble2_lines_of(
     bubble2_with(tstp, c, a, acc, b, b, pairs, weight, |p| (p.b1, p.b2));
 }
 
-/// The pairwise contraction `bubble1_step` of every block of the sets,
-/// The pairwise contraction `bubble1_step` of every block of the sets,
-/// each block with the sources of the same index.
-pub fn bubble1_pairs(
-    tstp: i64,
-    c: &mut GreenSet,
-    a: &GreenSet,
-    b: &GreenSet,
-    pairs: &[Pair],
-    weight: Complex,
-) {
-    for k in 0..c.n_points() {
-        bubble1_pairs_chunk(tstp, c, a, b, pairs, weight, k..k + 1);
-    }
-}
-
-/// The pairwise contraction `bubble2_step` of every block of the sets.
-pub fn bubble2_pairs(
-    tstp: i64,
-    c: &mut GreenSet,
-    a: &GreenSet,
-    b: &GreenSet,
-    pairs: &[Pair],
-    weight: Complex,
-) {
-    for k in 0..c.n_points() {
-        bubble2_pairs_chunk(tstp, c, a, b, pairs, weight, k..k + 1);
-    }
-}
-
-/// `bubble1_step` on the blocks `ks` of the sets, a chunk for one
-/// thread: every object is its own partner.
-pub fn bubble1_pairs_chunk(
-    tstp: i64,
-    c: &mut GreenSet,
-    a: &GreenSet,
-    b: &GreenSet,
-    pairs: &[Pair],
-    weight: Complex,
-    ks: Range<usize>,
-) {
-    for k in ks {
-        let (cb, ab, bb) = (
-            c.get_mut(KPointIdx(k), 0),
-            a.get(KPointIdx(k), 0),
-            b.get(KPointIdx(k), 0),
-        );
-        bubble1_step(tstp, cb, ab, ab, bb, bb, pairs, weight);
-    }
-}
-
-/// `bubble2_step` on the blocks `ks` of the sets, a chunk for one
-/// thread: every object is its own partner.
-pub fn bubble2_pairs_chunk(
-    tstp: i64,
-    c: &mut GreenSet,
-    a: &GreenSet,
-    b: &GreenSet,
-    pairs: &[Pair],
-    weight: Complex,
-    ks: Range<usize>,
-) {
-    for k in ks {
-        let (cb, ab, bb) = (
-            c.get_mut(KPointIdx(k), 0),
-            a.get(KPointIdx(k), 0),
-            b.get(KPointIdx(k), 0),
-        );
-        bubble2_step(tstp, cb, ab, ab, bb, bb, pairs, weight);
-    }
-}
-
 /// The contraction of `bubble2`: the element of `B` is `lines(p)`, the
 /// output element `(c1, c2)`; `a` and `acc` are two operands of one type,
 /// `b` and `bcc` two of another: a block of a contour, or the lines of
@@ -414,13 +338,10 @@ mod tests {
     use super::*;
 
     use std::collections::BTreeSet;
-    use std::thread::scope;
 
     use kadanoffbaym::types::{Contour, Sign};
 
     use kadanoffbaym::convolution::{bubble1, bubble2};
-
-    use crate::greens::SpinLayout;
 
     use crate::kernels::clear_step;
 
@@ -716,62 +637,5 @@ mod tests {
         eprintln!(
             "pairwise kernels against the library, random 3 x 3 and 4 x 4 functions: {worst:.3e}"
         );
-    }
-
-    /// Case T: eight threads, each on one point of the destination set,
-    /// give the single-thread result for both kernels.
-    #[test]
-    fn eight_threads_match_the_single_thread() {
-        let (d, nk) = (4usize, 8usize);
-        let contour = Contour::new(3, 5, d as i64, d as i64, 0.3, 5.0);
-        let layout = SpinLayout::Dense { n_orb: d / 2 };
-        let mut state = 13u64;
-        let mut a = GreenSet::zeros(&contour, layout, nk);
-        let mut b = GreenSet::zeros(&contour, layout, nk);
-        for gb in a.iter_mut().chain(b.iter_mut()) {
-            randomize(gb, &mut state);
-        }
-        let pairs = all_pairs(d, &mut state);
-        for &tstp in &[MATSUBARA, 0, 1, 2, 3] {
-            let mut single = GreenSet::zeros(&contour, layout, nk);
-            let mut threaded = GreenSet::zeros(&contour, layout, nk);
-            bubble1_pairs(tstp, &mut single, &a, &b, &pairs, Complex::new(1.0, 0.0));
-            scope(|s| {
-                let points: Vec<(usize, &mut ContourGreen)> =
-                    threaded.iter_mut().enumerate().collect();
-                for (k, cb) in points {
-                    let (ab, bb, pairs) = (a.get(KPointIdx(k), 0), b.get(KPointIdx(k), 0), &pairs);
-                    s.spawn(move || {
-                        bubble1_step(tstp, cb, ab, ab, bb, bb, pairs, Complex::new(1.0, 0.0))
-                    });
-                }
-            });
-            let diff = single
-                .iter()
-                .zip(threaded.iter())
-                .map(|(x, y)| distance(x, y))
-                .fold(0.0, f64::max);
-            assert!(diff <= 1e-14, "bubble1 threads, tstp {tstp}: {diff:.3e}");
-            let mut single = GreenSet::zeros(&contour, layout, nk);
-            let mut threaded = GreenSet::zeros(&contour, layout, nk);
-            bubble2_pairs(tstp, &mut single, &a, &b, &pairs, Complex::new(1.0, 0.0));
-            scope(|s| {
-                let points: Vec<(usize, &mut ContourGreen)> =
-                    threaded.iter_mut().enumerate().collect();
-                for (k, cb) in points {
-                    let (ab, bb, pairs) = (a.get(KPointIdx(k), 0), b.get(KPointIdx(k), 0), &pairs);
-                    s.spawn(move || {
-                        bubble2_step(tstp, cb, ab, ab, bb, bb, pairs, Complex::new(1.0, 0.0))
-                    });
-                }
-            });
-            let diff = single
-                .iter()
-                .zip(threaded.iter())
-                .map(|(x, y)| distance(x, y))
-                .fold(0.0, f64::max);
-            assert!(diff <= 1e-14, "bubble2 threads, tstp {tstp}: {diff:.3e}");
-            eprintln!("eight threads against one, bubble1 and bubble2 at tstp {tstp}: {diff:.3e}");
-        }
     }
 }

@@ -297,6 +297,11 @@ impl LatticeSpec {
 /// per site-orbital (`jp` equal to `j` by default), and their listed
 /// pairs `up_pair`, `j_pair` and `jp_pair` are read on every lattice
 /// table; the phonon tables report them (`typed.rs`).
+///
+/// A profile (`required` unset) is checked on its keys and their types;
+/// the lengths, the indices, the drive targets and the frequencies are
+/// checked on the merged instance (`resolve`), where the sizes and the
+/// other keys are known.
 pub fn read_lattice(
     table: &Table,
     path: &str,
@@ -397,6 +402,12 @@ pub fn read_lattice(
             }
         }
     }
+    // The checks below need the sizes of the table or the form of its
+    // other keys. A profile has neither (the lists of a table of several
+    // site-orbitals, a drive whose list is in the base file), so it makes
+    // no report here: `resolve` makes them on the merged instance.
+    let mut deferred = Vec::new();
+    let diags = if required { diags } else { &mut deferred };
     let n = basis
         .as_ref()
         .filter(|b| !b.is_empty())

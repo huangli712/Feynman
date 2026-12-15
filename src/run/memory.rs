@@ -121,7 +121,6 @@
 //! `2 (tstp + 1) + (ntau + 1)` for a step `tstp`. The lines of the
 //! second Born are those of one step alone: every evaluation handles one
 //! step.
-//! step.
 //!
 //! Since V31 of the v5 plan the second Born under the Kanamori lists
 //! takes its momentum sum in two stages through closed objects

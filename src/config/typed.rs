@@ -4320,6 +4320,59 @@ mod tests {
         .unwrap();
     }
 
+    /// V34 of the v5 plan: a profile may override the lists of a table of
+    /// several site-orbitals and add a hopping between its orbitals. The
+    /// checks that need the sizes or the other keys are those of the
+    /// merged instance: an override of the wrong length is reported when
+    /// its profile is selected, at the line of the profile, and not when
+    /// it is not.
+    #[test]
+    fn a_profile_may_override_the_lists_of_several_site_orbitals() {
+        let named = |text: &str, model: Model| {
+            resolve(
+                &parse(text).unwrap(),
+                model,
+                Preset::Named("release".to_string()),
+                &Overrides::default(),
+            )
+        };
+        // the lattice of two orbitals: the list of `u` and a hopping
+        // between the orbitals of a cell
+        let text = format!(
+            "[lattice]\nnk = [2]\norbitals = 2\nu = [1.0, 1.0]\n{SOLVER_TABLE}\
+             [profile.release.lattice]\nu = [2.0, 2.0]\n\
+             hopping = [{{ oi = 0, oj = 1, r = [0], t = -0.5 }}]\n"
+        );
+        let config = named(&text, Model::Lattice).unwrap();
+        let lattice = config.lattice.as_ref().unwrap();
+        assert_eq!(lattice.u, [2.0, 2.0]);
+        assert_eq!(lattice.hopping.len(), 1);
+        // the cluster of two orbitals: the list of `u` and a bond between
+        // the orbitals
+        let text = format!(
+            "[cluster]\nsites = 1\norbitals = 2\nu = [1.0, 1.0]\n{SOLVER_TABLE}\
+             [profile.release.cluster]\nu = [2.0, 2.0]\n\
+             v = [{{ i = 0, j = 1, v = 0.5 }}]\n"
+        );
+        let config = named(&text, Model::Cluster).unwrap();
+        assert_eq!(config.cluster.as_ref().unwrap().u, [2.0, 2.0]);
+        // the override of the wrong length: reported on the merged
+        // instance when the profile is selected, at the line of the
+        // profile, and not when it is not
+        let text = format!(
+            "[lattice]\nnk = [2]\norbitals = 2\nu = [1.0, 1.0]\n{SOLVER_TABLE}\
+             [profile.release.lattice]\nu = [2.0, 2.0, 2.0]\n"
+        );
+        let diags = named(&text, Model::Lattice).unwrap_err();
+        assert_eq!(
+            diags.iter().map(|d| d.to_string()).collect::<Vec<_>>(),
+            [format!(
+                "lattice.u (line {}): expected 2 entries, found 3",
+                line_of(&text, "u = [2.0, 2.0, 2.0]")
+            )]
+        );
+        resolve_as(&text, Model::Lattice).unwrap();
+    }
     /// V15 of the v5 plan: a coupling takes one drive; a drive whose
     /// target repeats that of an earlier drive is reported at the line of
     /// its `target`, and distinct targets are not.

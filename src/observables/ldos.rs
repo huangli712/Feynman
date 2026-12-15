@@ -5,7 +5,7 @@
 // Purpose : the local and the total spectral function of a probe step
 //
 
-//! The rows of `ldos.txt` and `dos.txt`
+//! The rows of `ldos.txt` and the trace of the spectra of `dos_t.txt`
 //! (`docs/acceptance/v2-contracts.md`, section 4.2): the spin-summed
 //! diagonal elements of the spectral function of a probe step (the local
 //! spectral function) and its trace (the density of states), on the
@@ -82,7 +82,7 @@ pub fn ldos_rows_lattice(
     rows
 }
 
-/// The rows of `dos.txt`: `[ omega, A ]`, the trace of the spectra
+/// The trace of the spectra, `[ omega, A ]`, the rows of `dos_t.txt`
 /// summed with the weight (one spectrum of weight `1` for a cluster).
 pub fn dos_rows(spectra: &[Spectrum], weight: f64, omega_max: Option<f64>) -> Vec<Vec<f64>> {
     spectra[0]
@@ -165,7 +165,7 @@ mod tests {
     }
 
     /// The lattice rows are the k average of the spin blocks and the
-    /// rows of `dos.txt` the weighted trace.
+    /// rows of the trace the weighted sum.
     #[test]
     fn lattice_rows_average_over_k_and_sum_the_spin() {
         let spectra = [

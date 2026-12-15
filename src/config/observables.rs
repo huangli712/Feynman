@@ -47,9 +47,6 @@ pub enum ObservableKind {
     /// `ldos`: the local spectral function at the probe steps.
     Ldos,
 
-    /// `dos`: the trace of the spectral function at the probe steps.
-    Dos,
-
     /// `quasiparticle`: `Z`, `Re Sigma` and `Im Sigma` at the spectral peak.
     Quasiparticle,
 
@@ -105,14 +102,13 @@ pub enum ObservableKind {
 
 impl ObservableKind {
     /// Every observable, in the order of the contract.
-    pub const ALL: [ObservableKind; 21] = [
+    pub const ALL: [ObservableKind; 20] = [
         ObservableKind::SpinDensity,
         ObservableKind::DoubleOccupancy,
         ObservableKind::DoubleOccupancyTotal,
         ObservableKind::MomentumDensity,
         ObservableKind::Continuity,
         ObservableKind::Ldos,
-        ObservableKind::Dos,
         ObservableKind::Quasiparticle,
         ObservableKind::FdtTemperature,
         ObservableKind::TrArpes,
@@ -138,7 +134,6 @@ impl ObservableKind {
             ObservableKind::MomentumDensity => "momentum_density",
             ObservableKind::Continuity => "continuity",
             ObservableKind::Ldos => "ldos",
-            ObservableKind::Dos => "dos",
             ObservableKind::Quasiparticle => "quasiparticle",
             ObservableKind::FdtTemperature => "fdt_temperature",
             ObservableKind::TrArpes => "tr_arpes",
@@ -174,7 +169,6 @@ impl ObservableKind {
             ObservableKind::MomentumDensity => "momentum_density.txt",
             ObservableKind::Continuity => "continuity.txt",
             ObservableKind::Ldos => "ldos.txt",
-            ObservableKind::Dos => "dos.txt",
             ObservableKind::Quasiparticle => "quasiparticle.txt",
             ObservableKind::FdtTemperature => "fdt.txt",
             ObservableKind::TrArpes => "tr_arpes.txt",
@@ -213,7 +207,6 @@ impl ObservableKind {
         matches!(
             self,
             ObservableKind::Ldos
-                | ObservableKind::Dos
                 | ObservableKind::Quasiparticle
                 | ObservableKind::FdtTemperature
                 | ObservableKind::TrArpes
@@ -226,14 +219,11 @@ impl ObservableKind {
         )
     }
 
-    /// Whether `t` also takes a single step next to the list (`ldos`,
-    /// `dos` and `quasiparticle`, whose files had one probe step before
-    /// V6a of the v4 plan).
+    /// Whether `t` also takes a single step next to the list (`ldos`
+    /// and `quasiparticle`, whose files had one probe step before V6a of
+    /// the v4 plan).
     pub fn takes_single_t(self) -> bool {
-        matches!(
-            self,
-            ObservableKind::Ldos | ObservableKind::Dos | ObservableKind::Quasiparticle
-        )
+        matches!(self, ObservableKind::Ldos | ObservableKind::Quasiparticle)
     }
 
     /// Whether `k` selects the k points.
@@ -305,7 +295,6 @@ impl ObservableKind {
                             | ObservableKind::DoubleOccupancy
                             | ObservableKind::Continuity
                             | ObservableKind::Ldos
-                            | ObservableKind::Dos
                             | ObservableKind::Quasiparticle
                             | ObservableKind::FdtTemperature
                             | ObservableKind::MatsubaraSpectrum
@@ -348,7 +337,6 @@ impl ObservableKind {
                 | ObservableKind::DoubleOccupancy
                 | ObservableKind::MomentumDensity
                 | ObservableKind::Ldos
-                | ObservableKind::Dos
                 | ObservableKind::Quasiparticle
                 | ObservableKind::FdtTemperature
                 | ObservableKind::TrArpes
@@ -634,6 +622,10 @@ impl Display for Observables {
     }
 }
 
+/// The diagnostic of the name `dos`: the observable is `dos_t` since V34
+/// of the v5 plan, the same table with `t` an array.
+const DOS_IS_DOS_T: &str = "the observable `dos` is `dos_t` since V34 of the v5 plan: list `dos_t` and give `[observables.dos_t]`, with `t` an array (`t = [10]` for one probe step)";
+
 /// Reads `[observables]`: the `list` of names and the sub-tables of the
 /// observables with parameters; `None` when the `list` is absent or
 /// invalid.
@@ -678,6 +670,12 @@ pub fn read_observables(table: &Table, path: &str, diags: &mut Vec<Diag>) -> Opt
             continue;
         };
         // the elements of an array carry no line: the line of `list`
+        // `dos` is `dos_t` (V34 of the v5 plan): the replacement is named
+        if name == "dos" {
+            diags.push(Diag::at(&item_path, list.line, DOS_IS_DOS_T));
+            ok = false;
+            continue;
+        }
         let Some(kind) = ObservableKind::from_name(name) else {
             diags.push(Diag::at(
                 &item_path,
@@ -707,6 +705,12 @@ pub fn read_observables(table: &Table, path: &str, diags: &mut Vec<Diag>) -> Opt
     let mut attempted: Vec<ObservableKind> = Vec::new();
     for (entry, sub) in subs {
         let key_path = join_path(path, &entry.key);
+        // the sub-table of the name `dos`: the replacement is named
+        if entry.key == "dos" {
+            diags.push(Diag::at(&key_path, entry.line, DOS_IS_DOS_T));
+            ok = false;
+            continue;
+        }
         let found = out
             .list
             .iter_mut()
@@ -1430,7 +1434,7 @@ mod tests {
             assert_eq!(ObservableKind::from_name(kind.name()), Some(kind));
         }
         assert_eq!(ObservableKind::from_name("none"), None);
-        assert_eq!(ObservableKind::ALL.len(), 21);
+        assert_eq!(ObservableKind::ALL.len(), 20);
         let root = parse(
             "[observables]\nlist = [\"spin_density\", \"ldos\", \"tr_arpes\"]\n\
              [observables.ldos]\nt = [10]\nwindow = 8\nnfft = 512\nomega_max = 8\n\
@@ -1472,15 +1476,11 @@ mod tests {
         );
     }
 
-    /// `ldos`, `dos` and `quasiparticle` take a list of probe steps or a
-    /// single step (V6a of the v4 plan); a float is rejected in both forms.
+    /// `ldos` and `quasiparticle` take a list of probe steps or a single
+    /// step (V6a of the v4 plan); a float is rejected in both forms.
     #[test]
     fn single_probe_step_stays_usable() {
-        for kind in [
-            ObservableKind::Ldos,
-            ObservableKind::Dos,
-            ObservableKind::Quasiparticle,
-        ] {
+        for kind in [ObservableKind::Ldos, ObservableKind::Quasiparticle] {
             let name = kind.name();
             for (t, expected) in [("10", vec![10]), ("[10, 20]", vec![10, 20])] {
                 let text = format!(
@@ -1568,7 +1568,7 @@ mod tests {
     fn unknown_duplicate_and_orphan_subtable() {
         let root = parse(
             "[observables]\nlist = [\"spin_density\", \"flux\", \"spin_density\"]\n\
-             [observables.dos]\nt = 1\nwindow = 1\nnfft = 4\n",
+             [observables.tr_arpes]\nt = 1\nwindow = 1\nnfft = 4\n",
         )
         .unwrap();
         let table = root.get("observables").and_then(Value::as_table).unwrap();
@@ -1580,7 +1580,7 @@ mod tests {
             [
                 "observables.list.1 (line 2): unknown observable \"flux\"",
                 "observables.list.2 (line 2): listed twice",
-                "observables.dos (line 3): unknown table",
+                "observables.tr_arpes (line 3): unknown table",
             ]
         );
     }
@@ -1604,7 +1604,7 @@ mod tests {
             ]
         );
         let root =
-            parse("[observables]\n[observables.dos]\nt = 1\nwindow = 1\nnfft = 4\n").unwrap();
+            parse("[observables]\n[observables.tr_arpes]\nt = 1\nwindow = 1\nnfft = 4\n").unwrap();
         let table = root.get("observables").and_then(Value::as_table).unwrap();
         let mut diags = Vec::new();
         assert!(read_observables(table, "observables", &mut diags).is_none());
@@ -1620,8 +1620,8 @@ mod tests {
     #[test]
     fn parameter_errors() {
         let root = parse(
-            "[observables]\nlist = [\"dos\", \"phonon_spectrum\"]\n\
-             [observables.dos]\nt = 1.5\nk = [0]\nwindow = 0\nnfft = 3\n\
+            "[observables]\nlist = [\"ldos\", \"phonon_spectrum\"]\n\
+             [observables.ldos]\nt = 1.5\nk = [0]\nwindow = 0\nnfft = 3\n\
              [observables.phonon_spectrum]\nwindow = 1\nnfft = 4\nomega_max = -1\nfoo = 1\nwindow_shape = 2\n",
         )
         .unwrap();
@@ -1632,10 +1632,10 @@ mod tests {
         assert_eq!(
             texts,
             [
-                "observables.dos.t (line 4): expected integer, found float",
-                "observables.dos.k (line 5): unknown key",
-                "observables.dos.window (line 6): expected an integer >= 1, found 0",
-                "observables.dos.nfft (line 7): expected an even integer >= 2, found 3",
+                "observables.ldos.t (line 4): expected integer, found float",
+                "observables.ldos.k (line 5): unknown key",
+                "observables.ldos.window (line 6): expected an integer >= 1, found 0",
+                "observables.ldos.nfft (line 7): expected an even integer >= 2, found 3",
                 "observables.phonon_spectrum.window (line 9): expected an integer >= 2, found 1",
                 "observables.phonon_spectrum.omega_max (line 11): expected a float > 0, found -1",
                 "observables.phonon_spectrum.foo (line 12): unknown key",
@@ -1645,7 +1645,7 @@ mod tests {
         );
         // the padded length must hold the window
         let root = parse(
-            "[observables]\nlist = [\"dos\"]\n[observables.dos]\nt = [1]\nwindow = 8\nnfft = 16\n",
+            "[observables]\nlist = [\"dos_t\"]\n[observables.dos_t]\nt = [1]\nwindow = 8\nnfft = 16\n",
         )
         .unwrap();
         let table = root.get("observables").and_then(Value::as_table).unwrap();
@@ -1653,7 +1653,7 @@ mod tests {
         assert!(read_observables(table, "observables", &mut diags).is_none());
         assert_eq!(
             diags[0].to_string(),
-            "observables.dos.nfft (line 6): expected an even integer >= 18, found 16"
+            "observables.dos_t.nfft (line 6): expected an even integer >= 18, found 16"
         );
         // the photoemission intensity samples the correlation function on
         // every step: nfft >= 4 window + 2
@@ -1755,7 +1755,6 @@ mod tests {
         assert!(ObservableKind::TrArpes.takes_t_array());
         assert!(ObservableKind::Quasiparticle.takes_t_array());
         assert!(ObservableKind::Ldos.takes_t_array());
-        assert!(ObservableKind::Dos.takes_t_array());
         assert!(!ObservableKind::PhononOccupation.has_parameters());
         assert!(ObservableKind::TrArpes.takes_k());
         assert_eq!(ObservableKind::PhononSpectrum.file(), "phonon_spectrum.txt");
@@ -1924,5 +1923,29 @@ mod tests {
         let observables = read_observables(table, "observables", &mut diags).unwrap();
         assert!(diags.is_empty());
         assert!(observables.list.is_empty());
+    }
+
+    /// V34 of the v5 plan: `dos` is `dos_t`. The name in the list and its
+    /// sub-table name the replacement, whose `t` is an array.
+    #[test]
+    fn dos_names_dos_t() {
+        let root = parse(
+            "[observables]\nlist = [\"ldos\", \"dos\"]\n\
+             [observables.ldos]\nt = 10\nwindow = 8\nnfft = 64\n\
+             [observables.dos]\nt = 10\nwindow = 8\nnfft = 64\n",
+        )
+        .unwrap();
+        let table = root.get("observables").and_then(Value::as_table).unwrap();
+        let mut diags = Vec::new();
+        assert!(read_observables(table, "observables", &mut diags).is_none());
+        let texts: Vec<String> = diags.iter().map(|d| d.to_string()).collect();
+        assert_eq!(
+            texts,
+            [
+                format!("observables.list.1 (line 2): {DOS_IS_DOS_T}"),
+                format!("observables.dos (line 7): {DOS_IS_DOS_T}"),
+            ]
+        );
+        assert!(ObservableKind::from_name("dos").is_none());
     }
 }

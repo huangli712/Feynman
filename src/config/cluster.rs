@@ -352,7 +352,9 @@ impl ClusterSpec {
 /// drive targets belong to the `[kanamori]` table only (`kanamori` set);
 /// `[cluster]` reports them as unknown. The names of the approximation are `hf`, `2b`, `gw`, `tpp`,
 /// `tph`, `flex` and `toa` on both tables (`flex` is also an
-/// approximation of the lattice).
+/// approximation of the lattice). A profile (`required` unset) is checked
+/// on its keys and their types; the lengths, the indices and the drive
+/// targets are checked on the merged instance (`resolve`).
 pub fn read_cluster(
     table: &Table,
     path: &str,
@@ -413,6 +415,12 @@ pub fn read_cluster(
             _ => diags.push(Diag::at(&key_path, entry.line, "unknown key")),
         }
     }
+    // The checks below need the sizes of the table or the form of its
+    // other keys. A profile has neither (the lists of a table of several
+    // site-orbitals, a drive whose list is in the base file), so it makes
+    // no report here: `resolve` makes them on the merged instance.
+    let mut deferred = Vec::new();
+    let diags = if required { diags } else { &mut deferred };
     // the lengths and ranges against the sizes of this table
     let n = sites.map(|s| s * orbitals.unwrap_or(1));
     let hopping =

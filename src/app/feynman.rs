@@ -29,7 +29,8 @@
 //!
 //! Exit codes: 0 on success (also for `--help` and `--version`), 1 for
 //! configuration file errors, 2 for command-line usage errors, 3 for a
-//! failed run.
+//! failed run, 4 when the summary, the usage, the version or the report
+//! could not be written to stdout (a closed pipe).
 //!
 
 use std::env;
@@ -62,6 +63,9 @@ const EXIT_USAGE: u8 = 2;
 
 /// Exit code of a failed run.
 const EXIT_RUN: u8 = 3;
+
+/// Exit code of an output that could not be written to stdout.
+const EXIT_OUTPUT: u8 = 4;
 
 /// The options that take a value, as `--opt value` or `--opt=value`.
 const VALUE_OPTIONS: [&str; 4] = ["--profile", "--threads", "--output-dir", "--memory-budget"];
@@ -97,6 +101,10 @@ enum Failure {
 
     /// The run failed; the summary is on stdout already.
     Run(String),
+
+    /// The summary, the usage, the version or the report could not be
+    /// written to stdout (a closed pipe); the message goes to stderr.
+    Output(String),
 }
 
 fn parse_args(args: Vec<String>) -> Result<CommandLine, Diag> {
@@ -170,17 +178,27 @@ fn parse_args(args: Vec<String>) -> Result<CommandLine, Diag> {
     })
 }
 
+/// Writes `text` to stdout and flushes it: a write that fails (the
+/// consumer of the output closed the pipe) is reported through
+/// `Failure::Output` instead of a panic.
+fn emit(text: &str) -> Result<(), Failure> {
+    let mut out = io::stdout().lock();
+    out.write_all(text.as_bytes())
+        .and_then(|()| out.flush())
+        .map_err(|e| Failure::Output(e.to_string()))
+}
+
 /// Runs the command line `args`: `--help` prints the usage and
 /// `--version` the version; otherwise the configuration is resolved and
 /// its summary printed, and without `--dry-run` the run follows and its
 /// report is appended. The summary is flushed before the run starts.
 fn run(args: Vec<String>) -> Result<(), Failure> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        println!("{USAGE}");
+        emit(&format!("{USAGE}\n"))?;
         return Ok(());
     }
     if args.iter().any(|arg| arg == "--version" || arg == "-V") {
-        println!("feynman {}", env!("CARGO_PKG_VERSION"));
+        emit(&format!("feynman {}\n", env!("CARGO_PKG_VERSION")))?;
         return Ok(());
     }
     let cli = parse_args(args).map_err(Failure::Usage)?;
@@ -216,13 +234,13 @@ fn run(args: Vec<String>) -> Result<(), Failure> {
         }
         None => budget(None),
     };
-    print!("{config}");
+    emit(&config.to_string())?;
     let memory = estimate(&config);
     if let Some(memory) = &memory {
-        print!("{}", memory.summary(budget));
+        emit(&memory.summary(budget).to_string())?;
     }
-    // the summary reaches stdout before the warning and the run
-    let _ = io::stdout().flush();
+    // the summary reached stdout before the warning and the run: `emit`
+    // flushes
     // the warning of the precheck, the estimate above the budget; it never
     // stops the run
     if let Some(warning) = memory.and_then(|memory| memory.warning(budget)) {
@@ -241,7 +259,7 @@ fn run(args: Vec<String>) -> Result<(), Failure> {
         };
         let report = execute_with_budget(&config, &mut log, diagnostics, budget)
             .map_err(|e| Failure::Run(e.to_string()))?;
-        print!("{report}");
+        emit(&report.to_string())?;
     }
     Ok(())
 }
@@ -269,6 +287,10 @@ fn main() -> ExitCode {
         Err(Failure::Run(message)) => {
             eprintln!("error: run failed: {message}");
             ExitCode::from(EXIT_RUN)
+        }
+        Err(Failure::Output(message)) => {
+            eprintln!("error: could not write to stdout: {message}");
+            ExitCode::from(EXIT_OUTPUT)
         }
     }
 }

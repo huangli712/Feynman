@@ -25,15 +25,15 @@ beta = 10.0
 order = 4
 
 [observables]
-list = ["ldos", "dos", "quasiparticle"]
+list = ["ldos", "dos_t", "quasiparticle"]
 
 [observables.ldos]
 t = 10
 window = 8
 nfft = 64
 
-[observables.dos]
-t = 10
+[observables.dos_t]
+t = [10]
 window = 8
 nfft = 64
 

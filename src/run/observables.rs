@@ -43,7 +43,7 @@ use crate::greens::{SPIN, cluster_index};
 
 use crate::observables::{
     bubble, cell_double_occupancy, cluster_bubble, cluster_diamagnetic, conductivity_shaped,
-    continuity_series, diamagnetic, dos_rows, dos_t_rows, double_occupancy, double_occupancy_total,
+    continuity_series, diamagnetic, dos_t_rows, double_occupancy, double_occupancy_total,
     drude_estimate, effective_temperature, fdt_peaks, frequencies, hf_potential_energy,
     hf_potential_energy_k, kinetic_energy_k, kinetic_energy_site, ldos_rows_cluster,
     ldos_rows_lattice, mode_occupation, mode_occupation_driven, momentum_fluctuation, occupation,
@@ -221,7 +221,6 @@ fn write_one(
         ObservableKind::DoubleOccupancy => double_occupancy_rows(input),
         ObservableKind::MomentumDensity => momentum_density_rows(input)?,
         ObservableKind::Ldos => ldos_file_rows(input, parameters(spec)?)?,
-        ObservableKind::Dos => dos_file_rows(input, parameters(spec)?),
         ObservableKind::Quasiparticle => quasiparticle_file_rows(input, spec)?,
         ObservableKind::Continuity => continuity_file_rows(input)?,
         ObservableKind::TrArpes => tr_arpes_file_rows(input, spec)?,
@@ -646,26 +645,6 @@ fn ldos_file_rows(
         }
     }
     Ok((header, rows))
-}
-
-/// The rows of `dos.txt`: `# t omega A`, the trace of the spectra with
-/// the weight `1 / N` of a lattice.
-fn dos_file_rows(input: &ObservableInput, w: &WignerSpec) -> (Vec<&'static str>, Vec<Vec<f64>>) {
-    let weight = input.lattice.map_or(1.0, Lattice::weight);
-    let mut rows = Vec::new();
-    for &t in &w.t {
-        let time = t as f64 * input.dt;
-        let spectra = spectra(input, t, w.window, w.nfft, w.window_shape);
-        rows.extend(
-            dos_rows(&spectra, weight, w.omega_max)
-                .into_iter()
-                .map(|mut row| {
-                    row.insert(0, time);
-                    row
-                }),
-        );
-    }
-    (vec!["t", "omega", "A"], rows)
 }
 
 /// The rows of `quasiparticle.txt`: for a lattice `# t k orb spin Z
@@ -2280,7 +2259,6 @@ mod tests {
                 of(ObservableKind::DoubleOccupancy),
                 of(ObservableKind::MomentumDensity),
                 with(ObservableKind::Ldos),
-                with(ObservableKind::Dos),
                 with(ObservableKind::Quasiparticle),
                 with(ObservableKind::FdtTemperature),
                 with(ObservableKind::TrArpes),
@@ -2296,7 +2274,6 @@ mod tests {
                 "double_occupancy.txt",
                 "momentum_density.txt",
                 "ldos.txt",
-                "dos.txt",
                 "quasiparticle.txt",
                 "fdt.txt",
                 "fdt_peaks.txt",
@@ -2315,9 +2292,6 @@ mod tests {
         assert_eq!(text.lines().count() - 1, 2 * 2 * 21);
         let text = fs::read_to_string(dir.join("ldos.txt")).unwrap();
         assert!(text.starts_with("# t omega orb A\n"));
-        assert_eq!(text.lines().count() - 1, 64);
-        let text = fs::read_to_string(dir.join("dos.txt")).unwrap();
-        assert!(text.starts_with("# t omega A\n"));
         assert_eq!(text.lines().count() - 1, 64);
         let text = fs::read_to_string(dir.join("quasiparticle.txt")).unwrap();
         assert!(text.starts_with("# t k orb spin Z ReSigma ImSigma\n"));
